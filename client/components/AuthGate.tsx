@@ -1,0 +1,160 @@
+import React, { useEffect, useState } from 'react';
+import { BackHandler, Platform } from 'react-native';
+
+import LoginScreen from '../screens/LoginScreen';
+import RegisterScreen from '../screens/RegisterScreen';
+import CompleteLegacyAccountScreen from '../screens/CompleteLegacyAccountScreen';
+import WelcomeOnboardingScreen from '../screens/WelcomeOnboardingScreen';
+import type { AuthSuccess } from '../lib/authApi';
+import { loadStoredAuth, setMemoryAccessToken } from '../lib/circleSession';
+import { setAuthSession } from '../hooks/useAuthStore';
+
+type AuthPhase = 'login' | 'register' | 'legacy' | 'onboarding' | 'ready';
+
+type Props = {
+  onAuthenticated: () => void;
+};
+
+function pushWeb(pathname: string) {
+  if (Platform.OS === 'web' && typeof window !== 'undefined' && window.location.pathname !== pathname) {
+    window.history.pushState({}, '', pathname);
+  }
+}
+
+export default function AuthGate({ onAuthenticated }: Props) {
+  const [phase, setPhase] = useState<AuthPhase>(() => {
+    if (Platform.OS !== 'web' || typeof window === 'undefined') return 'login';
+    const p = (window.location.pathname || '/').replace(/\/$/, '').toLowerCase();
+    if (p === '/signup' || p === '/register') return 'register';
+    return 'login';
+  });
+
+  useEffect(() => {
+    let alive = true;
+    void (async () => {
+      const a = await loadStoredAuth();
+      if (!alive) return;
+      if (a.accessToken && a.userId && a.chatId) {
+        setMemoryAccessToken(a.accessToken);
+        setAuthSession({
+          userId: a.userId,
+          displayName: a.displayName || 'Circle user',
+          chatId: a.chatId,
+          circleId: a.circleId,
+          email: a.email,
+          isVerified: a.isVerified,
+          accessToken: a.accessToken,
+          requiresCompletion: a.requiresCompletion,
+          needsOnboarding: a.needsOnboarding,
+          avatarUrl: a.avatarUrl,
+          gender: a.gender,
+        });
+        if (a.requiresCompletion) {
+          setPhase('legacy');
+          return;
+        }
+        if (a.needsOnboarding) {
+          setPhase('onboarding');
+          return;
+        }
+        setPhase('ready');
+        onAuthenticated();
+        return;
+      }
+      setPhase('login');
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [onAuthenticated]);
+
+  useEffect(() => {
+    if (Platform.OS !== 'android') return undefined;
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (phase === 'ready') return false;
+      if (phase === 'register') {
+        pushWeb('/login');
+        setPhase('login');
+        return true;
+      }
+      if (phase === 'login') {
+        pushWeb('/signup');
+        setPhase('register');
+        return true;
+      }
+      if (phase === 'legacy' || phase === 'onboarding') {
+        return true;
+      }
+      return false;
+    });
+    return () => sub.remove();
+  }, [phase]);
+
+  if (phase === 'register') {
+    return (
+      <RegisterScreen
+        onGoSignIn={() => {
+          pushWeb('/login');
+          setPhase('login');
+        }}
+        onComplete={(auth: AuthSuccess) => {
+          if (auth.requiresCompletion) {
+            setPhase('legacy');
+            return;
+          }
+          if (auth.needsOnboarding) {
+            setPhase('onboarding');
+            return;
+          }
+          setPhase('ready');
+          pushWeb('/');
+          onAuthenticated();
+        }}
+      />
+    );
+  }
+
+  if (phase === 'legacy') {
+    return (
+      <CompleteLegacyAccountScreen
+        onDone={() => {
+          setPhase('onboarding');
+        }}
+      />
+    );
+  }
+
+  if (phase === 'onboarding') {
+    return (
+      <WelcomeOnboardingScreen
+        onDone={() => {
+          setPhase('ready');
+          pushWeb('/');
+          onAuthenticated();
+        }}
+      />
+    );
+  }
+
+  return (
+    <LoginScreen
+      onBack={() => {
+        pushWeb('/signup');
+        setPhase('register');
+      }}
+      onComplete={(auth: AuthSuccess) => {
+        if (auth.requiresCompletion) {
+          setPhase('legacy');
+          return;
+        }
+        if (auth.needsOnboarding) {
+          setPhase('onboarding');
+          return;
+        }
+        setPhase('ready');
+        pushWeb('/');
+        onAuthenticated();
+      }}
+    />
+  );
+}

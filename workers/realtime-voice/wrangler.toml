@@ -1,0 +1,21 @@
+name = "circle-realtime-voice"
+main = "src/index.ts"
+compatibility_date = "2025-02-14"
+
+# Secrets (wrangler secret put …):
+#   JWT_SECRET              — same as Circle server access-token secret (HS256 "access" key)
+#   CF_API_TOKEN            — Cloudflare API token with Realtime Kit write
+#   NEON_DATABASE_URL       — Neon Postgres connection string (pooled recommended)
+#   ADMIN_JWT_SECRET        — HS256 secret for admin session tokens
+#   PUBLIC_R2_BASE_URL      — Public base URL for your R2 bucket (e.g. https://pub-xxxx.r2.dev)
+
+[vars]
+CF_ACCOUNT_ID = ""
+REALTIMEKIT_APP_ID = ""
+# Preset created in RealtimeKit dashboard (e.g. audio-only group room)
+REALTIMEKIT_PRESET_NAME = "circle_voice"
+PUBLIC_R2_BASE_URL = ""
+
+[[r2_buckets]]
+binding = "PUBLIC_R2"
+bucket_name = "circle-public"

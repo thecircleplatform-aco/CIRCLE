@@ -1,0 +1,15 @@
+{
+  "name": "circle-expo",
+  "private": true,
+  "description": "Run scripts from repo root — they forward into /client where the Expo app lives.",
+  "scripts": {
+    "start": "npm --prefix client run start",
+    "start:clean": "npm --prefix client run start:clean",
+    "start:localhost": "npm --prefix client run start:localhost",
+    "start:localhost:clean": "npm --prefix client run start:localhost:clean",
+    "web": "npm --prefix client run web",
+    "web:clean": "npm --prefix client run web:clean",
+    "android": "npm --prefix client run android",
+    "ios": "npm --prefix client run ios"
+  }
+}

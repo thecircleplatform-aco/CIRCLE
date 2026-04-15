@@ -1,0 +1,390 @@
+import { BlurView } from 'expo-blur';
+import { Image } from 'expo-image';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  Dimensions,
+  Modal,
+  Pressable,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
+import { Gesture, GestureDetector, GestureHandlerRootView } from 'react-native-gesture-handler';
+import Animated, {
+  clamp,
+  runOnJS,
+  useAnimatedStyle,
+  useSharedValue,
+  withSpring,
+} from 'react-native-reanimated';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { StatusBar } from 'expo-status-bar';
+
+import { sanitizePublicMediaUrl } from '../../lib/sanitizeMediaUrl';
+import { formatViewerHeaderTime } from './formatViewerTime';
+import type { MediaViewerProps } from './types';
+import { ViewerActions, type ViewerActionId } from './ViewerActions';
+import { ViewerHeader } from './ViewerHeader';
+
+const { width: WIN_W, height: WIN_H } = Dimensions.get('window');
+const MIN_SCALE = 1;
+const MAX_SCALE = 4;
+
+export function MobileMediaViewer(props: MediaViewerProps) {
+  const {
+    visible,
+    imageUrl,
+    thumbnailUrl,
+    senderName,
+    createdAt,
+    messageId,
+    imageIndex,
+    imageTotal,
+    onClose,
+    onGoToMessage,
+    onReply,
+    onReact,
+    onStar,
+    onPin,
+    onForward,
+    onDownload,
+  } = props;
+
+  const insets = useSafeAreaInsets();
+  const [loadErr, setLoadErr] = useState(false);
+  const [reactionsOpen, setReactionsOpen] = useState(false);
+
+  const fullUri = useMemo(
+    () => sanitizePublicMediaUrl(imageUrl) || imageUrl,
+    [imageUrl]
+  );
+  const thumb = thumbnailUrl
+    ? sanitizePublicMediaUrl(thumbnailUrl) || thumbnailUrl
+    : fullUri;
+
+  const scale = useSharedValue(1);
+  const savedScale = useSharedValue(1);
+  const tx = useSharedValue(0);
+  const ty = useSharedValue(0);
+  const dismissY = useSharedValue(0);
+  const panOriginTX = useSharedValue(0);
+  const panOriginTY = useSharedValue(0);
+
+  const resetTransform = useCallback(() => {
+    scale.value = withSpring(1);
+    savedScale.value = 1;
+    tx.value = withSpring(0);
+    ty.value = withSpring(0);
+    dismissY.value = 0;
+  }, [dismissY, savedScale, scale, tx, ty]);
+
+  useEffect(() => {
+    if (visible) {
+      setLoadErr(false);
+      setReactionsOpen(false);
+      scale.value = 1;
+      savedScale.value = 1;
+      tx.value = 0;
+      ty.value = 0;
+      dismissY.value = 0;
+    }
+  }, [visible, dismissY, savedScale, scale, tx, ty]);
+
+  const pinch = useMemo(
+    () =>
+      Gesture.Pinch()
+        .onUpdate((e) => {
+          'worklet';
+          const next = clamp(savedScale.value * e.scale, MIN_SCALE, MAX_SCALE);
+          scale.value = next;
+        })
+        .onEnd(() => {
+          'worklet';
+          savedScale.value = scale.value;
+          if (scale.value < 1.04) {
+            scale.value = withSpring(1);
+            savedScale.value = 1;
+            tx.value = withSpring(0);
+            ty.value = withSpring(0);
+          }
+        }),
+    [savedScale, scale, tx, ty]
+  );
+
+  const pan = useMemo(
+    () =>
+      Gesture.Pan()
+        .onStart(() => {
+          'worklet';
+          panOriginTX.value = tx.value;
+          panOriginTY.value = ty.value;
+        })
+        .onUpdate((e) => {
+          'worklet';
+          if (scale.value > 1.05) {
+            tx.value = panOriginTX.value + e.translationX;
+            ty.value = panOriginTY.value + e.translationY;
+          } else {
+            dismissY.value = e.translationY;
+          }
+        })
+        .onEnd((e) => {
+          'worklet';
+          if (scale.value <= 1.05) {
+            if (e.translationY > 110) {
+              runOnJS(onClose)();
+            }
+            dismissY.value = withSpring(0);
+          }
+        }),
+    [dismissY, onClose, panOriginTX, panOriginTY, scale, tx, ty]
+  );
+
+  const doubleTap = useMemo(
+    () =>
+      Gesture.Tap()
+        .numberOfTaps(2)
+        .maxDuration(280)
+        .onEnd(() => {
+          'worklet';
+          if (scale.value > 1.15) {
+            scale.value = withSpring(1);
+            savedScale.value = 1;
+            tx.value = withSpring(0);
+            ty.value = withSpring(0);
+          } else {
+            scale.value = withSpring(2.35);
+            savedScale.value = 2.35;
+          }
+        }),
+    [savedScale, scale, tx, ty]
+  );
+
+  const composed = useMemo(
+    () => Gesture.Simultaneous(Gesture.Simultaneous(pinch, pan), doubleTap),
+    [doubleTap, pan, pinch]
+  );
+
+  const imageStyle = useAnimatedStyle(() => ({
+    transform: [
+      { translateX: tx.value },
+      { translateY: ty.value + dismissY.value },
+      { scale: scale.value },
+    ],
+  }));
+
+  const subtitle = formatViewerHeaderTime(createdAt);
+
+  const onAction = useCallback(
+    (id: ViewerActionId) => {
+      setReactionsOpen(false);
+      switch (id) {
+        case 'goTo':
+          onGoToMessage(messageId);
+          onClose();
+          break;
+        case 'reply':
+          onReply(messageId);
+          onClose();
+          break;
+        case 'react':
+          setReactionsOpen((v) => !v);
+          break;
+        case 'star':
+          onStar(messageId);
+          break;
+        case 'pin':
+          onPin(messageId);
+          break;
+        case 'forward':
+          onForward(messageId);
+          break;
+        case 'download':
+          void onDownload(messageId, fullUri);
+          break;
+        default:
+          break;
+      }
+    },
+    [
+      fullUri,
+      messageId,
+      onClose,
+      onDownload,
+      onForward,
+      onGoToMessage,
+      onPin,
+      onReply,
+      onStar,
+    ]
+  );
+
+  const pickReaction = useCallback(
+    (emoji: string) => {
+      onReact(messageId, emoji);
+      setReactionsOpen(false);
+    },
+    [messageId, onReact]
+  );
+
+  return (
+    <Modal
+      visible={visible}
+      animationType="fade"
+      presentationStyle="fullScreen"
+      onRequestClose={onClose}
+      statusBarTranslucent
+    >
+      <StatusBar style="light" />
+      <GestureHandlerRootView style={styles.root}>
+        <View style={[styles.backdrop, { paddingTop: insets.top }]}>
+          <BlurView intensity={55} tint="dark" style={StyleSheet.absoluteFill} />
+          <View style={styles.darkFill} />
+
+          <ViewerHeader
+            senderName={senderName}
+            subtitle={subtitle}
+            imageIndex={imageIndex}
+            imageTotal={imageTotal}
+            onClose={onClose}
+            compact
+          />
+
+          <GestureDetector gesture={composed}>
+            <Animated.View style={[styles.stage, imageStyle]}>
+              <Pressable style={styles.stageInner} onLongPress={resetTransform}>
+                {loadErr ? (
+                  <Text style={styles.err}>Could not load image</Text>
+                ) : (
+                  <Image
+                    source={{ uri: fullUri }}
+                    placeholder={{ uri: thumb }}
+                    style={styles.image}
+                    contentFit="contain"
+                    transition={220}
+                    cachePolicy="memory-disk"
+                    onError={() => setLoadErr(true)}
+                    accessibilityLabel="Full screen image"
+                  />
+                )}
+              </Pressable>
+            </Animated.View>
+          </GestureDetector>
+
+          {!loadErr ? (
+            <Text style={styles.hint}>Pinch to zoom · drag to pan · swipe down to close</Text>
+          ) : null}
+
+          <BlurView
+            intensity={70}
+            tint="dark"
+            style={[styles.footerBlur, { paddingBottom: Math.max(insets.bottom, 14) }]}
+          >
+            <ViewerActions variant="mobile" onAction={onAction} />
+          </BlurView>
+
+          {reactionsOpen ? (
+            <View
+              style={[
+                styles.reactionSheet,
+                { bottom: Math.max(insets.bottom, 12) + 96 },
+              ]}
+            >
+              <Text style={styles.reactionTitle}>React</Text>
+              <View style={styles.reactionRow}>
+                {['❤️', '🔥', '😂', '👍', '😮', '🙏'].map((e) => (
+                  <Pressable
+                    key={e}
+                    onPress={() => pickReaction(e)}
+                    style={styles.reactionHit}
+                  >
+                    <Text style={styles.reactionEmoji}>{e}</Text>
+                  </Pressable>
+                ))}
+              </View>
+            </View>
+          ) : null}
+        </View>
+      </GestureHandlerRootView>
+    </Modal>
+  );
+}
+
+const styles = StyleSheet.create({
+  root: {
+    flex: 1,
+    backgroundColor: '#020617',
+  },
+  backdrop: {
+    flex: 1,
+  },
+  darkFill: {
+    ...StyleSheet.absoluteFillObject,
+    backgroundColor: 'rgba(2, 6, 23, 0.55)',
+  },
+  stage: {
+    flex: 1,
+    justifyContent: 'center',
+    alignItems: 'center',
+    overflow: 'hidden',
+  },
+  stageInner: {
+    width: WIN_W,
+    height: WIN_H * 0.62,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  image: {
+    width: WIN_W,
+    height: WIN_H * 0.62,
+  },
+  err: {
+    color: '#fecaca',
+    fontSize: 15,
+    fontWeight: '600',
+  },
+  hint: {
+    textAlign: 'center',
+    fontSize: 11,
+    fontWeight: '500',
+    color: 'rgba(248,250,252,0.45)',
+    paddingHorizontal: 24,
+    paddingBottom: 6,
+  },
+  footerBlur: {
+    borderTopLeftRadius: 20,
+    borderTopRightRadius: 20,
+    overflow: 'hidden',
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderColor: 'rgba(255,255,255,0.12)',
+  },
+  reactionSheet: {
+    position: 'absolute',
+    left: 16,
+    right: 16,
+    borderRadius: 18,
+    paddingVertical: 12,
+    paddingHorizontal: 14,
+    backgroundColor: 'rgba(15, 23, 42, 0.92)',
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: 'rgba(255,255,255,0.12)',
+  },
+  reactionTitle: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: 'rgba(248,250,252,0.7)',
+    marginBottom: 8,
+    textAlign: 'center',
+  },
+  reactionRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+  },
+  reactionHit: {
+    paddingVertical: 6,
+    paddingHorizontal: 4,
+  },
+  reactionEmoji: {
+    fontSize: 28,
+  },
+});

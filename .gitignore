@@ -1,0 +1,12 @@
+.env
+.env.local
+.env.*.local
+client/.env
+server/.env
+server/data/
+
+node_modules/
+client/node_modules/
+server/node_modules/
+
+.cursor/

@@ -1,0 +1,668 @@
+const crypto = require('crypto');
+const bcrypt = require('bcryptjs');
+const jwt = require('jsonwebtoken');
+const messageService = require('./messageService');
+const { allocateCircleId } = require('./circleId');
+const mailService = require('./mailService');
+const { one, q } = require('./db');
+
+const ACCESS_TTL = '15m';
+const REFRESH_TTL_SEC = 7 * 24 * 60 * 60;
+
+function jwtSecrets() {
+  const s = process.env.JWT_SECRET || process.env.CIRCLE_JWT_SECRET;
+  if (!s || s.length < 16) {
+    if (process.env.NODE_ENV === 'production') {
+      const err = new Error('JWT_SECRET must be set (min 16 chars) in production');
+      err.code = 'CONFIG';
+      throw err;
+    }
+    return {
+      access: 'dev-circle-access-secret-min-16chars',
+      refresh: 'dev-circle-refresh-secret-min-16ch',
+    };
+  }
+  return {
+    access: s,
+    refresh: process.env.JWT_REFRESH_SECRET || `${s}_refresh_v1`,
+  };
+}
+
+function hashRefreshToken(token) {
+  return crypto.createHash('sha256').update(token, 'utf8').digest('hex');
+}
+
+function signAccess(userId) {
+  const { access } = jwtSecrets();
+  return jwt.sign({ scope: 'access' }, access, { subject: userId, expiresIn: ACCESS_TTL });
+}
+
+function signRefresh(userId, refreshRowId) {
+  const { refresh } = jwtSecrets();
+  return jwt.sign({ scope: 'refresh', jti: refreshRowId }, refresh, {
+    subject: userId,
+    expiresIn: REFRESH_TTL_SEC,
+  });
+}
+
+function publicBaseUrl() {
+  const port = Number(process.env.PORT) || 3004;
+  return (process.env.PUBLIC_APP_URL || `http://localhost:${port}`).replace(/\/$/, '');
+}
+
+function escapeHtml(s) {
+  return String(s)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+async function issueRefreshPair(userId) {
+  const now = Date.now();
+  const refreshId = crypto.randomUUID();
+  const refreshRaw = signRefresh(userId, refreshId);
+  const refreshHash = hashRefreshToken(refreshRaw);
+  await q(
+    `INSERT INTO refresh_tokens (id, user_id, token_hash, expires_at, created_at) VALUES (?, ?, ?, ?, ?)`,
+    [refreshId, userId, refreshHash, now + REFRESH_TTL_SEC * 1000, now]
+  );
+  return { refreshId, refreshRaw };
+}
+
+async function register({ displayName, email, password, mobileFingerprint, gender }) {
+  const emailNorm = String(email || '').trim().toLowerCase();
+  const name = String(displayName || '').trim().slice(0, 64);
+  if (name.length < 2) {
+    const e = new Error('BAD_DISPLAY_NAME');
+    e.code = 'BAD_DISPLAY_NAME';
+    throw e;
+  }
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailNorm)) {
+    const e = new Error('BAD_EMAIL');
+    e.code = 'BAD_EMAIL';
+    throw e;
+  }
+  if (typeof password !== 'string' || password.length < 8) {
+    const e = new Error('BAD_PASSWORD');
+    e.code = 'BAD_PASSWORD';
+    throw e;
+  }
+  const fingerprint =
+    typeof mobileFingerprint === 'string' ? mobileFingerprint.trim().slice(0, 256) : '';
+  const normalizedGender = normalizeGender(gender, 'other');
+
+  const dup = await one('SELECT id FROM users WHERE email = ?', [emailNorm]);
+  if (dup) {
+    const e = new Error('EMAIL_TAKEN');
+    e.code = 'EMAIL_TAKEN';
+    throw e;
+  }
+
+  const userId = crypto.randomUUID();
+  const circleId = await allocateCircleId();
+  const passwordHash = bcrypt.hashSync(password, 12);
+  const now = Date.now();
+  const verifyToken = crypto.randomBytes(32).toString('hex');
+  const verifyExpires = now + 24 * 60 * 60 * 1000;
+
+  await q(
+    `INSERT INTO users (
+      id, display_name, created_at, circle_id, email, password_hash, is_verified,
+      mobile_fingerprint, email_verify_token, email_verify_expires,
+      account_status, profile_completed, onboarding_completed, gender
+    ) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, 'active', 1, 0, ?)`,
+    [
+      userId,
+      name,
+      now,
+      circleId,
+      emailNorm,
+      passwordHash,
+      fingerprint || null,
+      verifyToken,
+      verifyExpires,
+      normalizedGender,
+    ]
+  );
+
+  const session = await messageService.bootstrapSession({ userId, displayName: name });
+  const { refreshRaw } = await issueRefreshPair(userId);
+  const accessToken = signAccess(userId);
+
+  const verifyUrl = `${publicBaseUrl()}/api/auth/verify-email?token=${encodeURIComponent(verifyToken)}`;
+  void mailService
+    .sendMail({
+      to: emailNorm,
+      subject: 'Verify your Circle email',
+      text: `Welcome to Circle, ${name}.\n\nYour Circle ID: ${circleId}\n\nVerify your email (link expires in 24 hours):\n${verifyUrl}`,
+      html: `<p>Welcome to Circle, <strong>${escapeHtml(name)}</strong>.</p><p>Your Circle ID: <strong style="font-size:18px;letter-spacing:0.06em">${escapeHtml(
+        circleId
+      )}</strong></p><p><a href="${verifyUrl}">Verify email</a></p>`,
+    })
+    .catch((err) => console.error('[auth] verification mail', err));
+
+  return {
+    accessToken,
+    refreshToken: refreshRaw,
+    userId,
+    circleId,
+    displayName: name,
+    email: emailNorm,
+    chatId: session.chatId,
+    isVerified: false,
+    accountStatus: 'active',
+    requiresCompletion: false,
+    needsOnboarding: true,
+    avatarUrl: null,
+    gender: normalizedGender,
+  };
+}
+
+async function login({ emailOrCircleId, password }) {
+  const raw = String(emailOrCircleId || '').trim();
+  if (!raw || typeof password !== 'string' || password.length < 1) {
+    const e = new Error('BAD_CREDENTIALS');
+    e.code = 'BAD_CREDENTIALS';
+    throw e;
+  }
+
+  let row = null;
+  if (raw.includes('@')) {
+    row = await one('SELECT * FROM users WHERE email = ?', [raw.toLowerCase()]);
+  } else {
+    const idPart = raw.toUpperCase().replace(/\s+/g, '');
+    row = await one('SELECT * FROM users WHERE circle_id = ?', [idPart]);
+  }
+
+  if (!row || !row.password_hash) {
+    const e = new Error('BAD_CREDENTIALS');
+    e.code = 'BAD_CREDENTIALS';
+    throw e;
+  }
+  if (!bcrypt.compareSync(password, row.password_hash)) {
+    const e = new Error('BAD_CREDENTIALS');
+    e.code = 'BAD_CREDENTIALS';
+    throw e;
+  }
+
+  const session = await messageService.bootstrapSession({
+    userId: row.id,
+    displayName: row.display_name,
+  });
+  const { refreshRaw } = await issueRefreshPair(row.id);
+  const accessToken = signAccess(row.id);
+
+  return {
+    accessToken,
+    refreshToken: refreshRaw,
+    userId: row.id,
+    circleId: row.circle_id || null,
+    displayName: row.display_name,
+    email: row.email || null,
+    chatId: session.chatId,
+    isVerified: Boolean(Number(row.is_verified)),
+    accountStatus: row.account_status || (Number(row.profile_completed) ? 'active' : 'pending_completion'),
+    requiresCompletion: !Number(row.profile_completed),
+    needsOnboarding: !Number(row.onboarding_completed),
+    avatarUrl: row.avatar_url || null,
+    gender: normalizeGender(row.gender, 'other'),
+  };
+}
+
+async function refresh(refreshToken) {
+  if (typeof refreshToken !== 'string' || refreshToken.length < 20) {
+    const e = new Error('BAD_REFRESH');
+    e.code = 'BAD_REFRESH';
+    throw e;
+  }
+  const { refresh: secret } = jwtSecrets();
+  let payload;
+  try {
+    payload = jwt.verify(refreshToken, secret);
+  } catch {
+    const e = new Error('BAD_REFRESH');
+    e.code = 'BAD_REFRESH';
+    throw e;
+  }
+  if (payload.scope !== 'refresh' || typeof payload.jti !== 'string') {
+    const e = new Error('BAD_REFRESH');
+    e.code = 'BAD_REFRESH';
+    throw e;
+  }
+  const userId = payload.sub;
+  const h = hashRefreshToken(refreshToken);
+  const row = await one(
+    'SELECT * FROM refresh_tokens WHERE id = ? AND user_id = ? AND token_hash = ? AND expires_at > ?',
+    [payload.jti, userId, h, Date.now()]
+  );
+  if (!row) {
+    const e = new Error('BAD_REFRESH');
+    e.code = 'BAD_REFRESH';
+    throw e;
+  }
+
+  await q('DELETE FROM refresh_tokens WHERE id = ?', [payload.jti]);
+  const { refreshRaw } = await issueRefreshPair(userId);
+  const accessToken = signAccess(userId);
+
+  const u = await one(
+    'SELECT display_name, email, circle_id, is_verified, account_status, profile_completed, onboarding_completed, avatar_url, gender FROM users WHERE id = ?',
+    [userId]
+  );
+  const chatRow = await one(
+    'SELECT chat_id FROM chat_members WHERE user_id = ? ORDER BY joined_at DESC LIMIT 1',
+    [userId]
+  );
+  const chatId = chatRow?.chat_id || messageService.DEFAULT_CHAT_ID;
+  return {
+    accessToken,
+    refreshToken: refreshRaw,
+    userId,
+    circleId: u?.circle_id || null,
+    displayName: u?.display_name || 'Circle user',
+    email: u?.email || null,
+    chatId,
+    isVerified: Boolean(Number(u?.is_verified)),
+    accountStatus: u?.account_status || (Number(u?.profile_completed) ? 'active' : 'pending_completion'),
+    requiresCompletion: !Number(u?.profile_completed),
+    needsOnboarding: !Number(u?.onboarding_completed),
+    avatarUrl: u?.avatar_url || null,
+    gender: normalizeGender(u?.gender, 'other'),
+  };
+}
+
+async function completeLegacyAccount(userId, { displayName, email, password }) {
+  const row = await one('SELECT id, display_name, email, circle_id, profile_completed FROM users WHERE id = ?', [
+    userId,
+  ]);
+  if (!row) {
+    const e = new Error('NOT_FOUND');
+    e.code = 'NOT_FOUND';
+    throw e;
+  }
+  const name =
+    typeof displayName === 'string' && displayName.trim().length >= 2
+      ? displayName.trim().slice(0, 64)
+      : String(row.display_name || 'Circle user').trim().slice(0, 64);
+  const emailNorm = String(email || '').trim().toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailNorm)) {
+    const e = new Error('BAD_EMAIL');
+    e.code = 'BAD_EMAIL';
+    throw e;
+  }
+  if (typeof password !== 'string' || password.length < 8) {
+    const e = new Error('BAD_PASSWORD');
+    e.code = 'BAD_PASSWORD';
+    throw e;
+  }
+  const emailDup = await one('SELECT id FROM users WHERE email = ? AND id <> ?', [emailNorm, userId]);
+  if (emailDup) {
+    const e = new Error('EMAIL_TAKEN');
+    e.code = 'EMAIL_TAKEN';
+    throw e;
+  }
+  const passwordHash = bcrypt.hashSync(password, 12);
+  const circleId = row.circle_id || (await allocateCircleId());
+  await q(
+    `UPDATE users
+     SET display_name = ?, email = ?, password_hash = ?, circle_id = ?,
+         profile_completed = 1, account_status = 'active'
+     WHERE id = ?`,
+    [name, emailNorm, passwordHash, circleId, userId]
+  );
+  return { ok: true, circleId, email: emailNorm, displayName: name };
+}
+
+async function completeOnboarding(userId) {
+  await q("UPDATE users SET onboarding_completed = 1 WHERE id = ?", [userId]);
+  return { ok: true };
+}
+
+async function updateProfile(userId, { displayName, avatarUrl }) {
+  const row = await one('SELECT id, display_name, avatar_url FROM users WHERE id = ?', [userId]);
+  if (!row) {
+    const e = new Error('NOT_FOUND');
+    e.code = 'NOT_FOUND';
+    throw e;
+  }
+  const nextName =
+    typeof displayName === 'string' && displayName.trim().length >= 2
+      ? displayName.trim().slice(0, 64)
+      : String(row.display_name || 'Circle user').trim().slice(0, 64) || 'Circle user';
+  let nextAvatar = null;
+  if (typeof avatarUrl === 'string') {
+    const trimmed = avatarUrl.trim();
+    if (trimmed.length > 0) {
+      nextAvatar = trimmed.slice(0, 2048);
+    }
+  } else if (typeof row.avatar_url === 'string' && row.avatar_url.trim()) {
+    nextAvatar = row.avatar_url.trim().slice(0, 2048);
+  }
+  await q('UPDATE users SET display_name = ?, avatar_url = ? WHERE id = ?', [nextName, nextAvatar, userId]);
+  return { ok: true, displayName: nextName, avatarUrl: nextAvatar };
+}
+
+function normalizeAudience(value, fallback) {
+  const v = String(value || '')
+    .trim()
+    .toLowerCase();
+  if (v === 'everyone' || v === 'followers' || v === 'nobody') return v;
+  return fallback;
+}
+
+function asBool(v) {
+  return Boolean(v);
+}
+
+function normalizeGender(value, fallback = 'other') {
+  const v = String(value || '')
+    .trim()
+    .toLowerCase();
+  if (v === 'male' || v === 'female' || v === 'other') return v;
+  return fallback;
+}
+
+async function getAccountCenter(userId) {
+  const row = await one(
+    `SELECT
+      id, display_name, circle_id, email, is_verified, avatar_url, bio, gender,
+      who_can_message, who_can_invite, profile_visibility, read_receipts,
+      notify_messages, notify_circle_activity, notify_voice_reminders, notify_mentions, notify_email
+    FROM users
+    WHERE id = ?`,
+    [userId]
+  );
+  if (!row) {
+    const e = new Error('NOT_FOUND');
+    e.code = 'NOT_FOUND';
+    throw e;
+  }
+  const blocked = await one(
+    'SELECT COUNT(*)::int AS count FROM blocked_users WHERE blocker_user_id = ?',
+    [userId]
+  );
+  return {
+    user: {
+      userId: row.id,
+      displayName: row.display_name || 'Circle user',
+      circleId: row.circle_id || null,
+      email: row.email || null,
+      isVerified: Boolean(Number(row.is_verified)),
+      avatarUrl: row.avatar_url || null,
+      bio: row.bio || '',
+      gender: normalizeGender(row.gender, 'other'),
+    },
+    privacy: {
+      whoCanMessage: normalizeAudience(row.who_can_message, 'everyone'),
+      whoCanInvite: normalizeAudience(row.who_can_invite, 'everyone'),
+      profileVisibility: normalizeAudience(row.profile_visibility, 'everyone'),
+      readReceipts: Boolean(Number(row.read_receipts)),
+      blockedUsersCount: Number(blocked?.count || 0),
+    },
+    notifications: {
+      messages: Boolean(Number(row.notify_messages)),
+      circleActivity: Boolean(Number(row.notify_circle_activity)),
+      voiceRoomReminders: Boolean(Number(row.notify_voice_reminders)),
+      mentions: Boolean(Number(row.notify_mentions)),
+      emailNotifications: Boolean(Number(row.notify_email)),
+    },
+  };
+}
+
+async function updateExtendedProfile(userId, { displayName, bio, avatarUrl, gender }) {
+  const row = await one('SELECT id, display_name, bio, avatar_url, gender FROM users WHERE id = ?', [userId]);
+  if (!row) {
+    const e = new Error('NOT_FOUND');
+    e.code = 'NOT_FOUND';
+    throw e;
+  }
+  const nextName =
+    typeof displayName === 'string' && displayName.trim().length >= 2
+      ? displayName.trim().slice(0, 64)
+      : String(row.display_name || 'Circle user').trim().slice(0, 64) || 'Circle user';
+  const nextBio =
+    typeof bio === 'string'
+      ? bio.trim().slice(0, 240)
+      : typeof row.bio === 'string'
+      ? row.bio.slice(0, 240)
+      : '';
+  let nextAvatar = null;
+  if (typeof avatarUrl === 'string') {
+    const trimmed = avatarUrl.trim();
+    if (trimmed.length > 0) nextAvatar = trimmed.slice(0, 2048);
+  } else if (typeof row.avatar_url === 'string' && row.avatar_url.trim()) {
+    nextAvatar = row.avatar_url.trim().slice(0, 2048);
+  }
+  const nextGender = normalizeGender(gender, normalizeGender(row.gender, 'other'));
+  await q('UPDATE users SET display_name = ?, bio = ?, avatar_url = ?, gender = ? WHERE id = ?', [
+    nextName,
+    nextBio,
+    nextAvatar,
+    nextGender,
+    userId,
+  ]);
+  return { displayName: nextName, bio: nextBio, avatarUrl: nextAvatar, gender: nextGender };
+}
+
+async function getSavedDrops(userId) {
+  const rows = await q(
+    `SELECT
+      f.id,
+      f.title,
+      f.subtitle,
+      f.kind,
+      f.media_url,
+      f.circle_slug,
+      s.saved_at
+    FROM saved_drops s
+    JOIN feed_posts f ON f.id = s.post_id
+    WHERE s.user_id = ?
+    ORDER BY s.saved_at DESC
+    LIMIT 200`,
+    [userId]
+  );
+  return rows.rows.map((r) => ({
+    id: r.id,
+    title: r.title,
+    subtitle: r.subtitle || null,
+    kind: r.kind === 'video' ? 'video' : 'post',
+    mediaUrl: r.media_url || null,
+    circleSlug: r.circle_slug || 'general',
+    savedAt: Number(r.saved_at || 0),
+  }));
+}
+
+async function updatePrivacy(userId, body) {
+  const whoCanMessage = normalizeAudience(body?.whoCanMessage, 'everyone');
+  const whoCanInvite = normalizeAudience(body?.whoCanInvite, 'everyone');
+  const profileVisibility = normalizeAudience(body?.profileVisibility, 'everyone');
+  const readReceipts = asBool(body?.readReceipts);
+  await q(
+    `UPDATE users
+     SET who_can_message = ?, who_can_invite = ?, profile_visibility = ?, read_receipts = ?
+     WHERE id = ?`,
+    [whoCanMessage, whoCanInvite, profileVisibility, readReceipts ? 1 : 0, userId]
+  );
+  return { whoCanMessage, whoCanInvite, profileVisibility, readReceipts };
+}
+
+async function updateNotifications(userId, body) {
+  const messages = asBool(body?.messages);
+  const circleActivity = asBool(body?.circleActivity);
+  const voiceRoomReminders = asBool(body?.voiceRoomReminders);
+  const mentions = asBool(body?.mentions);
+  const emailNotifications = asBool(body?.emailNotifications);
+  await q(
+    `UPDATE users
+     SET notify_messages = ?, notify_circle_activity = ?, notify_voice_reminders = ?, notify_mentions = ?, notify_email = ?
+     WHERE id = ?`,
+    [
+      messages ? 1 : 0,
+      circleActivity ? 1 : 0,
+      voiceRoomReminders ? 1 : 0,
+      mentions ? 1 : 0,
+      emailNotifications ? 1 : 0,
+      userId,
+    ]
+  );
+  return { messages, circleActivity, voiceRoomReminders, mentions, emailNotifications };
+}
+
+async function changeEmail(userId, nextEmail) {
+  const emailNorm = String(nextEmail || '')
+    .trim()
+    .toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailNorm)) {
+    const e = new Error('BAD_EMAIL');
+    e.code = 'BAD_EMAIL';
+    throw e;
+  }
+  const dup = await one('SELECT id FROM users WHERE email = ? AND id <> ?', [emailNorm, userId]);
+  if (dup) {
+    const e = new Error('EMAIL_TAKEN');
+    e.code = 'EMAIL_TAKEN';
+    throw e;
+  }
+  await q('UPDATE users SET email = ?, is_verified = 0 WHERE id = ?', [emailNorm, userId]);
+  return { email: emailNorm, isVerified: false };
+}
+
+async function changePassword(userId, currentPassword, nextPassword) {
+  const row = await one('SELECT password_hash FROM users WHERE id = ?', [userId]);
+  if (!row || !row.password_hash) {
+    const e = new Error('BAD_CREDENTIALS');
+    e.code = 'BAD_CREDENTIALS';
+    throw e;
+  }
+  if (!bcrypt.compareSync(String(currentPassword || ''), row.password_hash)) {
+    const e = new Error('BAD_CREDENTIALS');
+    e.code = 'BAD_CREDENTIALS';
+    throw e;
+  }
+  if (typeof nextPassword !== 'string' || nextPassword.length < 8) {
+    const e = new Error('BAD_PASSWORD');
+    e.code = 'BAD_PASSWORD';
+    throw e;
+  }
+  await q('UPDATE users SET password_hash = ? WHERE id = ?', [bcrypt.hashSync(nextPassword, 12), userId]);
+  return { ok: true };
+}
+
+async function listActiveSessions(userId) {
+  const now = Date.now();
+  const rows = await q(
+    'SELECT id, created_at, expires_at FROM refresh_tokens WHERE user_id = ? AND expires_at > ? ORDER BY created_at DESC',
+    [userId, now]
+  );
+  return rows.rows.map((r) => ({
+    id: r.id,
+    createdAt: Number(r.created_at || 0),
+    expiresAt: Number(r.expires_at || 0),
+  }));
+}
+
+async function logoutAllSessions(userId) {
+  await q('DELETE FROM refresh_tokens WHERE user_id = ?', [userId]);
+}
+
+async function deleteAccount(userId) {
+  await q('DELETE FROM users WHERE id = ?', [userId]);
+}
+
+async function verifyEmail(token) {
+  const t = typeof token === 'string' ? token.trim() : '';
+  if (!t) {
+    const e = new Error('BAD_TOKEN');
+    e.code = 'BAD_TOKEN';
+    throw e;
+  }
+  const row = await one(
+    'SELECT id FROM users WHERE email_verify_token = ? AND email_verify_expires IS NOT NULL AND email_verify_expires > ?',
+    [t, Date.now()]
+  );
+  if (!row) {
+    const e = new Error('BAD_TOKEN');
+    e.code = 'BAD_TOKEN';
+    throw e;
+  }
+  await q(
+    'UPDATE users SET is_verified = 1, email_verify_token = NULL, email_verify_expires = NULL WHERE id = ?',
+    [row.id]
+  );
+  return { ok: true };
+}
+
+async function resendVerification(userId) {
+  const row = await one(
+    'SELECT id, display_name, email, is_verified FROM users WHERE id = ? AND email IS NOT NULL',
+    [userId]
+  );
+  if (!row || !row.email) {
+    const e = new Error('NOT_FOUND');
+    e.code = 'NOT_FOUND';
+    throw e;
+  }
+  if (Number(row.is_verified)) {
+    const e = new Error('ALREADY_VERIFIED');
+    e.code = 'ALREADY_VERIFIED';
+    throw e;
+  }
+  const now = Date.now();
+  const verifyToken = crypto.randomBytes(32).toString('hex');
+  const verifyExpires = now + 24 * 60 * 60 * 1000;
+  await q('UPDATE users SET email_verify_token = ?, email_verify_expires = ? WHERE id = ?', [
+    verifyToken,
+    verifyExpires,
+    userId,
+  ]);
+  const circleRow = await one('SELECT circle_id FROM users WHERE id = ?', [userId]);
+  const circleId = circleRow?.circle_id || '';
+  const verifyUrl = `${publicBaseUrl()}/api/auth/verify-email?token=${encodeURIComponent(verifyToken)}`;
+  void mailService
+    .sendMail({
+      to: row.email,
+      subject: 'Verify your Circle email',
+      text: `Hi ${row.display_name},\n\nVerify your email:\n${verifyUrl}\n\nYour Circle ID: ${circleId}`,
+      html: `<p>Hi <strong>${escapeHtml(row.display_name)}</strong>,</p><p><a href="${verifyUrl}">Verify email</a></p>`,
+    })
+    .catch((err) => console.error('[auth] resend mail', err));
+  return { ok: true };
+}
+
+function verifyAccessToken(token) {
+  if (!token) return null;
+  try {
+    const { access } = jwtSecrets();
+    const p = jwt.verify(token, access);
+    if (p.scope !== 'access' || typeof p.sub !== 'string') return null;
+    return p.sub;
+  } catch {
+    return null;
+  }
+}
+
+module.exports = {
+  register,
+  login,
+  refresh,
+  verifyEmail,
+  resendVerification,
+  verifyAccessToken,
+  completeLegacyAccount,
+  completeOnboarding,
+  updateProfile,
+  updateExtendedProfile,
+  getAccountCenter,
+  getSavedDrops,
+  updatePrivacy,
+  updateNotifications,
+  changeEmail,
+  changePassword,
+  listActiveSessions,
+  logoutAllSessions,
+  deleteAccount,
+  signAccess,
+  hashRefreshToken,
+  publicBaseUrl,
+};

@@ -1,0 +1,11 @@
+**/node_modules
+**/.git
+**/.expo
+**/.next
+**/.DS_Store
+**/*.log
+client/
+docs/
+apps/
+terminals/
+agent-transcripts/

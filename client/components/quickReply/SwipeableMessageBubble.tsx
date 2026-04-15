@@ -1,0 +1,336 @@
+import { MessageCircleReply } from 'lucide-react-native';
+import React, { useCallback, useEffect, useMemo, useRef, type ComponentType } from 'react';
+import { Platform, StyleSheet, View, type ViewStyle } from 'react-native';
+import { Gesture, GestureDetector } from 'react-native-gesture-handler';
+import Animated, {
+  Extrapolation,
+  interpolate,
+  runOnJS,
+  useAnimatedStyle,
+  useSharedValue,
+  withSpring,
+} from 'react-native-reanimated';
+
+import { replyHapticCommit, replyHapticLight } from '../../lib/haptics';
+import { createDoubleTapReplyGesture } from './DoubleTapReplyHandler';
+
+const MAX_DRAG = 112;
+const COMMIT_THRESHOLD = 52;
+/** Max gap between taps when counting triple on web. */
+const WEB_TRIPLE_GAP_MS = 520;
+
+type WebClickViewProps = React.ComponentProps<typeof View> & {
+  onClick?: () => void;
+};
+const WebClickView = View as unknown as ComponentType<WebClickViewProps>;
+
+export type SwipeableMessageBubbleProps = {
+  children: React.ReactNode;
+  onQuickReply: () => void;
+  /** When false, only double-tap / double-click applies */
+  swipeEnabled?: boolean;
+  /** Set false when a child handles double-tap (e.g. image delayed open + reply). */
+  doubleTapEnabled?: boolean;
+  /** Three quick taps translate (native). Disables double-tap reply on this bubble — use swipe to reply. */
+  onTripleTapTranslate?: () => void;
+  disabled?: boolean;
+};
+
+function triggerReply(onQuickReply: () => void) {
+  replyHapticLight();
+  onQuickReply();
+}
+
+function triggerSwipeReply(onQuickReply: () => void) {
+  replyHapticCommit();
+  onQuickReply();
+}
+
+function triggerTripleTranslate(onTripleTapTranslate: () => void) {
+  replyHapticLight();
+  onTripleTapTranslate();
+}
+
+/** Web: supports both double-tap reply and optional triple-tap translate. */
+function WebMultiTapWrap({
+  children,
+  onQuickReply,
+  onTriple,
+}: {
+  children: React.ReactNode;
+  onQuickReply?: () => void;
+  onTriple?: () => void;
+}) {
+  const lastPressAt = useRef(0);
+  const countRef = useRef(0);
+  const resetTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const delayedDoubleTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(
+    () => () => {
+      if (resetTimer.current) clearTimeout(resetTimer.current);
+      if (delayedDoubleTimer.current) clearTimeout(delayedDoubleTimer.current);
+    },
+    []
+  );
+
+  const onClick = useCallback(() => {
+    const now = Date.now();
+    if (resetTimer.current) {
+      clearTimeout(resetTimer.current);
+      resetTimer.current = null;
+    }
+    if (delayedDoubleTimer.current) {
+      clearTimeout(delayedDoubleTimer.current);
+      delayedDoubleTimer.current = null;
+    }
+    if (now - lastPressAt.current > WEB_TRIPLE_GAP_MS) {
+      countRef.current = 0;
+    }
+    countRef.current += 1;
+    lastPressAt.current = now;
+
+    if (countRef.current >= 3 && onTriple) {
+      countRef.current = 0;
+      triggerTripleTranslate(onTriple);
+      return;
+    }
+
+    if (countRef.current === 2 && onQuickReply) {
+      if (!onTriple) {
+        countRef.current = 0;
+        triggerReply(onQuickReply);
+        return;
+      }
+      delayedDoubleTimer.current = setTimeout(() => {
+        if (countRef.current === 2) {
+          countRef.current = 0;
+          triggerReply(onQuickReply);
+        }
+        delayedDoubleTimer.current = null;
+      }, WEB_TRIPLE_GAP_MS + 30);
+    }
+
+    resetTimer.current = setTimeout(() => {
+      countRef.current = 0;
+      resetTimer.current = null;
+    }, WEB_TRIPLE_GAP_MS + 40);
+  }, [onQuickReply, onTriple]);
+
+  const wrapStyle: ViewStyle = {
+    ...styles.webPressWrap,
+    ...(Platform.OS === 'web' ? ({ cursor: 'default' } as unknown as ViewStyle) : {}),
+  };
+
+  return (
+    <WebClickView onClick={onClick} style={wrapStyle}>
+      {children}
+    </WebClickView>
+  );
+}
+
+export function SwipeableMessageBubble({
+  children,
+  onQuickReply,
+  swipeEnabled = true,
+  doubleTapEnabled = true,
+  onTripleTapTranslate,
+  disabled,
+}: SwipeableMessageBubbleProps) {
+  const dragX = useSharedValue(0);
+
+  const panEnabled = swipeEnabled && Platform.OS !== 'web' && !disabled;
+
+  const commitSwipe = useCallback(() => {
+    triggerSwipeReply(onQuickReply);
+  }, [onQuickReply]);
+
+  const pan = useMemo(
+    () =>
+      Gesture.Pan()
+        .enabled(panEnabled)
+        .activeOffsetX(-14)
+        .failOffsetY([-22, 22])
+        .onUpdate((e) => {
+          'worklet';
+          const x = Math.min(0, e.translationX);
+          dragX.value = Math.max(-MAX_DRAG, x);
+        })
+        .onEnd((e) => {
+          'worklet';
+          const passed = e.translationX < -COMMIT_THRESHOLD;
+          if (passed) {
+            runOnJS(commitSwipe)();
+          }
+          dragX.value = withSpring(0, { damping: 17, stiffness: 260 });
+        }),
+    [commitSwipe, dragX, panEnabled]
+  );
+
+  const wantsTriple = Boolean(onTripleTapTranslate) && !disabled;
+  const wantsDouble = doubleTapEnabled && !disabled;
+
+  const doubleTapDisabled = !wantsDouble;
+  const onJsDoubleTapReply = useCallback(() => {
+    triggerReply(onQuickReply);
+  }, [onQuickReply]);
+  const doubleTap = useMemo(
+    () => createDoubleTapReplyGesture(onJsDoubleTapReply, doubleTapDisabled),
+    [doubleTapDisabled, onJsDoubleTapReply]
+  );
+
+  const scheduleTriple = useCallback(() => {
+    if (onTripleTapTranslate) {
+      triggerTripleTranslate(onTripleTapTranslate);
+    }
+  }, [onTripleTapTranslate]);
+
+  const tripleTap = useMemo(() => {
+    if (!wantsTriple) {
+      return Gesture.Tap().numberOfTaps(1).enabled(false);
+    }
+    return Gesture.Tap()
+      .numberOfTaps(3)
+      .maxDuration(520)
+      .onEnd(() => {
+        runOnJS(scheduleTriple)();
+      });
+  }, [scheduleTriple, wantsTriple]);
+
+  const stubPan = useMemo(() => Gesture.Pan().enabled(false), []);
+
+  const composed = useMemo(() => {
+    const p = panEnabled ? pan : stubPan;
+    if (wantsTriple) {
+      if (wantsDouble) {
+        if (panEnabled) {
+          return Gesture.Exclusive(p, tripleTap, doubleTap);
+        }
+        return Gesture.Exclusive(tripleTap, doubleTap);
+      }
+      if (panEnabled) {
+        return Gesture.Exclusive(p, tripleTap);
+      }
+      return tripleTap;
+    }
+    if (doubleTapDisabled) {
+      return p;
+    }
+    if (!panEnabled) {
+      return doubleTap;
+    }
+    return Gesture.Exclusive(p, doubleTap);
+  }, [doubleTap, doubleTapDisabled, pan, panEnabled, stubPan, tripleTap, wantsDouble, wantsTriple]);
+
+  const bubbleStyle = useAnimatedStyle(() => ({
+    transform: [{ translateX: dragX.value }],
+  }));
+
+  const hintStyle = useAnimatedStyle(() => ({
+    opacity: interpolate(dragX.value, [0, -24, -MAX_DRAG], [0, 0.35, 0.95], Extrapolation.CLAMP),
+  }));
+
+  const tintStyle = useAnimatedStyle(() => ({
+    opacity: interpolate(dragX.value, [0, -20, -MAX_DRAG], [0, 0.12, 0.28], Extrapolation.CLAMP),
+  }));
+
+  if (disabled) {
+    return (
+      <View style={styles.clip} collapsable={false}>
+        {children}
+      </View>
+    );
+  }
+
+  if (Platform.OS === 'web') {
+    if (!wantsDouble && !wantsTriple) {
+      return (
+        <View style={styles.clipWeb} collapsable={false}>
+          {children}
+        </View>
+      );
+    }
+    return (
+      <View style={styles.clipWeb}>
+        <WebMultiTapWrap
+          onQuickReply={wantsDouble ? onQuickReply : undefined}
+          onTriple={wantsTriple ? onTripleTapTranslate : undefined}
+        >
+          {children}
+        </WebMultiTapWrap>
+      </View>
+    );
+  }
+
+  if (!panEnabled && doubleTapDisabled && !wantsTriple) {
+    return (
+      <View style={styles.clip} collapsable={false}>
+        {children}
+      </View>
+    );
+  }
+
+  if (!panEnabled && wantsTriple) {
+    return (
+      <View style={styles.clip} collapsable={false}>
+        <GestureDetector gesture={tripleTap}>
+          <View collapsable={false}>{children}</View>
+        </GestureDetector>
+      </View>
+    );
+  }
+
+  return (
+    <View style={styles.clip}>
+      <Animated.View style={[styles.replyLane, tintStyle]} pointerEvents="none" />
+      <Animated.View style={[styles.replyIconWrap, hintStyle]} pointerEvents="none">
+        <MessageCircleReply color="#e2e8f0" size={22} strokeWidth={2} />
+      </Animated.View>
+      <GestureDetector gesture={composed}>
+        <Animated.View style={[styles.fore, bubbleStyle]} collapsable={false}>
+          {children}
+        </Animated.View>
+      </GestureDetector>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  clip: {
+    position: 'relative',
+    overflow: 'hidden',
+    alignSelf: 'flex-start',
+    maxWidth: '100%',
+    borderRadius: 14,
+  },
+  /** Web: don't clip shadows; swipe is off anyway. */
+  clipWeb: {
+    position: 'relative',
+    alignSelf: 'flex-start',
+    maxWidth: '100%',
+    overflow: 'visible',
+  },
+  webPressWrap: {
+    alignSelf: 'stretch',
+  },
+  replyLane: {
+    ...StyleSheet.absoluteFillObject,
+    left: undefined,
+    width: 72,
+    right: 0,
+    backgroundColor: '#5E5CE6',
+  },
+  replyIconWrap: {
+    position: 'absolute',
+    right: 18,
+    top: 0,
+    bottom: 0,
+    width: 36,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  fore: {
+    position: 'relative',
+    zIndex: 2,
+  },
+});

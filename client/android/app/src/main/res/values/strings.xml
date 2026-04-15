@@ -1,0 +1,4 @@
+<resources>
+  <string name="app_name">Circle</string>
+  <string name="blob_provider_authority">com.anonymous.circle.blob_provider</string>
+</resources>

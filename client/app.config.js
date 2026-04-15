@@ -1,0 +1,52 @@
+/**
+ * Ensures client/.env is applied before Metro inlines EXPO_PUBLIC_* and before `extra` is read.
+ * Run the app from the `client` folder (`npm start`), or use repo-root `npm start` which forwards here.
+ */
+const fs = require('fs');
+const path = require('path');
+
+function loadEnvFile() {
+  const envPath = path.join(__dirname, '.env');
+  if (!fs.existsSync(envPath)) return;
+  const raw = fs.readFileSync(envPath, 'utf8');
+  for (const line of raw.split(/\r?\n/)) {
+    const t = line.trim();
+    if (!t || t.startsWith('#')) continue;
+    const i = t.indexOf('=');
+    if (i <= 0) continue;
+    const k = t.slice(0, i).trim();
+    let v = t.slice(i + 1).trim();
+    if (
+      (v.startsWith('"') && v.endsWith('"')) ||
+      (v.startsWith("'") && v.endsWith("'"))
+    ) {
+      v = v.slice(1, -1);
+    }
+    if (process.env[k] === undefined || process.env[k] === '') {
+      process.env[k] = v;
+    }
+  }
+}
+
+loadEnvFile();
+
+const appJson = require('./app.json');
+
+const apiFromEnv = (
+  process.env.EXPO_PUBLIC_CIRCLE_API_URL ||
+  process.env.EXPO_PUBLIC_SOCKET_URL ||
+  ''
+).trim();
+
+module.exports = {
+  expo: {
+    ...appJson.expo,
+    extra: {
+      ...(appJson.expo.extra || {}),
+      /** Runtime fallback in circleApiBaseUrl() when env inlining is stale or missing */
+      circleApiBaseUrl: apiFromEnv || null,
+      realtimeVoiceWorkerUrl:
+        (process.env.EXPO_PUBLIC_REALTIME_VOICE_WORKER_URL || '').trim() || null,
+    },
+  },
+};

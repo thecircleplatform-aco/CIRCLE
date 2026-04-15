@@ -1,0 +1,237 @@
+import { sessionHeaders } from './circleSession';
+import { readJsonObjectSafe } from './httpJson';
+import { circleApiBaseUrl } from './voiceSend';
+import { normalizeUserGender, type UserGender } from './userGender';
+
+export type AudienceValue = 'everyone' | 'followers' | 'nobody';
+
+export type AccountCenterSnapshot = {
+  user: {
+    userId: string;
+    displayName: string;
+    circleId: string | null;
+    email: string | null;
+    isVerified: boolean;
+    avatarUrl: string | null;
+    bio: string;
+    gender: UserGender;
+  };
+  privacy: {
+    whoCanMessage: AudienceValue;
+    whoCanInvite: AudienceValue;
+    profileVisibility: AudienceValue;
+    readReceipts: boolean;
+    blockedUsersCount: number;
+  };
+  notifications: {
+    messages: boolean;
+    circleActivity: boolean;
+    voiceRoomReminders: boolean;
+    mentions: boolean;
+    emailNotifications: boolean;
+  };
+};
+
+function toAudience(value: unknown): AudienceValue {
+  const v = String(value || '').toLowerCase();
+  if (v === 'followers') return 'followers';
+  if (v === 'nobody') return 'nobody';
+  return 'everyone';
+}
+
+export async function fetchAccountCenter(userId: string): Promise<AccountCenterSnapshot> {
+  const api = circleApiBaseUrl();
+  const res = await fetch(`${api}/api/auth/account-center`, {
+    headers: sessionHeaders(userId),
+  });
+  const data = await readJsonObjectSafe(res, 'account_center');
+  if (!res.ok) throw new Error(typeof data.error === 'string' ? data.error : `account HTTP ${res.status}`);
+  const user = (data.user as Record<string, unknown> | undefined) ?? {};
+  const privacy = (data.privacy as Record<string, unknown> | undefined) ?? {};
+  const notifications = (data.notifications as Record<string, unknown> | undefined) ?? {};
+  return {
+    user: {
+      userId: String(user.userId ?? userId),
+      displayName: String(user.displayName ?? 'Circle user'),
+      circleId: user.circleId != null ? String(user.circleId) : null,
+      email: user.email != null ? String(user.email) : null,
+      isVerified: Boolean(user.isVerified),
+      avatarUrl: user.avatarUrl != null ? String(user.avatarUrl) : null,
+      bio: String(user.bio ?? ''),
+      gender: normalizeUserGender(user.gender),
+    },
+    privacy: {
+      whoCanMessage: toAudience(privacy.whoCanMessage),
+      whoCanInvite: toAudience(privacy.whoCanInvite),
+      profileVisibility: toAudience(privacy.profileVisibility),
+      readReceipts: Boolean(privacy.readReceipts),
+      blockedUsersCount: Number(privacy.blockedUsersCount ?? 0),
+    },
+    notifications: {
+      messages: Boolean(notifications.messages),
+      circleActivity: Boolean(notifications.circleActivity),
+      voiceRoomReminders: Boolean(notifications.voiceRoomReminders),
+      mentions: Boolean(notifications.mentions),
+      emailNotifications: Boolean(notifications.emailNotifications),
+    },
+  };
+}
+
+export async function updateAccountProfile(
+  userId: string,
+  body: { displayName: string; bio: string; avatarUrl?: string | null }
+): Promise<{ displayName: string; bio: string; avatarUrl: string | null }> {
+  const api = circleApiBaseUrl();
+  const res = await fetch(`${api}/api/auth/account-center/profile`, {
+    method: 'PUT',
+    headers: sessionHeaders(userId),
+    body: JSON.stringify(body),
+  });
+  const data = await readJsonObjectSafe(res, 'update_profile');
+  if (!res.ok) throw new Error(typeof data.error === 'string' ? data.error : `profile HTTP ${res.status}`);
+  return {
+    displayName: String(data.displayName ?? body.displayName),
+    bio: String(data.bio ?? body.bio ?? ''),
+    avatarUrl: data.avatarUrl != null ? String(data.avatarUrl) : null,
+  };
+}
+
+export async function fetchSavedDrops(userId: string): Promise<
+  Array<{
+    id: string;
+    title: string;
+    subtitle: string | null;
+    kind: 'post' | 'video';
+    circleSlug: string;
+    savedAt: number;
+  }>
+> {
+  const api = circleApiBaseUrl();
+  const res = await fetch(`${api}/api/auth/account-center/saved-drops`, {
+    headers: sessionHeaders(userId),
+  });
+  const data = await readJsonObjectSafe(res, 'saved_drops');
+  if (!res.ok) throw new Error(typeof data.error === 'string' ? data.error : `saved HTTP ${res.status}`);
+  const rows = Array.isArray(data.items) ? data.items : [];
+  return rows.map((row) => {
+    const item = row as Record<string, unknown>;
+    return {
+      id: String(item.id ?? ''),
+      title: String(item.title ?? ''),
+      subtitle: item.subtitle != null ? String(item.subtitle) : null,
+      kind: item.kind === 'video' ? 'video' : 'post',
+      circleSlug: String(item.circleSlug ?? 'general'),
+      savedAt: Number(item.savedAt ?? 0),
+    };
+  });
+}
+
+export async function updatePrivacySettings(
+  userId: string,
+  body: AccountCenterSnapshot['privacy']
+): Promise<AccountCenterSnapshot['privacy']> {
+  const api = circleApiBaseUrl();
+  const res = await fetch(`${api}/api/auth/account-center/privacy`, {
+    method: 'PUT',
+    headers: sessionHeaders(userId),
+    body: JSON.stringify(body),
+  });
+  const data = await readJsonObjectSafe(res, 'privacy');
+  if (!res.ok) throw new Error(typeof data.error === 'string' ? data.error : `privacy HTTP ${res.status}`);
+  return {
+    whoCanMessage: toAudience(data.whoCanMessage),
+    whoCanInvite: toAudience(data.whoCanInvite),
+    profileVisibility: toAudience(data.profileVisibility),
+    readReceipts: Boolean(data.readReceipts),
+    blockedUsersCount: Number(body.blockedUsersCount || 0),
+  };
+}
+
+export async function updateNotificationSettings(
+  userId: string,
+  body: AccountCenterSnapshot['notifications']
+): Promise<AccountCenterSnapshot['notifications']> {
+  const api = circleApiBaseUrl();
+  const res = await fetch(`${api}/api/auth/account-center/notifications`, {
+    method: 'PUT',
+    headers: sessionHeaders(userId),
+    body: JSON.stringify(body),
+  });
+  const data = await readJsonObjectSafe(res, 'notifications');
+  if (!res.ok) throw new Error(typeof data.error === 'string' ? data.error : `notify HTTP ${res.status}`);
+  return {
+    messages: Boolean(data.messages),
+    circleActivity: Boolean(data.circleActivity),
+    voiceRoomReminders: Boolean(data.voiceRoomReminders),
+    mentions: Boolean(data.mentions),
+    emailNotifications: Boolean(data.emailNotifications),
+  };
+}
+
+export async function updateAccountEmail(userId: string, email: string): Promise<void> {
+  const api = circleApiBaseUrl();
+  const res = await fetch(`${api}/api/auth/account-center/email`, {
+    method: 'PUT',
+    headers: sessionHeaders(userId),
+    body: JSON.stringify({ email }),
+  });
+  const data = await readJsonObjectSafe(res, 'change_email');
+  if (!res.ok) throw new Error(typeof data.error === 'string' ? data.error : `email HTTP ${res.status}`);
+}
+
+export async function updateAccountPassword(
+  userId: string,
+  currentPassword: string,
+  nextPassword: string
+): Promise<void> {
+  const api = circleApiBaseUrl();
+  const res = await fetch(`${api}/api/auth/account-center/password`, {
+    method: 'PUT',
+    headers: sessionHeaders(userId),
+    body: JSON.stringify({ currentPassword, nextPassword }),
+  });
+  const data = await readJsonObjectSafe(res, 'change_password');
+  if (!res.ok) throw new Error(typeof data.error === 'string' ? data.error : `password HTTP ${res.status}`);
+}
+
+export async function fetchActiveSessions(
+  userId: string
+): Promise<Array<{ id: string; createdAt: number; expiresAt: number }>> {
+  const api = circleApiBaseUrl();
+  const res = await fetch(`${api}/api/auth/account-center/sessions`, {
+    headers: sessionHeaders(userId),
+  });
+  const data = await readJsonObjectSafe(res, 'sessions');
+  if (!res.ok) throw new Error(typeof data.error === 'string' ? data.error : `sessions HTTP ${res.status}`);
+  const rows = Array.isArray(data.sessions) ? data.sessions : [];
+  return rows.map((row) => {
+    const item = row as Record<string, unknown>;
+    return {
+      id: String(item.id ?? ''),
+      createdAt: Number(item.createdAt ?? 0),
+      expiresAt: Number(item.expiresAt ?? 0),
+    };
+  });
+}
+
+export async function logoutAllDevices(userId: string): Promise<void> {
+  const api = circleApiBaseUrl();
+  const res = await fetch(`${api}/api/auth/account-center/logout-all`, {
+    method: 'POST',
+    headers: sessionHeaders(userId),
+    body: '{}',
+  });
+  const data = await readJsonObjectSafe(res, 'logout_all');
+  if (!res.ok) throw new Error(typeof data.error === 'string' ? data.error : `logout-all HTTP ${res.status}`);
+}
+
+export async function deleteAccountApi(userId: string): Promise<void> {
+  const api = circleApiBaseUrl();
+  const res = await fetch(`${api}/api/auth/account-center`, {
+    method: 'DELETE',
+    headers: sessionHeaders(userId),
+    body: JSON.stringify({ confirm: 'DELETE' }),
+  });
+  const data = await readJsonObjectSafe(res, 'delete_account');
+  if (!res.ok) throw new Error(typeof data.error === 'string' ? data.error : `delete HTTP ${res.status}`);
+}

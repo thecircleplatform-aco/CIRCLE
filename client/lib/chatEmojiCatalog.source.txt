@@ -1,0 +1,709 @@
+# emoji|english keywords (lowercased when compiled). One grapheme per line before |.
+😀|grin grinning smile happy face laugh joy cheerful
+😃|smile big eyes mouth open happy teeth
+😄|smile grin eyes mouth happy laugh
+😁|beam grin smile teeth happy cheesy
+😆|laugh closed eyes smile happy squint
+😅|sweat smile nervous relief awkward oops
+🤣|rofl laugh floor rolling tears funny haha
+😂|joy tears laugh cry funny haha lmao
+🙂|slight smile polite okay fine
+🙃|upside down silly sarcasm flip
+😉|wink flirt joke tease
+😊|blush smile pleased shy happy warm
+😇|halo angel innocent sweet good
+🥰|love hearts smile crush adore
+😍|heart eyes love crush adore starstruck
+🤩|star struck wow excited impressed
+😘|kiss love flirty heart blow
+😗|kiss whistle pucker
+😚|kiss closed eyes love
+😙|kiss smile smooch
+😋|yum tasty delicious tongue food savor
+😛|tongue silly tease playful
+😜|wink tongue crazy joke silly
+🤪|zany wild crazy tongue wink silly
+😝|tongue squint joke silly
+🤑|money rich dollar mouth cash
+🤗|hug hugging arms embrace welcome
+🤭|giggle oops hand mouth secret laugh
+🤫|shush quiet silence secret whisper
+🤔|think thinking hmm wonder idea question
+🤐|zipper mouth quiet secret sealed
+🤨|raised eyebrow skeptical doubt hmm
+😐|neutral meh blank poker face
+😑|expressionless blank annoyed
+😶|no mouth silent quiet speechless
+😏|smirk smug flirt mischief
+😒|unamused annoyed side eye ugh meh
+🙄|roll eyes annoyed sarcastic whatever
+😬|grimace awkward nervous oops cringe
+🤥|lying lie pinocchio nose fib
+😌|relieved calm peace zen satisfied
+😔|pensive sad down thoughtful sigh
+😪|sleepy tired drool nap
+🤤|drool hungry yum want food desire
+😴|sleep tired zzz nap bedtime
+😷|mask sick medical covid health doctor
+🤒|thermometer sick fever ill
+🤕|hurt bandage injury ouch head
+🤢|nausea sick vomit green ill gross
+🤮|vomit sick puke ill gross barf
+🤧|sneeze tissue sick cold allergy
+🥵|hot heat fever sweat flush
+🥶|cold freeze freezing ice shiver blue
+🥴|woozy drunk dizzy tipsy cross eyed
+😵|dizzy spiral dead knocked out
+🤯|mind blown explode wow shock surprise
+🤠|cowboy hat howdy yeehaw western
+🥳|party celebrate birthday hat horn confetti
+😎|cool sunglasses shades swagger chill
+🤓|nerd glasses geek study smart
+🧐|monocle inspect curious fancy hmm
+😕|confused unsure meh worried
+😟|worried sad concerned frown
+🙁|slight frown sad unhappy
+😮|open mouth surprised gasp wow o
+😯|hushed surprise stunned quiet wow
+😲|astonished shocked wow gasp amazed
+😳|flushed embarrassed blush shy awkward
+🥺|pleading puppy eyes sad please cute
+😦|frown open mouth worried gasp
+😧|anguished pain distressed hurt
+😨|fear scared frightened worried yikes
+😰|anxious sweat cold nervous scared
+😥|sad relieved tear disappointed sweat
+😢|tear cry sad sob weep
+😭|loud cry sob tears sad bawling
+😱|scream fear panic shocked horror
+😖|confounded frustrated ugh stressed
+😣|persevere struggle headache stressed
+😞|disappointed sad down upset sigh
+😓|downcast sweat tired stressed sad
+😩|weary tired exhausted ugh whine
+😫|tired fed up exhausted ugh
+🥱|yawn sleepy bored tired bedtime
+😤|triumph steam nose huff proud annoyed
+😡|rage angry mad pout red furious
+😠|angry mad upset annoyed glare
+🤬|swear censor angry curse mad profanity
+👍|thumbs up ok yes good approve like agree
+👎|thumbs down no bad disagree boo
+👏|clap applause bravo congrats celebrate
+🙌|raise hands celebrate hooray praise yay
+👋|wave hi hello bye hey greeting
+🤝|handshake deal agree welcome partners
+💪|flex muscle strong gym workout bicep power
+❤️|red heart love like valentine passion
+🧡|orange heart love
+💛|yellow heart love happy friendship
+💚|green heart love luck vegan
+💙|blue heart love calm trust
+💜|purple heart love
+🖤|black heart love dark goth
+💔|broken heart sad breakup hurt love
+🔥|fire lit hot flame trending excellent burn
+✨|sparkle stars magic shine glitter new
+⭐|star favorite rating night gold
+🎉|party popper celebrate congrats confetti tada
+🎊|confetti ball celebrate party congrats
+✅|check mark yes ok done correct pass green tick
+❌|cross mark no wrong fail delete red x
+❓|question mark help huh what ask quiz
+💬|speech balloon chat message talk comment
+🙏|pray thanks please hope namaste hands folded
+👀|eyes look see peek watch voyeur
+🤷|shrug dunno idk whatever who knows
+🤦|facepalm frustrated ugh embarrassed palm
+👌|ok perfect nice chef kiss gesture hand
+✌️|peace victory two fingers v sign hand
+🤞|fingers crossed luck hope wish
+🤟|love you gesture hand ily
+🤘|rock horns metal concert hand devil
+🤙|call me shaka phone hang loose
+👈|point left back hand direction
+👉|point right hand direction next
+👆|point up hand direction
+👇|point down hand direction
+☝️|index point up one hand
+✋|raised hand stop high five palm
+🤚|raised back hand stop
+🖐|hand five fingers spread hi
+🖖|vulcan salute spock star trek live long
+✊|fist solidarity power punch protest
+👊|fist bump punch bro fight oncoming
+🤛|left fist bump
+🤜|right fist bump
+👏|clap applause hands
+🙌|raising hands celebration hooray
+👐|open hands jazz hands hug
+🤲|palms up together pray offer
+🤌|pinched fingers italian chef what gesture
+👋|wave waving hand hi bye
+💅|nail polish manicure sass fancy self care
+🦾|mechanical arm prosthetic robot bionic
+🦿|mechanical leg prosthetic robot
+🦵|leg limb kick
+🦶|foot feet toes stomp
+👂|ear hear listen sound
+👃|nose smell sniff
+🧠|brain think smart idea psychology
+🫀|anatomical heart organ health
+🫁|lungs breathe organ health
+🦷|tooth teeth dentist dental
+🦴|bone skeleton skull dog treat
+👀|eyes see look
+👁|eye vision look watch
+👅|tongue taste lick silly
+👄|lips mouth kiss
+🫦|biting lip nervous flirty anxious
+👶|baby infant newborn child toddler
+🧒|child kid young
+👦|boy kid child son
+👧|girl kid child daughter
+🧑|person adult gender neutral
+👱|blond person hair
+👨|man male guy father dad
+👩|woman female lady mother mom
+🧔|beard facial hair man person
+🧓|older adult elder senior
+👴|old man grandfather grandpa elder
+👵|old woman grandmother grandma elder
+🙍|person frowning sad upset
+🙎|person pouting annoyed
+🙅|no gesture stop refuse hands x
+🙆|ok gesture circle arms exercise
+💁|information desk person sass hair flip help
+🙋|raising hand question volunteer pick me
+🧏|deaf person accessibility sign
+🙇|bow apologize respect sorry thanks
+🤦|person facepalming frustrated ugh
+🤷|person shrugging dunno idk
+👮|police officer cop law security
+🕵|detective spy investigator magnifying
+💂|guard royal buckingham soldier
+👷|construction worker builder hard hat
+🤴|prince crown royal king
+👸|princess crown royal queen tiara
+👳|turban person cultural
+👲|person skullcap hat chinese
+🧕|woman headscarf hijab modesty
+🤵|person tuxedo formal wedding suit
+👰|bride wedding veil marriage
+🤰|pregnant pregnancy baby bump mother
+🤱|breast feeding nursing baby mother
+👼|baby angel cherub cute wings
+🎅|santa christmas holiday father claus
+🤶|mrs claus christmas holiday
+🦸|superhero hero comic cape power
+🦹|supervillain villain evil bad comic
+🧙|mage wizard witch magic fantasy spell
+🧚|fairy wings magic fantasy pixie
+🧛|vampire fangs halloween dracula blood
+🧜|merperson mermaid trident ocean fantasy
+🧝|elf ears fantasy lord rings
+🧞|genie lamp wish magic
+🧟|zombie halloween undead horror
+💆|massage relax spa face head
+💇|haircut salon barber style beauty
+🚶|walking walk pedestrian hike
+🧍|standing person wait still
+🧎|kneeling person pray propose
+👭|two women holding hands friends couple sisters
+👫|woman man couple holding hands date love
+👬|two men holding hands friends couple brothers
+💏|kiss couple love romance date
+💑|couple heart love romance dating valentine
+👪|family parents child kids
+🗣|speaking head talk shout announce
+👤|bust silhouette person user profile
+👥|busts silhouettes people group users
+🫂|people hugging embrace comfort friends love
+🐶|dog puppy pet woof animal cute canine
+🐱|cat kitten pet meow animal cute feline
+🐭|mouse rodent animal cute cheese
+🐹|hamster pet rodent cute animal
+🐰|bunny rabbit easter hop cute animal pet
+🦊|fox animal cute orange clever
+🐻|bear animal teddy cute forest
+🐼|panda bear cute bamboo china animal
+🐨|koala australia animal cute tree
+🐯|tiger stripes wild cat animal zoo
+🦁|lion king jungle wild cat animal mane
+🐮|cow moo farm animal milk beef
+🐷|pig oink farm animal cute pink
+🐽|pig nose snout oink cute
+🐸|frog ribbit green cute animal pond
+🐵|monkey ape silly animal banana
+🙈|see no evil monkey shy hide embarrassed
+🙉|hear no evil monkey ignore
+🙊|speak no evil monkey secret quiet
+🐒|monkey animal zoo ape
+🐔|chicken bird farm egg poultry
+🐧|penguin bird cold antarctica cute ice
+🐦|bird fly tweet wings sky
+🐤|baby chick bird yellow cute easter
+🦆|duck bird quack pond cute
+🦅|eagle bird america freedom wings fly
+🦉|owl bird wise night hoot
+🦇|bat halloween vampire night wings cave
+🐺|wolf wild howl forest animal dog
+🐗|boar pig wild animal forest
+🐴|horse ride gallop farm animal pony
+🦄|unicorn magic fantasy rainbow horn cute
+🐝|bee honey insect buzz flower sting
+🐛|bug caterpillar insect worm garden
+🦋|butterfly insect pretty wings spring
+🐌|snail slow shell slime garden
+🐞|ladybug beetle insect luck cute red
+🐜|ant insect colony small picnic
+🦟|mosquito insect bite summer pest
+🦗|cricket grasshopper insect chirp
+🕷|spider web insect halloween creepy arachnid
+🦂|scorpion desert sting insect dangerous
+🐢|turtle slow shell reptile ocean cute
+🐍|snake reptile hiss danger sly
+🦎|lizard reptile gecko cute scales
+🐙|octopus ocean sea creature tentacles cute
+🦑|squid ocean ink sea creature
+🦐|shrimp seafood ocean shellfish sushi
+🦞|lobster seafood ocean shellfish fancy
+🦀|crab seafood ocean shellfish zodiac cancer
+🐡|blowfish fish ocean puffer cute
+🐠|tropical fish ocean aquarium pet
+🐟|fish ocean swim seafood water
+🐬|dolphin ocean flipper smart cute sea
+🐳|whale ocean spout huge sea mammal
+🐋|whale ocean huge mammal blue
+🦈|shark ocean jaws danger fish predator
+🐊|crocodile alligator reptile swamp danger teeth
+🐅|tiger wild stripes big cat zoo
+🐆|leopard spots wild cat fast zoo
+🦓|zebra stripes africa horse animal safari
+🦍|gorilla ape strong primate zoo
+🦧|orangutan ape primate jungle red hair
+🐘|elephant trunk africa big memory zoo
+🦛|hippo river africa big water animal
+🦏|rhino horn africa thick skin zoo
+🐪|camel desert hump sand ride hot
+🐫|bactrian camel two humps desert
+🦒|giraffe tall neck spots africa zoo
+🦘|kangaroo australia hop joey pouch
+🦬|bison buffalo ox strong herd
+🐃|water buffalo ox farm asia
+🐂|ox bull farm taurus strong
+🐄|cow dairy farm milk moo cattle
+🐎|horse race ride gallop equestrian
+🐖|pig sow farm barn pink
+🐏|ram sheep male farm wool
+🐑|ewe sheep wool farm baa
+🐐|goat farm cheese climb bleat
+🦌|deer antlers forest reindeer gentle
+🐕|dog pet canine woof puppy
+🐩|poodle dog fancy pet groomed
+🐈|cat pet feline meow kitten
+🐓|rooster chicken farm morning crow
+🦃|turkey bird thanksgiving holiday poultry
+🦚|peacock bird feathers pretty pride
+🦜|parrot bird pirate talk colorful pet
+🦢|swan bird elegant lake white
+🦩|flamingo bird pink tropical legs
+🕊|dove bird peace olive branch white
+🐇|rabbit bunny hop easter cute pet
+🦝|raccoon trash panda mask cute animal
+🦨|skunk stink spray black white animal
+🦡|badger animal forest dig
+🦫|beaver dam wood teeth animal
+🦦|otter cute river playful animal
+🦥|sloth slow lazy tree branch cute
+🐁|mouse small rodent lab tiny
+🐀|rat rodent pest sewer
+🐿|chipmunk squirrel cute nuts forest
+🦔|hedgehog spines cute small animal
+🌵|cactus desert plant dry sharp mexico
+🎄|christmas tree holiday december pine lights
+🌲|evergreen tree forest pine nature
+🌳|deciduous tree nature park green shade
+🌴|palm tree beach tropical vacation island
+🌱|seedling plant grow new sprout green
+🌿|herb leaf plant tea green nature
+☘️|shamrock ireland luck clover green saint patrick
+🍀|four leaf clover luck irish fortune green
+🎍|bamboo decoration japan kadomatsu new year
+🎋|tanabata tree festival japan wish
+🍃|leaf fluttering wind fall nature green
+🍂|fallen leaf autumn fall brown nature
+🍁|maple leaf canada autumn fall red
+🌾|sheaf rice harvest grain farm crop
+🌻|sunflower yellow summer flower seeds happy
+🌹|rose flower love romance red valentine
+🥀|wilted rose dead flower sad faded
+🌺|hibiscus flower tropical pink pretty
+🌸|cherry blossom spring japan sakura pink flower
+🌼|blossom flower daisy yellow spring
+🌷|tulip flower spring garden bulb netherlands
+🍇|grapes fruit wine cluster purple food
+🍈|melon fruit summer sweet green food
+🍉|watermelon fruit summer picnic sweet seeds
+🍊|orange fruit citrus vitamin c food
+🍋|lemon fruit sour yellow citrus food
+🍌|banana fruit yellow potassium peel monkey
+🍍|pineapple fruit tropical sweet spiky food
+🥭|mango fruit tropical sweet orange food
+🍎|apple fruit red teacher school healthy food
+🍏|green apple fruit sour healthy food
+🍐|pear fruit green sweet food
+🍑|peach fruit butt cheek emoji summer food
+🍒|cherries fruit red sweet pair food
+🍓|strawberry fruit red sweet berry dessert
+🫐|blueberries fruit berry antioxidant food
+🥝|kiwi fruit green seeds tart food
+🍅|tomato fruit vegetable red sauce salad food
+🫒|olive food mediterranean martini green
+🥥|coconut tropical palm milk fruit beach
+🥑|avocado toast green healthy fat brunch food
+🍆|eggplant vegetable purple food
+🥔|potato vegetable starch fries food
+🥕|carrot vegetable orange bunny healthy food
+🌽|corn maize vegetable cob yellow farm food
+🌶|hot pepper spicy chili heat food salsa
+🫑|bell pepper vegetable sweet capsicum food
+🥒|cucumber vegetable pickle cool green salad
+🥬|leafy greens lettuce salad vegetable healthy
+🥦|broccoli vegetable green healthy tree food
+🧄|garlic cooking flavor bulb food
+🧅|onion cooking tear layers vegetable food
+🍄|mushroom fungi toadstool forest pizza food
+🥜|peanuts nuts snack protein allergy legume
+🌰|chestnut nut autumn roast food
+🍞|bread loaf bakery toast sandwich carbs food
+🥐|croissant pastry french breakfast butter flaky
+🥖|baguette bread french long bakery food
+🫓|flatbread naan pita wrap food
+🥨|pretzel twist snack salt german bakery
+🥯|bagel bread breakfast cream cheese bakery
+🥞|pancakes breakfast stack syrup brunch sweet
+🧇|waffle breakfast syrup grid iron sweet
+🧀|cheese dairy wedge snack charcuterie food
+🍖|meat on bone bbq steak protein food
+🍗|poultry leg chicken turkey drumstick food protein
+🥩|cut of meat steak beef protein bbq food
+🥓|bacon breakfast pork crispy salty brunch
+🍔|burger hamburger fast food cheese beef meal
+🍟|fries french fried potato fast food salt
+🍕|pizza slice pepperoni cheese italian food
+🌭|hot dog sausage bun fast food baseball
+🥪|sandwich lunch deli bread meal sub
+🌮|taco mexican food tortilla salsa spicy
+🌯|burrito mexican food wrap beans rice
+🫔|tamale mexican food masa corn husk
+🥙|stuffed flatbread gyro shawarma wrap meal
+🧆|falafel chickpea middle eastern vegan ball food
+🥚|egg breakfast protein easter cook food
+🍳|cooking pan breakfast fried egg kitchen food
+🥘|shallow pan paella stew food cook
+🍲|pot of food stew soup hot meal cook
+🫕|fondue cheese pot dip melted swiss food
+🥣|bowl with spoon cereal soup oatmeal breakfast
+🥗|green salad healthy vegetables lunch diet food
+🍿|popcorn movie snack theater butter salt
+🧈|butter dairy spread toast cook fat
+🧂|salt shaker seasoning cook spice table
+🥫|canned food pantry soup beans preserved
+🍱|bento box japanese lunch rice meal sushi
+🍘|rice cracker japanese snack senbei food
+🍙|rice ball onigiri japanese seaweed snack food
+🍚|cooked rice bowl asian staple food steam
+🍛|curry rice japanese indian spicy food plate
+🍜|steaming bowl ramen noodles soup pho udon food
+🍝|spaghetti pasta italian tomato noodles food
+🍠|roasted sweet potato yam japanese street food
+🍢|oden skewer japanese hot pot street food
+🍣|sushi japanese fish rice roll raw seafood
+🍤|fried shrimp tempura seafood japanese food
+🍥|fish cake naruto swirl japanese ramen topping
+🥮|moon cake festival chinese dessert lotus paste
+🍡|dango skewer japanese sweet mochi dessert
+🥟|dumpling potsticker gyoza dim sum food
+🥠|fortune cookie dessert chinese takeaway sweet
+🥡|takeout box chinese food delivery oyster pail
+🍦|soft ice cream dessert cone summer sweet cold
+🍧|shaved ice dessert summer sweet syrup cold
+🍨|ice cream dessert bowl sweet cold scoop
+🍩|donut doughnut dessert sweet coffee breakfast
+🍪|cookie dessert chocolate sweet snack bake
+🎂|birthday cake party dessert candles celebrate sweet
+🍰|shortcake dessert slice sweet strawberry cake
+🧁|cupcake dessert frosting sweet party bake
+🥧|pie dessert slice thanksgiving sweet crust
+🍫|chocolate bar dessert sweet candy cocoa snack
+🍬|candy sweet wrapper dessert sugar treat
+🍭|lollipop candy sweet swirl stick dessert
+🍮|custard pudding dessert caramel sweet flan
+🍯|honey pot sweet bear bees drizzle gold
+🍼|baby bottle milk infant formula drink feed
+🥛|glass of milk dairy drink calcium white
+☕|coffee hot drink caffeine morning espresso cafe
+🫖|teapot tea drink pour kettle afternoon british
+🍵|matcha tea cup japanese green drink zen
+🍶|sake drink japanese rice alcohol bottle
+🍾|champagne bottle pop cork celebrate party bubbly
+🍷|wine glass drink red alcohol dinner toast
+🍸|cocktail martini drink alcohol bar party fancy
+🍹|tropical drink cocktail umbrella beach vacation rum
+🍺|beer mug drink cheers pub alcohol foam lager
+🍻|clinking beer cheers drink toast party pub
+🥂|clinking glasses champagne toast celebrate cheers wedding
+🥃|tumbler glass whiskey drink neat alcohol rocks
+🥤|cup with straw soda drink soft cola juice
+🧋|bubble tea boba taiwan milk tea tapioca drink
+🧃|beverage box juice kids drink straw apple
+🧉|mate drink yerba south america tea gourd
+🧊|ice cube cold drink chill freezer water
+🥢|chopsticks asian eat sushi noodles utensils
+🍽|fork knife plate dining restaurant meal setting
+🍴|fork and knife cutlery eat restaurant meal silverware
+🥄|spoon utensil eat soup cereal stir
+🔪|kitchen knife cook chop chef blade cutlery
+🫙|jar container pantry storage pickles food
+🏺|amphora ancient vase pottery greek history urn
+⚽|soccer football ball sport goal world cup
+🏀|basketball ball sport hoop nba court
+🏈|american football ball sport nfl touchdown
+⚾|baseball ball sport mlb pitch home run
+🥎|softball ball sport yellow pitch
+🎾|tennis ball sport racket court wimbledon
+🏐|volleyball ball sport beach net spike
+🏉|rugby football ball sport scrum oval
+🎱|pool eight ball billiards cue sport bar
+🪀|yo yo toy string trick childhood
+🪁|kite fly wind sky spring toy park
+🪂|parachute skydive jump sport extreme air
+🏹|bow arrow archery target hunt sport
+🎣|fishing pole rod fish hook hobby sport lake
+🤿|diving mask snorkel scuba underwater ocean sport
+🥊|boxing glove fight punch sport ring mma
+🥋|martial arts uniform judo karate belt sport
+🎽|running shirt sash marathon race sport athletic
+🛹|skateboard skate trick park street sport board
+🛼|roller skate wheels rink retro sport
+🎿|skis snow winter sport slope alpine downhill
+⛷|skier snow winter sport slope cold
+🏂|snowboard snow winter sport slope mountain
+🪃|boomerang australia throw return toy hunt
+🏌|golfer golf sport swing course ball green
+🏇|horse racing jockey derby sport track bet
+🧘|yoga meditation pose zen stretch wellness calm
+🏄|surfer wave ocean beach board sport summer
+🏊|swimmer pool water sport laps swim cap
+🤽|water polo ball pool sport team splash
+🚣|rowboat paddle river lake sport crew rowing
+🧗|climber rock climbing wall sport harness rope
+🚴|bicyclist bike cycling sport pedal road tour
+🚵|mountain biker bike trail sport dirt mtb
+🤸|cartwheel gymnastics flip acrobat sport tumble
+🤼|wrestlers grapple sport mat fight ring
+🤾|handball ball sport team throw goal court
+🤹|juggling circus balls performer talent show
+🎮|video game controller console play xbox ps5 gamer
+🕹|joystick arcade retro game atari control
+🎰|slot machine casino gamble vegas luck jackpot
+🎲|game dice roll board random chance d6 tabletop
+🧩|puzzle piece jigsaw solve hobby brain fit
+♟|chess pawn strategy board game black white
+🎯|direct hit dart bullseye target goal aim
+🎳|bowling ball pins strike spare lane sport
+🎴|flower playing cards japan hanafuda game
+🎭|performing arts theater drama masks comedy tragedy
+🎨|artist palette paint colors creative design art
+🧵|thread sewing needle craft tailor stitch fabric
+🧶|yarn ball knitting crochet craft wool soft
+🪡|sewing needle thread stitch tailor craft
+🪢|knot rope tie scout climbing secure hitch
+👓|glasses eyeglasses read vision nerd spectacles
+🕶|sunglasses shades cool sun beach summer spy
+🥽|goggles lab swim safety science pool eyes
+🥼|lab coat science doctor chemistry research white coat
+🦺|safety vest construction hi vis traffic work road
+👔|necktie shirt formal office business professional dress
+👕|tshirt tee shirt casual cotton clothes top
+👖|jeans pants denim casual clothes blue
+🧣|scarf neck winter cold knit fashion warm
+🧤|gloves hands winter cold snow ski work
+🧥|coat jacket winter outerwear warm fashion parka
+🧦|socks feet warm winter wool cozy shoes
+👗|dress fashion clothes woman party formal gown
+👘|kimono japan traditional clothes culture robe
+🥻|sari india traditional clothes dress culture
+🩱|one piece swimsuit pool beach swim water
+🩲|briefs underwear swim trunks shorts beach
+🩳|shorts summer casual clothes beach gym legs
+👙|bikini beach swim summer pool vacation two piece
+👚|womans clothes blouse shirt fashion top
+👛|purse coin bag money wallet fashion small
+👜|handbag bag purse fashion carry tote leather
+👝|clutch bag purse evening fashion small
+🛍|shopping bags retail purchase mall store buy
+🎒|backpack school bag travel hike student books laptop
+👞|mans shoe dress formal leather oxford foot
+👟|running shoe sneaker athletic gym sport walk foot
+🥾|hiking boot outdoor trail camp mountain walk foot
+🥿|flat shoe ballet slip on casual foot woman
+👠|high heel shoe fashion woman dress foot stiletto
+👡|sandal woman shoe summer beach foot strap
+🩴|thong sandal flip flop beach summer pool casual
+👢|boot shoe winter fashion foot cowboy rain
+👑|crown king queen royal gold ruler fancy winner
+👒|hat woman summer fashion sun straw accessory
+🎩|top hat fancy magician formal black classy vintage
+🎓|graduation cap mortarboard school university diploma scholar
+🧢|billed cap baseball hat casual sport streetwear
+⛑|rescue worker helmet safety construction hard hat emergency
+📿|prayer beads rosary religion meditation necklace faith
+💄|lipstick makeup beauty cosmetics glam kiss color
+💍|ring wedding diamond engagement jewelry marriage propose
+💎|gem stone diamond jewel bling sparkle luxury rich
+🔇|muted speaker volume silent quiet no sound off
+🔈|speaker low volume sound audio quiet
+🔉|speaker medium volume sound audio
+🔊|speaker high volume loud sound audio party
+📢|loudspeaker megaphone announce public address alert
+📣|megaphone cheer sports fan rally shout
+📯|postal horn mail trumpet signal historic
+🔔|bell notification ring alarm school church ding
+🔕|bell slash mute silent notification off quiet
+🎼|musical score sheet music notes orchestra composer staff
+🎵|musical note song melody music sound sing
+🎶|musical notes music song melody notes party karaoke
+🎙|studio microphone podcast record sing voice audio mic
+🎚|level slider audio mix volume control fader
+🎛|control knobs studio audio dials mixer knobs
+🎤|microphone karaoke sing talk show stage voice music
+🎧|headphones music listen audio beats gaming dj quiet
+📻|radio broadcast news music antenna vintage fm am
+🎷|saxophone jazz music instrument band brass woodwind
+🎸|guitar rock music electric acoustic band strings concert
+🎹|musical keyboard piano music instrument keys classical
+🎺|trumpet brass music instrument band fanfare jazz
+🎻|violin strings orchestra classical music fiddle instrument
+🪕|banjo country bluegrass strings music folk american
+🥁|drum percussion music beat band snare rhythm sticks
+🪘|long drum percussion music rhythm african latin
+📱|mobile phone smartphone iphone android text call app
+📲|mobile arrow receive call download phone incoming
+☎️|telephone landline office call dial retro phone
+📞|telephone receiver call talk phone voice hang up
+📟|pager beeper 90s retro message old school
+📠|fax machine office document send paper retro
+🔋|battery power charge energy level electric device full
+🪫|low battery power empty charge warning dead phone
+🔌|electric plug outlet power cord charge wall ac
+💻|laptop computer work macbook coding remote office screen
+🖥|desktop computer monitor screen pc workstation office
+🖨|printer paper office document ink scan copy
+⌨️|keyboard computer typing keys mechanical office write code
+🖱|computer mouse click pointer scroll office desk usb
+🖲|trackball mouse retro computer input scroll ball
+💽|minidisk storage retro music data save
+💾|floppy disk save retro 90s storage vintage computer
+💿|optical disk cd dvd music data silver disc
+📀|dvd disc movie film data storage round
+🧮|abacus math count calculate ancient school numbers
+🎥|movie camera film cinema hollywood record video production
+🎬|clapper board film movie director scene take hollywood
+📺|television tv show watch screen news stream binge
+📷|camera photo picture lens photography snapshot digital
+📸|camera flash photo picture night selfie bright
+📹|video camera record film vlog youtube cinema
+📼|videocassette vhs tape retro movie rental old
+🔍|magnifying glass tilted left search inspect zoom find
+🔎|magnifying glass right search detective clue find zoom
+🕯|candle light flame romantic dinner power outage wax
+💡|light bulb idea eureka bright innovation think lamp
+🔦|flashlight torch dark camping power outage light beam
+🏮|red paper lantern japan asia festival light street
+🪔|diya lamp oil india festival diwali light flame
+📔|notebook decorative cover journal diary notes cute
+📕|closed book red read study school textbook novel
+📖|open book read study library novel page learn
+📗|green book read study textbook novel
+📘|blue book read study textbook novel
+📙|orange book read study textbook novel
+📚|books stack library study school read knowledge
+📓|notebook notes school journal spiral write class
+📒|ledger accounting business finance notes book records
+📃|page curl document paper contract scroll letter
+📜|scroll parchment ancient document history contract paper
+📄|page facing up document paper print letter office
+📰|newspaper news headlines press journal read morning
+🗞|rolled newspaper delivery press news paper
+📑|bookmark tabs organize study save marker label
+🔖|bookmark save favorite read later marker ribbon tag
+🏷|label tag price sticker name organize retail sku
+💰|money bag cash rich wealth savings dollar profit
+🪙|coin money currency gold silver cent payment metal
+💴|yen banknote japan money currency bill cash
+💵|dollar banknote money usa cash bill currency green
+💶|euro banknote money europe cash bill currency
+💷|pound banknote money uk britain cash bill currency
+💸|money wings fly spend cash flying dollars waste
+💳|credit card payment visa mastercard swipe chip buy money
+🧾|receipt bill expense accounting purchase itemized paper
+💹|chart yen market stocks graph finance trend money up
+✉️|envelope mail letter message send post office email
+📧|e-mail at computer message inbox digital letter
+📨|incoming envelope mail receive inbox letter message
+📩|envelope arrow down mail download receive message
+📤|outbox tray send upload mail office outgoing
+📥|inbox tray receive download mail office incoming
+📦|package box delivery shipping parcel amazon order mail
+📫|closed mailbox raised flag mail postal full
+📪|closed mailbox lowered mail empty postal
+📬|open mailbox raised mail letter postal inbox
+📭|open mailbox lowered empty mail postal
+📮|postbox mail letter send uk british red postal
+🗳|ballot box vote election democracy polling paper
+✏️|pencil write draw school sketch office graphite
+✒️|black nib pen fountain ink write signature fancy
+🖋|fountain pen write ink signature fancy letter office
+🖊|pen ballpoint write office signature note ink
+🖌|paintbrush art paint canvas creative stroke artist
+🖍|crayon color kids draw school wax art child
+📝|memo note pencil write list reminder paper pad
+💼|briefcase work business office lawyer documents job career
+📁|file folder organize documents office directory yellow
+📂|open file folder documents browse office papers
+🗂|card index dividers organize rolodex office sort tabs
+📅|calendar date schedule month day planner event meeting
+📆|tear off calendar day date schedule daily planner
+🗒|spiral notepad notes list office pad write
+🗓|spiral calendar schedule planner dates month office
+📇|card index contacts rolodex organize business phone
+📈|chart increasing graph growth stocks analytics trend up
+📉|chart decreasing graph decline stocks down loss trend
+📊|bar chart analytics data report graph statistics excel
+📋|clipboard list checklist tasks survey office forms write
+📌|pushpin pin board cork notice map tack office
+📍|round pushpin location map pin place marker gps
+📎|paperclip attach office documents files metal link
+🖇|linked paperclips attach office chain link together
+📏|straight ruler measure length math school geometry draw
+📐|triangular ruler set square geometry math draw angle
+✂️|scissors cut crafts office hair trim paper fabric
+🗃|file box organize archive office storage cards
+🗄|file cabinet drawers office storage documents metal
+🗑|wastebasket trash delete bin garbage office recycle
+🔒|locked padlock security private password safe secure lock
+🔓|unlocked padlock open access insecure public unlock
+🔏|locked pen ink private signature contract secret
+🔐|locked key secure vault password strong encryption
+🔑|key unlock door house car password access login
+🗝|old key antique skeleton unlock vintage mystery
+🔨|hammer tool build construction repair nails craft swing
+🪛|screwdriver tool repair fix build twist phillips flat
+⛏|pickaxe mining tool dig minecraft ore stone
+⚒|hammer pick tools mining build craft blacksmith
+🛠|hammer wrench tools repair fix diy mechanic
+🗡|dagger knife blade weapon medieval sharp danger
+⚔️|crossed swords fight battle duel weapon medieval clash
+💣|bomb explode danger boom gaming threat explosive
