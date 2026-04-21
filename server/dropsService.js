@@ -1,5 +1,6 @@
 const crypto = require('crypto');
 const { many, one, q } = require('./db');
+const dropsRecommendation = require('./dropsRecommendation');
 
 function now() {
   return Date.now();
@@ -9,53 +10,74 @@ function newId() {
   return crypto.randomUUID();
 }
 
-function normalizeTopic(topic) {
-  return String(topic || '')
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9_-]/g, '')
-    .slice(0, 24);
+function safeJsonParse(raw, fallback) {
+  if (!raw || typeof raw !== 'string') return fallback;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return fallback;
+  }
 }
 
-function inferTopic(text, circleSlug) {
-  const slug = normalizeTopic(circleSlug) || 'general';
-  const t = String(text || '').toLowerCase();
-  if (t.includes('music') || t.includes('song')) return 'music';
-  if (t.includes('game') || t.includes('gaming')) return 'gaming';
-  if (t.includes('study') || t.includes('exam')) return 'study';
-  if (t.includes('ai') || t.includes('agent')) return 'ai';
-  if (t.includes('meme') || t.includes('funny')) return 'funny';
-  if (t.includes('news') || t.includes('breaking')) return 'news';
-  return slug;
+function normalizeFeedMode(mode) {
+  const m = String(mode || 'for_you').toLowerCase();
+  if (m === 'following' || m === 'circling') return 'circling';
+  if (m === 'latest') return 'latest';
+  if (m === 'trending') return 'trending';
+  return 'for_you';
 }
 
-async function seedDropsPosts() {
-  const any = await one('SELECT id FROM posts LIMIT 1');
-  if (any) return;
-  const ts = now();
-  const rows = await many(
-    `SELECT id, slug, title
-     FROM circles
-     WHERE id <> 'main'
-     ORDER BY sort_order ASC
-     LIMIT 5`
+async function getDropsLimits() {
+  const row = await one(`SELECT value_json FROM app_config WHERE key = 'drops.limits' LIMIT 1`);
+  const d = safeJsonParse(row?.value_json, {});
+  return {
+    maxVideoSec: Math.min(75, Math.max(15, Number(d.maxVideoSec) || 60)),
+    maxImagesPerPost: Math.min(20, Math.max(1, Number(d.maxImagesPerPost) || 8)),
+    postCooldownSec: Math.max(0, Number(d.postCooldownSec) || 5),
+    trendingWindowHours: Math.max(6, Number(d.trendingWindowHours) || 24),
+    moderationSensitivity: Number(d.moderationSensitivity) || 0.5,
+  };
+}
+
+async function getTrendingBlocklist() {
+  const row = await one(`SELECT value_json FROM app_config WHERE key = 'drops.trendingBlocklist' LIMIT 1`);
+  const arr = safeJsonParse(row?.value_json, []);
+  return new Set(Array.isArray(arr) ? arr.map(String) : []);
+}
+
+async function assertCanPost(userId) {
+  const u = await one(
+    `SELECT posting_muted_until, account_status FROM users WHERE id = ? LIMIT 1`,
+    [userId]
   );
-  if (!rows.length) return;
-  for (const c of rows) {
-    await q(
-      `INSERT INTO posts (
-        id, author_user_id, circle_id, visibility, text, original_text, image_url,
-        language_code, translated_cache, moderation_state, visibility_score, created_at
-      ) VALUES (?, ?, ?, 'circle', ?, ?, NULL, 'en', '{}', 'ok', 1.0, ?)`,
-      [
-        newId(),
-        (await one(`SELECT id FROM users ORDER BY created_at ASC LIMIT 1`))?.id || null,
-        c.id,
-        `What are you building in ${c.title} today?`,
-        `What are you building in ${c.title} today?`,
-        ts - Math.floor(Math.random() * 8 * 3_600_000),
-      ]
-    ).catch(() => {});
+  if (!u) {
+    const err = new Error('BAD_REQUEST');
+    err.code = 'BAD_REQUEST';
+    throw err;
+  }
+  if (String(u.account_status || '') === 'suspended') {
+    const err = new Error('FORBIDDEN');
+    err.code = 'FORBIDDEN';
+    throw err;
+  }
+  const mutedUntil = Number(u.posting_muted_until || 0);
+  if (mutedUntil > now()) {
+    const err = new Error('POSTING_MUTED');
+    err.code = 'POSTING_MUTED';
+    throw err;
+  }
+}
+
+async function assertCooldown(userId, cooldownSec) {
+  if (!cooldownSec) return;
+  const last = await one(
+    `SELECT created_at FROM posts WHERE author_user_id = ? ORDER BY created_at DESC LIMIT 1`,
+    [userId]
+  );
+  if (last && now() - Number(last.created_at) < cooldownSec * 1000) {
+    const err = new Error('COOLDOWN');
+    err.code = 'COOLDOWN';
+    throw err;
   }
 }
 
@@ -85,7 +107,7 @@ async function addSignal({ userId, postId, signalType, value = 1, meta = null })
 }
 
 async function bumpInterest(userId, topic, delta) {
-  const safe = normalizeTopic(topic) || 'general';
+  const safe = dropsRecommendation.normalizeTopic(topic) || 'general';
   await q(
     `INSERT INTO user_interests (user_id, topic, weight, updated_at)
      VALUES (?, ?, ?, ?)
@@ -97,27 +119,160 @@ async function bumpInterest(userId, topic, delta) {
   );
 }
 
-async function createDrop({ userId, text, imageUrl, videoUrl, circleId, visibility = 'circle', languageCode = 'en' }) {
+async function seedDropsPosts() {
+  const any = await one('SELECT id FROM posts LIMIT 1');
+  if (any) return;
+  const ts = now();
+  const rows = await many(
+    `SELECT id, slug, title
+     FROM circles
+     WHERE id <> 'main'
+     ORDER BY sort_order ASC
+     LIMIT 5`
+  );
+  if (!rows.length) return;
+  for (const c of rows) {
+    await q(
+      `INSERT INTO posts (
+        id, author_user_id, circle_id, visibility, text, original_text, image_url,
+        language_code, translated_cache, moderation_state, visibility_score, created_at,
+        post_type, payload_json, detected_topics_json
+      ) VALUES (?, ?, ?, 'circle', ?, ?, NULL, 'en', '{}', 'ok', 1.0, ?, 'text', '{}', ?)`,
+      [
+        newId(),
+        (await one(`SELECT id FROM users ORDER BY created_at ASC LIMIT 1`))?.id || null,
+        c.id,
+        `What are you building in ${c.title} today?`,
+        `What are you building in ${c.title} today?`,
+        ts - Math.floor(Math.random() * 8 * 3_600_000),
+        JSON.stringify(['general']),
+      ]
+    ).catch(() => {});
+  }
+}
+
+function inferPostType({ text, imageUrl, videoUrl, imageUrls, payload, explicit }) {
+  const ex = String(explicit || '').toLowerCase();
+  const valid = new Set(['text', 'image', 'carousel', 'question', 'poll', 'link', 'video']);
+  if (valid.has(ex)) return ex;
+  const imgs = Array.isArray(imageUrls) ? imageUrls.filter(Boolean) : [];
+  if (videoUrl) return 'video';
+  if (imgs.length > 1) return 'carousel';
+  if (imageUrl || imgs.length === 1) return 'image';
+  const p = payload && typeof payload === 'object' ? payload : {};
+  if (Array.isArray(p.options) && p.options.length >= 2) return 'poll';
+  if (p.url && String(p.url).trim()) return 'link';
+  const t = String(text || '').trim();
+  if (t.endsWith('?') || p.prompt) return 'question';
+  return 'text';
+}
+
+async function createDrop({
+  userId,
+  text,
+  imageUrl,
+  imageUrls,
+  videoUrl,
+  videoDurationMs,
+  circleId,
+  visibility = 'circle',
+  languageCode = 'en',
+  postType: postTypeIn,
+  payload: payloadIn,
+}) {
+  await assertCanPost(userId);
+  const limits = await getDropsLimits();
+  await assertCooldown(userId, limits.postCooldownSec);
+
   const safeTextRaw = String(text || '').trim().slice(0, 600);
-  const safeImage = imageUrl ? String(imageUrl).trim().slice(0, 2048) : null;
+  const imgs = Array.isArray(imageUrls) ? imageUrls.map((u) => String(u || '').trim()).filter(Boolean).slice(0, limits.maxImagesPerPost) : [];
+  const safeImageSingle = imageUrl ? String(imageUrl).trim().slice(0, 2048) : imgs[0] || null;
   const safeVideo = videoUrl ? String(videoUrl).trim().slice(0, 2048) : null;
-  const safeText = safeTextRaw || (safeVideo ? 'Video drop' : '');
-  if (!safeText && !safeVideo) {
+  const vdMs = Number(videoDurationMs) || 0;
+  if (safeVideo && vdMs > limits.maxVideoSec * 1000) {
     const err = new Error('BAD_REQUEST');
     err.code = 'BAD_REQUEST';
     throw err;
   }
+  if (safeVideo && vdMs <= 0 && limits.maxVideoSec < 999) {
+    // allow unknown duration only if no strict client sent — still allow post
+  }
+
+  const payload = payloadIn && typeof payloadIn === 'object' ? payloadIn : {};
+  const postType = inferPostType({
+    text: safeTextRaw,
+    imageUrl: safeImageSingle,
+    videoUrl: safeVideo,
+    imageUrls: imgs,
+    payload,
+    explicit: postTypeIn,
+  });
+
+  if (postType === 'poll') {
+    const opts = Array.isArray(payload.options) ? payload.options.map((o) => String(o).trim()).filter(Boolean) : [];
+    if (opts.length < 2 || opts.length > 8) {
+      const err = new Error('BAD_REQUEST');
+      err.code = 'BAD_REQUEST';
+      throw err;
+    }
+  }
+  if (postType === 'carousel' && imgs.length < 2) {
+    const err = new Error('BAD_REQUEST');
+    err.code = 'BAD_REQUEST';
+    throw err;
+  }
+
+  const safeText =
+    safeTextRaw ||
+    (safeVideo ? 'Video drop' : '') ||
+    (postType === 'poll' ? 'Poll' : '') ||
+    (postType === 'link' && payload.url ? `Link: ${String(payload.url).slice(0, 80)}` : '') ||
+    (postType === 'question' ? 'Question' : '') ||
+    (safeImageSingle || imgs[0] ? 'Photo drop' : '');
+  if (!safeText && !safeVideo && !safeImageSingle && imgs.length === 0) {
+    const err = new Error('BAD_REQUEST');
+    err.code = 'BAD_REQUEST';
+    throw err;
+  }
+
   const safeVisibility = visibility === 'public' ? 'public' : 'circle';
   const safeLang = String(languageCode || 'en').trim().slice(0, 12) || 'en';
   const spam = await detectSpamSignals({ userId, text: safeText });
   const id = newId();
   const chosenCircleId = circleId ? String(circleId).trim() : null;
 
+  const circleRow = chosenCircleId ? await one(`SELECT slug FROM circles WHERE id = ? LIMIT 1`, [chosenCircleId]) : null;
+  const slug = circleRow?.slug || null;
+  const topics = dropsRecommendation.extractTopicsFromText(safeTextRaw || safeText, slug);
+  const topicsJson = JSON.stringify(topics);
+  const risk = dropsRecommendation.computeTextRiskScore(safeTextRaw + JSON.stringify(payload));
+  const sens = limits.moderationSensitivity;
+  let modState = spam.moderationState;
+  let visScore = spam.visibilityScore;
+  if (risk > 0.55 + sens * 0.2) {
+    modState = 'review';
+    visScore = Math.min(visScore, 0.45);
+  }
+
+  let finalPayload =
+    postType === 'carousel'
+      ? { ...payload, images: imgs.length ? imgs : payload.images || [] }
+      : { ...payload };
+  if (postType === 'poll') {
+    const opts = Array.isArray(payload.options) ? payload.options.map((o) => String(o).trim()).filter(Boolean) : [];
+    const optionIds = opts.map((_, i) => `opt_${i}`);
+    finalPayload = { ...payload, options: opts, optionIds };
+  }
+  const finalPayloadStr = JSON.stringify(finalPayload).slice(0, 48_000);
+
+  const coverImage = safeImageSingle || imgs[0] || null;
+
   await q(
     `INSERT INTO posts (
       id, author_user_id, circle_id, visibility, text, original_text, image_url, video_url,
-      language_code, translated_cache, moderation_state, visibility_score, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '{}', ?, ?, ?)`,
+      language_code, translated_cache, moderation_state, visibility_score, created_at,
+      post_type, payload_json, detected_topics_json, reach_state, view_count, ai_risk_score, video_duration_ms, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '{}', ?, ?, ?, ?, ?, ?, 'normal', 0, ?, ?, ?)`,
     [
       id,
       userId,
@@ -125,51 +280,80 @@ async function createDrop({ userId, text, imageUrl, videoUrl, circleId, visibili
       safeVisibility,
       safeText,
       safeTextRaw || safeText,
-      safeImage,
+      coverImage,
       safeVideo,
       safeLang,
-      spam.moderationState,
-      spam.visibilityScore,
+      modState,
+      visScore,
+      now(),
+      postType,
+      finalPayloadStr,
+      topicsJson,
+      risk,
+      vdMs || null,
       now(),
     ]
   );
-  const topic = inferTopic(safeText, null);
-  await bumpInterest(userId, topic, 0.14);
+
+  const primaryTopic = topics[0] || 'general';
+  await bumpInterest(userId, primaryTopic, 0.14);
   await addSignal({ userId, postId: id, signalType: 'reply', value: 0.5, meta: { created: true } });
+
+  if (risk >= 0.35 + sens * 0.15) {
+    await q(
+      `INSERT INTO drops_ai_review_queue (id, post_id, kind, score, payload_json, status, created_at)
+       VALUES (?, ?, 'text_risk', ?, ?, 'pending', ?)`,
+      [newId(), id, risk, JSON.stringify({ topics }), now()]
+    ).catch(() => {});
+  }
+
   return id;
 }
 
-function computeScore(post, mode, topicWeights, followingSet) {
-  const ageHours = Math.max(0, (now() - post.createdAt) / 3_600_000);
-  const freshness = Math.max(0.06, 1 - ageHours / 72);
-  const engagement = Math.min(1.8, (post.likeCount * 1.1 + post.replyCount * 1.4 + post.redropCount * 1.8) / 15);
-  const quality = post.visibilityScore;
-  const followedBoost = followingSet.has(post.authorUserId || '') ? 1.2 : 0.85;
-  const interest = topicWeights.get(post.topic) || 0.35;
-  if (mode === 'latest') {
-    return post.createdAt;
-  }
-  if (mode === 'following') {
-    return freshness * 0.28 + engagement * 0.2 + quality * 0.12 + followedBoost * 0.4;
-  }
-  return freshness * 0.22 + engagement * 0.26 + quality * 0.12 + interest * 0.24 + followedBoost * 0.16;
+function mapRow(r, topicOverride) {
+  const payload = safeJsonParse(r.payload_json, {});
+  const detectedTopics = safeJsonParse(r.detected_topics_json, []);
+  const topic =
+    topicOverride ||
+    (Array.isArray(detectedTopics) && detectedTopics.length ? detectedTopics[0] : dropsRecommendation.inferLegacyTopic(r.text, r.circle_slug));
+  return {
+    id: r.id,
+    authorUserId: r.author_user_id,
+    authorName: r.display_name || 'Circle user',
+    authorAvatarUrl: r.avatar_url || null,
+    circleId: r.circle_id || null,
+    circleSlug: r.circle_slug || 'public',
+    circleTitle: r.circle_title || 'Public Profile',
+    visibility: r.visibility,
+    text: r.text,
+    originalText: r.original_text,
+    imageUrl: r.image_url || null,
+    videoUrl: r.video_url || null,
+    languageCode: r.language_code || 'en',
+    translatedCache: r.translated_cache ? String(r.translated_cache) : '{}',
+    moderationState: r.moderation_state || 'ok',
+    visibilityScore: Number(r.visibility_score || 1),
+    createdAt: Number(r.created_at || 0),
+    likeCount: Number(r.like_count || 0),
+    replyCount: Number(r.reply_count || 0),
+    redropCount: Number(r.redrop_count || 0),
+    likedByMe: Boolean(r.liked_by_me),
+    savedByMe: Boolean(r.saved_by_me),
+    authorCircledByMe: Boolean(r.author_followed_by_me),
+    authorFollowedByMe: Boolean(r.author_followed_by_me),
+    topic,
+    postType: r.post_type || 'text',
+    payload,
+    detectedTopics: Array.isArray(detectedTopics) ? detectedTopics : [],
+    reachState: r.reach_state || 'normal',
+    viewCount: Number(r.view_count || 0),
+    aiRiskScore: Number(r.ai_risk_score || 0),
+    videoDurationMs: r.video_duration_ms != null ? Number(r.video_duration_ms) : null,
+  };
 }
 
-async function listDropsFeed({ userId, mode = 'for_you', topic = null, limit = 20, cursor = null }) {
-  const lim = Math.min(40, Math.max(8, Number(limit) || 20));
-  const whereCursor = cursor ? 'AND p.created_at < ?' : '';
-  const topicNeedle = normalizeTopic(topic);
-  const topicFilter = topicNeedle
-    ? 'AND (COALESCE(c.slug, \'\') = ? OR LOWER(p.text) LIKE ?)'
-    : '';
-  const fetchLimit = Math.max(lim * 3, 40);
-  const whereParams = [];
-  if (cursor) whereParams.push(Number(cursor));
-  if (topicNeedle) {
-    whereParams.push(topicNeedle, `%${topicNeedle}%`);
-  }
-  whereParams.push(fetchLimit);
-  const rows = await many(
+async function fetchPostRows({ userId, extraWhere, params, orderBy, limit }) {
+  return many(
     `SELECT p.id,
             p.author_user_id,
             p.circle_id,
@@ -183,6 +367,13 @@ async function listDropsFeed({ userId, mode = 'for_you', topic = null, limit = 2
             p.moderation_state,
             p.visibility_score,
             p.created_at,
+            p.post_type,
+            p.payload_json,
+            p.detected_topics_json,
+            p.reach_state,
+            p.view_count,
+            p.ai_risk_score,
+            p.video_duration_ms,
             u.display_name,
             u.avatar_url,
             c.slug AS circle_slug,
@@ -196,71 +387,279 @@ async function listDropsFeed({ userId, mode = 'for_you', topic = null, limit = 2
      FROM posts p
      LEFT JOIN users u ON u.id = p.author_user_id
      LEFT JOIN circles c ON c.id = p.circle_id
-     LEFT JOIN (
-       SELECT post_id, COUNT(*)::bigint AS like_count FROM likes GROUP BY post_id
-     ) l ON l.post_id = p.id
-     LEFT JOIN (
-       SELECT post_id, COUNT(*)::bigint AS reply_count FROM replies GROUP BY post_id
-     ) r ON r.post_id = p.id
+     LEFT JOIN (SELECT post_id, COUNT(*)::bigint AS like_count FROM likes GROUP BY post_id) l ON l.post_id = p.id
+     LEFT JOIN (SELECT post_id, COUNT(*)::bigint AS reply_count FROM replies GROUP BY post_id) r ON r.post_id = p.id
      LEFT JOIN (
        SELECT post_id, COUNT(*)::bigint AS redrop_count
-       FROM feed_signals
-       WHERE signal_type = 'redrop'
-       GROUP BY post_id
+       FROM feed_signals WHERE signal_type = 'redrop' GROUP BY post_id
      ) rd ON rd.post_id = p.id
      WHERE p.moderation_state <> 'blocked'
-       ${whereCursor}
-       ${topicFilter}
-     ORDER BY p.created_at DESC
+       AND p.reach_state <> 'frozen'
+       ${extraWhere}
+     ${orderBy}
      LIMIT ?`,
-    [userId, userId, userId, ...whereParams]
+    [userId, userId, userId, ...params, limit]
   );
+}
+
+async function getVelocityMap(postIds, sinceMs) {
+  if (!postIds.length) return new Map();
+  const rows = await many(
+    `SELECT post_id, signal_type, COUNT(*)::bigint AS c
+     FROM feed_signals
+     WHERE post_id = ANY(?::text[]) AND created_at > ?
+     GROUP BY post_id, signal_type`,
+    [postIds, sinceMs]
+  );
+  const m = new Map();
+  for (const row of rows) {
+    const pid = String(row.post_id);
+    if (!m.has(pid)) m.set(pid, { like: 0, reply: 0, save: 0, view: 0 });
+    const b = m.get(pid);
+    const c = Number(row.c || 0);
+    const t = String(row.signal_type);
+    if (t === 'like') b.like += c;
+    else if (t === 'reply') b.reply += c;
+    else if (t === 'save') b.save += c;
+    else if (t === 'view') b.view += c;
+  }
+  return m;
+}
+
+async function getAuthorPostCounts(authorIds) {
+  if (!authorIds.length) return new Map();
+  const rows = await many(
+    `SELECT author_user_id, COUNT(*)::bigint AS c FROM posts WHERE author_user_id = ANY(?::text[]) GROUP BY author_user_id`,
+    [authorIds]
+  );
+  return new Map(rows.map((r) => [String(r.author_user_id), Number(r.c || 0)]));
+}
+
+function trendingHotness(post, vel, limits) {
+  const v = vel.get(post.id) || { like: 0, reply: 0, save: 0, view: 0 };
+  const wMs = limits.trendingWindowHours * 3_600_000;
+  const ageDecay = Math.max(0.15, 1 - Math.max(0, now() - post.createdAt) / (wMs * 3));
+  return (
+    v.like * 1.25 +
+    v.reply * 1.55 +
+    v.save * 1.35 +
+    v.view * 0.05 +
+    Math.log1p(post.likeCount + post.replyCount * 2) * 0.6 +
+    ageDecay * 0.4
+  );
+}
+
+function forYouScore(post, topicWeights, followingSet, userLang) {
+  const ageHours = Math.max(0, (now() - post.createdAt) / 3_600_000);
+  const freshness = Math.max(0.06, 1 - ageHours / 72);
+  const engagement = Math.min(1.8, (post.likeCount * 1.1 + post.replyCount * 1.4 + post.redropCount * 1.8) / 15);
+  const quality = post.visibilityScore;
+  const circledBoost = followingSet.has(post.authorUserId || '') ? 1.2 : 0.88;
+  const interest = dropsRecommendation.scorePersonalization(post, topicWeights, userLang);
+  return freshness * 0.22 + engagement * 0.24 + quality * 0.12 + interest * 0.26 + circledBoost * 0.16;
+}
+
+function mixForYouFeed(candidates, { lim, topicWeights, followingSet, userLang, velocityMap, limits, blocklist }) {
+  const scored = candidates
+    .filter((p) => !blocklist.has(p.id))
+    .map((p) => ({
+      post: p,
+      personal: forYouScore(p, topicWeights, followingSet, userLang),
+      trending: trendingHotness(p, velocityMap, limits),
+      circled: followingSet.has(p.authorUserId) ? 1 : 0,
+      fresh: dropsRecommendation.scoreFreshAuthor(p._authorPostCount),
+    }));
+  const circledPool = scored.filter((s) => s.circled > 0).sort((a, b) => b.personal - a.personal);
+  const trendPool = [...scored].sort((a, b) => b.trending - a.trending);
+  const freshPool = scored.filter((s) => s.fresh > 1).sort((a, b) => b.personal - a.personal);
+  const personalPool = [...scored].sort((a, b) => b.personal - a.personal);
+
+  const n = lim;
+  const qPersonal = Math.round(n * 0.4);
+  const qCircled = Math.round(n * 0.25);
+  const qTrend = Math.round(n * 0.2);
+  const qFresh = Math.max(0, n - qPersonal - qCircled - qTrend);
+
+  const out = [];
+  const used = new Set();
+  const take = (pool, q, key) => {
+    let c = 0;
+    for (const s of pool) {
+      if (c >= q) break;
+      if (used.has(s.post.id)) continue;
+      used.add(s.post.id);
+      out.push(s.post);
+      c += 1;
+    }
+  };
+  take(personalPool, qPersonal, 'p');
+  take(circledPool, qCircled, 'c');
+  take(trendPool, qTrend, 't');
+  take(freshPool, qFresh, 'f');
+  for (const s of personalPool) {
+    if (out.length >= n) break;
+    if (!used.has(s.post.id)) {
+      used.add(s.post.id);
+      out.push(s.post);
+    }
+  }
+  return out.slice(0, n);
+}
+
+async function recordUniqueViews(viewerId, posts) {
+  for (const p of posts.slice(0, 14)) {
+    const ins = await q(
+      `INSERT INTO drop_views (user_id, post_id, seen_at) VALUES (?, ?, ?)
+       ON CONFLICT (user_id, post_id) DO NOTHING`,
+      [viewerId, p.id, now()]
+    );
+    if (ins.rowCount > 0) {
+      await q(`UPDATE posts SET view_count = view_count + 1, updated_at = ? WHERE id = ?`, [now(), p.id]);
+    }
+  }
+}
+
+async function listDropsFeed({ userId, mode = 'for_you', topic = null, limit = 20, cursor = null }) {
+  const lim = Math.min(40, Math.max(8, Number(limit) || 20));
+  const modeNorm = normalizeFeedMode(mode);
+  const limits = await getDropsLimits();
+  const blocklist = await getTrendingBlocklist();
+  const sinceVel = now() - limits.trendingWindowHours * 3_600_000;
+
+  const userRow = await one(`SELECT translation_lang FROM users WHERE id = ? LIMIT 1`, [userId]);
+  const userLang = String(userRow?.translation_lang || 'en').slice(0, 12);
 
   const interests = await many(`SELECT topic, weight FROM user_interests WHERE user_id = ?`, [userId]);
-  const topicWeights = new Map(interests.map((r) => [normalizeTopic(r.topic), Number(r.weight || 0.35)]));
+  const topicWeights = new Map(interests.map((r) => [dropsRecommendation.normalizeTopic(r.topic), Number(r.weight || 0.35)]));
   const follows = await many(`SELECT target_user_id FROM follows WHERE follower_user_id = ?`, [userId]);
   const followingSet = new Set(follows.map((r) => String(r.target_user_id)));
 
-  const mapped = rows.map((r) => {
-    const t = inferTopic(r.text, r.circle_slug);
-    return {
-      id: r.id,
-      authorUserId: r.author_user_id,
-      authorName: r.display_name || 'Circle user',
-      authorAvatarUrl: r.avatar_url || null,
-      circleId: r.circle_id || null,
-      circleSlug: r.circle_slug || 'public',
-      circleTitle: r.circle_title || 'Public Profile',
-      visibility: r.visibility,
-      text: r.text,
-      originalText: r.original_text,
-      imageUrl: r.image_url || null,
-      videoUrl: r.video_url || null,
-      languageCode: r.language_code || 'en',
-      translatedCache: r.translated_cache ? String(r.translated_cache) : '{}',
-      moderationState: r.moderation_state || 'ok',
-      visibilityScore: Number(r.visibility_score || 1),
-      createdAt: Number(r.created_at || 0),
-      likeCount: Number(r.like_count || 0),
-      replyCount: Number(r.reply_count || 0),
-      redropCount: Number(r.redrop_count || 0),
-      likedByMe: Boolean(r.liked_by_me),
-      savedByMe: Boolean(r.saved_by_me),
-      authorFollowedByMe: Boolean(r.author_followed_by_me),
-      topic: t,
-    };
-  });
-  const sorted = [...mapped]
-    .sort((a, b) => computeScore(b, mode, topicWeights, followingSet) - computeScore(a, mode, topicWeights, followingSet))
-    .slice(0, lim);
-  if (mode !== 'latest') {
-    for (const p of sorted.slice(0, 12)) {
-      await addSignal({ userId, postId: p.id, signalType: 'view', value: 0.15, meta: { mode } });
-    }
+  const topicNeedle = dropsRecommendation.normalizeTopic(topic);
+  const topicFilter = topicNeedle
+    ? `AND (COALESCE(c.slug, '') = ? OR LOWER(p.text) LIKE ? OR LOWER(COALESCE(p.detected_topics_json, '')) LIKE ?)`
+    : '';
+  const cursorMs = cursor ? Number(cursor) : null;
+  const cursorWhere = cursorMs ? 'AND p.created_at < ?' : '';
+
+  const topicParams = topicNeedle
+    ? [topicNeedle, `%${topicNeedle}%`, `%${topicNeedle}%`]
+    : [];
+  const cursorParams = cursorMs ? [cursorMs] : [];
+
+  let rows;
+  if (modeNorm === 'circling') {
+    rows = await many(
+      `SELECT p.id,
+            p.author_user_id,
+            p.circle_id,
+            p.visibility,
+            p.text,
+            p.original_text,
+            p.image_url,
+            p.video_url,
+            p.language_code,
+            p.translated_cache,
+            p.moderation_state,
+            p.visibility_score,
+            p.created_at,
+            p.post_type,
+            p.payload_json,
+            p.detected_topics_json,
+            p.reach_state,
+            p.view_count,
+            p.ai_risk_score,
+            p.video_duration_ms,
+            u.display_name,
+            u.avatar_url,
+            c.slug AS circle_slug,
+            c.title AS circle_title,
+            COALESCE(l.like_count, 0)::bigint AS like_count,
+            COALESCE(r.reply_count, 0)::bigint AS reply_count,
+            COALESCE(rd.redrop_count, 0)::bigint AS redrop_count,
+            EXISTS(SELECT 1 FROM likes ml WHERE ml.post_id = p.id AND ml.user_id = ?) AS liked_by_me,
+            EXISTS(SELECT 1 FROM saved_posts sp WHERE sp.post_id = p.id AND sp.user_id = ?) AS saved_by_me,
+            EXISTS(SELECT 1 FROM follows fo WHERE fo.follower_user_id = ? AND fo.target_user_id = p.author_user_id) AS author_followed_by_me
+     FROM posts p
+     LEFT JOIN users u ON u.id = p.author_user_id
+     LEFT JOIN circles c ON c.id = p.circle_id
+     LEFT JOIN (SELECT post_id, COUNT(*)::bigint AS like_count FROM likes GROUP BY post_id) l ON l.post_id = p.id
+     LEFT JOIN (SELECT post_id, COUNT(*)::bigint AS reply_count FROM replies GROUP BY post_id) r ON r.post_id = p.id
+     LEFT JOIN (
+       SELECT post_id, COUNT(*)::bigint AS redrop_count
+       FROM feed_signals WHERE signal_type = 'redrop' GROUP BY post_id
+     ) rd ON rd.post_id = p.id
+     INNER JOIN follows fw ON fw.follower_user_id = ? AND fw.target_user_id = p.author_user_id
+     WHERE p.moderation_state <> 'blocked' AND p.reach_state <> 'frozen'
+       ${cursorWhere}
+       ${topicFilter}
+     ORDER BY p.created_at DESC
+     LIMIT ?`,
+      [userId, userId, userId, userId, ...cursorParams, ...topicParams, lim * 2]
+    );
+  } else if (modeNorm === 'latest') {
+    rows = await fetchPostRows({
+      userId,
+      extraWhere: `${cursorWhere} ${topicFilter}`,
+      params: [...cursorParams, ...topicParams],
+      orderBy: 'ORDER BY p.created_at DESC',
+      limit: lim * 2,
+    });
+  } else {
+    const fetchN = modeNorm === 'trending' ? 180 : 220;
+    rows = await fetchPostRows({
+      userId,
+      extraWhere: `AND p.created_at > ? ${cursorWhere} ${topicFilter}`,
+      params: [now() - 72 * 3_600_000, ...cursorParams, ...topicParams],
+      orderBy: 'ORDER BY p.created_at DESC',
+      limit: fetchN,
+    });
   }
+
+  let mapped = rows.map((r) => mapRow(r));
+  if (modeNorm === 'trending') {
+    const ids = mapped.map((p) => p.id);
+    const vel = await getVelocityMap(ids, sinceVel);
+    const overrideRows = await many(`SELECT post_id, action FROM trending_overrides`);
+    const featured = new Set(overrideRows.filter((o) => o.action === 'featured').map((o) => String(o.post_id)));
+    const blockedTr = new Set(overrideRows.filter((o) => o.action === 'blocked').map((o) => String(o.post_id)));
+    mapped = mapped.filter((p) => !blockedTr.has(p.id) && !blocklist.has(p.id));
+    mapped.sort((a, b) => {
+      const hb = trendingHotness(b, vel, limits) + (featured.has(b.id) ? 2 : 0);
+      const ha = trendingHotness(a, vel, limits) + (featured.has(a.id) ? 2 : 0);
+      return hb - ha;
+    });
+    mapped = mapped.slice(0, lim);
+  } else if (modeNorm === 'for_you') {
+    const ids = mapped.map((p) => p.id);
+    const vel = await getVelocityMap(ids, sinceVel);
+    const authorIds = [...new Set(mapped.map((p) => p.authorUserId))];
+    const counts = await getAuthorPostCounts(authorIds);
+    mapped.forEach((p) => {
+      p._authorPostCount = counts.get(p.authorUserId) || 1;
+    });
+    mapped = mixForYouFeed(mapped, { lim, topicWeights, followingSet, userLang, velocityMap: vel, limits, blocklist });
+  } else if (modeNorm === 'latest' || modeNorm === 'circling') {
+    mapped = mapped.slice(0, lim);
+  } else {
+    mapped = mapped.slice(0, lim);
+  }
+
+  if (modeNorm !== 'latest') {
+    for (const p of mapped.slice(0, 12)) {
+      await addSignal({ userId, postId: p.id, signalType: 'view', value: 0.15, meta: { mode: modeNorm } });
+    }
+    await recordUniqueViews(userId, mapped);
+  }
+
+  const items = mapped.map((p) => {
+    const { _authorPostCount, ...rest } = p;
+    void _authorPostCount;
+    return rest;
+  });
+
   return {
-    items: sorted,
-    nextCursor: sorted.length ? String(sorted[sorted.length - 1].createdAt) : null,
+    items,
+    nextCursor: items.length ? String(items[items.length - 1].createdAt) : null,
   };
 }
 
@@ -273,8 +672,10 @@ async function toggleLike({ userId, postId }) {
   }
   await q(`INSERT INTO likes (user_id, post_id, created_at) VALUES (?, ?, ?)`, [userId, postId, now()]);
   await addSignal({ userId, postId, signalType: 'like', value: 1 });
-  const post = await one(`SELECT text FROM posts WHERE id = ?`, [postId]);
-  await bumpInterest(userId, inferTopic(post?.text || '', null), 0.18);
+  const post = await one(`SELECT text, detected_topics_json FROM posts WHERE id = ?`, [postId]);
+  const topics = safeJsonParse(post?.detected_topics_json, []);
+  const t = topics[0] || dropsRecommendation.inferLegacyTopic(post?.text || '', null);
+  await bumpInterest(userId, t, 0.18);
   return { liked: true };
 }
 
@@ -352,14 +753,74 @@ async function toggleFollow({ userId, targetUserId }) {
   );
   if (existing) {
     await q(`DELETE FROM follows WHERE follower_user_id = ? AND target_user_id = ?`, [userId, target]);
-    return { following: false };
+    return { following: false, circled: false };
   }
   await q(`INSERT INTO follows (follower_user_id, target_user_id, created_at) VALUES (?, ?, ?)`, [
     userId,
     target,
     now(),
   ]);
-  return { following: true };
+  return { following: true, circled: true };
+}
+
+async function reportDrop({ reporterUserId, postId, reasonCode, details }) {
+  const allowed = new Set([
+    'spam',
+    'scam',
+    'harassment',
+    'explicit',
+    'violence',
+    'misinformation',
+    'copyright',
+    'other',
+  ]);
+  const code = allowed.has(String(reasonCode)) ? String(reasonCode) : 'other';
+  const rid = newId();
+  await q(
+    `INSERT INTO moderation_reports (id, reporter_user_id, target_type, target_id, reason, reason_code, details, status, created_at)
+     VALUES (?, ?, 'post', ?, ?, ?, ?, 'pending', ?)`,
+    [rid, reporterUserId, postId, code, code, String(details || '').trim().slice(0, 2000), now()]
+  );
+  return { reportId: rid };
+}
+
+async function votePoll({ userId, postId, optionId }) {
+  const opt = String(optionId || '').trim().slice(0, 64);
+  if (!opt) {
+    const err = new Error('BAD_REQUEST');
+    err.code = 'BAD_REQUEST';
+    throw err;
+  }
+  const post = await one(`SELECT post_type, payload_json FROM posts WHERE id = ? LIMIT 1`, [postId]);
+  if (!post || post.post_type !== 'poll') {
+    const err = new Error('BAD_REQUEST');
+    err.code = 'BAD_REQUEST';
+    throw err;
+  }
+  const payload = safeJsonParse(post.payload_json, {});
+  const ids = Array.isArray(payload.optionIds) ? payload.optionIds.map(String) : [];
+  const opts = Array.isArray(payload.options) ? payload.options.map(String) : [];
+  if (ids.length) {
+    if (!ids.includes(opt)) {
+      const err = new Error('BAD_REQUEST');
+      err.code = 'BAD_REQUEST';
+      throw err;
+    }
+  } else if (opts.length) {
+    const m = /^opt_(\d+)$/.exec(opt);
+    const idx = m ? Number(m[1]) : NaN;
+    if (!Number.isFinite(idx) || idx < 0 || idx >= opts.length) {
+      const err = new Error('BAD_REQUEST');
+      err.code = 'BAD_REQUEST';
+      throw err;
+    }
+  }
+  await q(
+    `INSERT INTO drop_poll_votes (user_id, post_id, option_id, created_at) VALUES (?, ?, ?, ?)
+     ON CONFLICT (user_id, post_id) DO UPDATE SET option_id = EXCLUDED.option_id, created_at = EXCLUDED.created_at`,
+    [userId, postId, opt, now()]
+  );
+  return { ok: true };
 }
 
 async function listSuggestedCircles({ userId, limit = 4 }) {
@@ -384,6 +845,76 @@ async function listSuggestedCircles({ userId, limit = 4 }) {
   }));
 }
 
+/**
+ * Drops authored by `authorUserId` visible to `viewerUserId` (public + shared circle posts).
+ */
+async function listAuthorPostsForProfile({ viewerUserId, authorUserId, limit = 24 }) {
+  const lim = Math.min(40, Math.max(1, Number(limit) || 24));
+  const author = String(authorUserId || '').trim();
+  if (!author) return [];
+  const self = String(viewerUserId || '').trim() === author;
+  const visClause = self
+    ? ''
+    : `AND (
+        p.visibility = 'public'
+        OR EXISTS (
+          SELECT 1 FROM chat_members cm
+          WHERE cm.user_id = ?
+            AND cm.chat_id = (SELECT chat_id FROM circles ci WHERE ci.id = p.circle_id LIMIT 1)
+        )
+      )`;
+  const tailParams = self ? [author, lim] : [author, viewerUserId, lim];
+  const rows = await many(
+    `SELECT p.id,
+            p.author_user_id,
+            p.circle_id,
+            p.visibility,
+            p.text,
+            p.original_text,
+            p.image_url,
+            p.video_url,
+            p.language_code,
+            p.translated_cache,
+            p.moderation_state,
+            p.visibility_score,
+            p.created_at,
+            p.post_type,
+            p.payload_json,
+            p.detected_topics_json,
+            p.reach_state,
+            p.view_count,
+            p.ai_risk_score,
+            p.video_duration_ms,
+            u.display_name,
+            u.avatar_url,
+            c.slug AS circle_slug,
+            c.title AS circle_title,
+            COALESCE(l.like_count, 0)::bigint AS like_count,
+            COALESCE(r.reply_count, 0)::bigint AS reply_count,
+            COALESCE(rd.redrop_count, 0)::bigint AS redrop_count,
+            EXISTS(SELECT 1 FROM likes ml WHERE ml.post_id = p.id AND ml.user_id = ?) AS liked_by_me,
+            EXISTS(SELECT 1 FROM saved_posts sp WHERE sp.post_id = p.id AND sp.user_id = ?) AS saved_by_me,
+            EXISTS(SELECT 1 FROM follows fo WHERE fo.follower_user_id = ? AND fo.target_user_id = p.author_user_id) AS author_followed_by_me
+     FROM posts p
+     LEFT JOIN users u ON u.id = p.author_user_id
+     LEFT JOIN circles c ON c.id = p.circle_id
+     LEFT JOIN (SELECT post_id, COUNT(*)::bigint AS like_count FROM likes GROUP BY post_id) l ON l.post_id = p.id
+     LEFT JOIN (SELECT post_id, COUNT(*)::bigint AS reply_count FROM replies GROUP BY post_id) r ON r.post_id = p.id
+     LEFT JOIN (
+       SELECT post_id, COUNT(*)::bigint AS redrop_count
+       FROM feed_signals WHERE signal_type = 'redrop' GROUP BY post_id
+     ) rd ON rd.post_id = p.id
+     WHERE p.moderation_state <> 'blocked'
+       AND p.reach_state <> 'frozen'
+       AND p.author_user_id = ?
+       ${visClause}
+     ORDER BY p.created_at DESC
+     LIMIT ?`,
+    [viewerUserId, viewerUserId, viewerUserId, ...tailParams]
+  );
+  return rows.map((r) => mapRow(r));
+}
+
 module.exports = {
   seedDropsPosts,
   createDrop,
@@ -395,4 +926,9 @@ module.exports = {
   listReplies,
   toggleFollow,
   listSuggestedCircles,
+  reportDrop,
+  votePoll,
+  normalizeFeedMode,
+  getDropsLimits,
+  listAuthorPostsForProfile,
 };

@@ -5,14 +5,16 @@ const messageService = require('./messageService');
 const { allocateCircleId } = require('./circleId');
 const mailService = require('./mailService');
 const { one, q } = require('./db');
+const { getServerEnv } = require('./envConfig');
 
 const ACCESS_TTL = '15m';
 const REFRESH_TTL_SEC = 7 * 24 * 60 * 60;
 
 function jwtSecrets() {
-  const s = process.env.JWT_SECRET || process.env.CIRCLE_JWT_SECRET;
+  const e = getServerEnv();
+  const s = e.jwtSecret;
   if (!s || s.length < 16) {
-    if (process.env.NODE_ENV === 'production') {
+    if (e.isProd) {
       const err = new Error('JWT_SECRET must be set (min 16 chars) in production');
       err.code = 'CONFIG';
       throw err;
@@ -24,7 +26,7 @@ function jwtSecrets() {
   }
   return {
     access: s,
-    refresh: process.env.JWT_REFRESH_SECRET || `${s}_refresh_v1`,
+    refresh: e.jwtRefreshSecret || `${s}_refresh_v1`,
   };
 }
 
@@ -46,8 +48,8 @@ function signRefresh(userId, refreshRowId) {
 }
 
 function publicBaseUrl() {
-  const port = Number(process.env.PORT) || 3004;
-  return (process.env.PUBLIC_APP_URL || `http://localhost:${port}`).replace(/\/$/, '');
+  const e = getServerEnv();
+  return (e.publicAppUrl || `http://localhost:${e.port}`).replace(/\/$/, '');
 }
 
 function escapeHtml(s) {
@@ -70,7 +72,23 @@ async function issueRefreshPair(userId) {
   return { refreshId, refreshRaw };
 }
 
-async function register({ displayName, email, password, mobileFingerprint, gender }) {
+function validatePasswordStrength(password) {
+  if (typeof password !== 'string' || password.length < 8) return false;
+  if (!/[a-z]/.test(password)) return false;
+  if (!/[A-Z]/.test(password)) return false;
+  if (!/\d/.test(password)) return false;
+  if (!/[^A-Za-z0-9]/.test(password)) return false;
+  return true;
+}
+
+async function register({
+  displayName,
+  email,
+  password,
+  mobileFingerprint,
+  gender,
+  country,
+}) {
   const emailNorm = String(email || '').trim().toLowerCase();
   const name = String(displayName || '').trim().slice(0, 64);
   if (name.length < 2) {
@@ -83,7 +101,7 @@ async function register({ displayName, email, password, mobileFingerprint, gende
     e.code = 'BAD_EMAIL';
     throw e;
   }
-  if (typeof password !== 'string' || password.length < 8) {
+  if (!validatePasswordStrength(password)) {
     const e = new Error('BAD_PASSWORD');
     e.code = 'BAD_PASSWORD';
     throw e;
@@ -91,6 +109,7 @@ async function register({ displayName, email, password, mobileFingerprint, gende
   const fingerprint =
     typeof mobileFingerprint === 'string' ? mobileFingerprint.trim().slice(0, 256) : '';
   const normalizedGender = normalizeGender(gender, 'other');
+  const normalizedCountry = typeof country === 'string' ? country.trim().slice(0, 96) : '';
 
   const dup = await one('SELECT id FROM users WHERE email = ?', [emailNorm]);
   if (dup) {
@@ -110,8 +129,8 @@ async function register({ displayName, email, password, mobileFingerprint, gende
     `INSERT INTO users (
       id, display_name, created_at, circle_id, email, password_hash, is_verified,
       mobile_fingerprint, email_verify_token, email_verify_expires,
-      account_status, profile_completed, onboarding_completed, gender
-    ) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, 'active', 1, 0, ?)`,
+      account_status, profile_completed, onboarding_completed, gender, country
+    ) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, 'active', 1, 0, ?, ?)`,
     [
       userId,
       name,
@@ -123,6 +142,7 @@ async function register({ displayName, email, password, mobileFingerprint, gende
       verifyToken,
       verifyExpires,
       normalizedGender,
+      normalizedCountry || null,
     ]
   );
 
@@ -156,6 +176,7 @@ async function register({ displayName, email, password, mobileFingerprint, gende
     needsOnboarding: true,
     avatarUrl: null,
     gender: normalizedGender,
+    country: normalizedCountry || null,
   };
 }
 
@@ -355,6 +376,15 @@ function asBool(v) {
   return Boolean(v);
 }
 
+function safeJsonParse(raw, fallback) {
+  try {
+    const v = JSON.parse(String(raw || ''));
+    return v && typeof v === 'object' ? v : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
 function normalizeGender(value, fallback = 'other') {
   const v = String(value || '')
     .trim()
@@ -368,7 +398,10 @@ async function getAccountCenter(userId) {
     `SELECT
       id, display_name, circle_id, email, is_verified, avatar_url, bio, gender,
       who_can_message, who_can_invite, profile_visibility, read_receipts,
-      notify_messages, notify_circle_activity, notify_voice_reminders, notify_mentions, notify_email
+      notify_messages, notify_circle_activity, notify_voice_reminders, notify_mentions, notify_email,
+      profile_banner_url, profile_accent, profile_location, profile_languages, profile_interests,
+      profile_purpose, profile_occupation, profile_relationship, profile_website, profile_privacy_json,
+      translation_lang
     FROM users
     WHERE id = ?`,
     [userId]
@@ -392,6 +425,17 @@ async function getAccountCenter(userId) {
       avatarUrl: row.avatar_url || null,
       bio: row.bio || '',
       gender: normalizeGender(row.gender, 'other'),
+      profileBannerUrl: row.profile_banner_url || null,
+      profileAccent: row.profile_accent || null,
+      profileLocation: row.profile_location || '',
+      profileLanguages: row.profile_languages || '',
+      profileInterests: row.profile_interests || '',
+      profilePurpose: row.profile_purpose || '',
+      profileOccupation: row.profile_occupation || '',
+      profileRelationship: row.profile_relationship || '',
+      profileWebsite: row.profile_website || '',
+      profilePrivacy: safeJsonParse(row.profile_privacy_json, {}),
+      preferredLanguage: String(row.translation_lang || 'en').slice(0, 12),
     },
     privacy: {
       whoCanMessage: normalizeAudience(row.who_can_message, 'everyone'),
@@ -410,22 +454,64 @@ async function getAccountCenter(userId) {
   };
 }
 
-async function updateExtendedProfile(userId, { displayName, bio, avatarUrl, gender }) {
-  const row = await one('SELECT id, display_name, bio, avatar_url, gender FROM users WHERE id = ?', [userId]);
+function sliceStr(v, max) {
+  if (typeof v !== 'string') return null;
+  const t = v.trim();
+  if (!t) return '';
+  return t.slice(0, max);
+}
+
+function mergeProfilePrivacy(existing, incoming) {
+  const base =
+    existing && typeof existing === 'object' && !Array.isArray(existing) ? { ...existing } : {};
+  if (!incoming || typeof incoming !== 'object' || Array.isArray(incoming)) return base;
+  const allowed = new Set(['public', 'circles', 'connections', 'private']);
+  for (const [k, val] of Object.entries(incoming)) {
+    if (typeof k !== 'string' || k.length > 48) continue;
+    const s = String(val || '').toLowerCase();
+    if (allowed.has(s)) base[k.slice(0, 48)] = s;
+  }
+  return base;
+}
+
+async function updateExtendedProfile(userId, body) {
+  const row = await one(
+    `SELECT id, display_name, bio, avatar_url, gender, profile_banner_url, profile_accent,
+            profile_location, profile_languages, profile_interests, profile_purpose,
+            profile_occupation, profile_relationship, profile_website, profile_privacy_json
+     FROM users WHERE id = ?`,
+    [userId]
+  );
   if (!row) {
     const e = new Error('NOT_FOUND');
     e.code = 'NOT_FOUND';
     throw e;
   }
+  const {
+    displayName,
+    bio,
+    avatarUrl,
+    gender,
+    profileBannerUrl,
+    profileAccent,
+    profileLocation,
+    profileLanguages,
+    profileInterests,
+    profilePurpose,
+    profileOccupation,
+    profileRelationship,
+    profileWebsite,
+    profilePrivacy,
+  } = body || {};
   const nextName =
     typeof displayName === 'string' && displayName.trim().length >= 2
       ? displayName.trim().slice(0, 64)
       : String(row.display_name || 'Circle user').trim().slice(0, 64) || 'Circle user';
   const nextBio =
     typeof bio === 'string'
-      ? bio.trim().slice(0, 240)
+      ? bio.trim().slice(0, 480)
       : typeof row.bio === 'string'
-      ? row.bio.slice(0, 240)
+      ? row.bio.slice(0, 480)
       : '';
   let nextAvatar = null;
   if (typeof avatarUrl === 'string') {
@@ -435,14 +521,81 @@ async function updateExtendedProfile(userId, { displayName, bio, avatarUrl, gend
     nextAvatar = row.avatar_url.trim().slice(0, 2048);
   }
   const nextGender = normalizeGender(gender, normalizeGender(row.gender, 'other'));
-  await q('UPDATE users SET display_name = ?, bio = ?, avatar_url = ?, gender = ? WHERE id = ?', [
-    nextName,
-    nextBio,
-    nextAvatar,
-    nextGender,
-    userId,
-  ]);
-  return { displayName: nextName, bio: nextBio, avatarUrl: nextAvatar, gender: nextGender };
+
+  const coalesceCol = (incoming, col, max) =>
+    incoming !== undefined ? sliceStr(incoming, max) ?? '' : String(row[col] || '').slice(0, max);
+
+  const nextBanner =
+    profileBannerUrl !== undefined
+      ? typeof profileBannerUrl === 'string' && profileBannerUrl.trim()
+        ? profileBannerUrl.trim().slice(0, 2048)
+        : null
+      : row.profile_banner_url || null;
+  const nextAccent =
+    profileAccent !== undefined
+      ? typeof profileAccent === 'string' && /^#[0-9A-Fa-f]{6}$/.test(profileAccent.trim())
+        ? profileAccent.trim().toLowerCase()
+        : null
+      : row.profile_accent || null;
+
+  const nextLoc = coalesceCol(profileLocation, 'profile_location', 120);
+  const nextLang = coalesceCol(profileLanguages, 'profile_languages', 400);
+  const nextInt = coalesceCol(profileInterests, 'profile_interests', 400);
+  const nextPurp = coalesceCol(profilePurpose, 'profile_purpose', 200);
+  const nextOcc = coalesceCol(profileOccupation, 'profile_occupation', 120);
+  const nextRel = coalesceCol(profileRelationship, 'profile_relationship', 40);
+  const nextWeb = coalesceCol(profileWebsite, 'profile_website', 300);
+
+  const prevPriv = safeJsonParse(row.profile_privacy_json, {});
+  const nextPrivObj =
+    profilePrivacy !== undefined && profilePrivacy !== null
+      ? mergeProfilePrivacy(prevPriv, profilePrivacy)
+      : prevPriv;
+  const nextPrivStr = JSON.stringify(nextPrivObj).slice(0, 8000);
+
+  await q(
+    `UPDATE users SET
+        display_name = ?, bio = ?, avatar_url = ?, gender = ?,
+        profile_banner_url = ?, profile_accent = ?,
+        profile_location = ?, profile_languages = ?, profile_interests = ?, profile_purpose = ?,
+        profile_occupation = ?, profile_relationship = ?, profile_website = ?,
+        profile_privacy_json = ?, last_profile_active_at = ?
+     WHERE id = ?`,
+    [
+      nextName,
+      nextBio,
+      nextAvatar,
+      nextGender,
+      nextBanner,
+      nextAccent,
+      nextLoc,
+      nextLang,
+      nextInt,
+      nextPurp,
+      nextOcc,
+      nextRel,
+      nextWeb,
+      nextPrivStr,
+      Date.now(),
+      userId,
+    ]
+  );
+  return {
+    displayName: nextName,
+    bio: nextBio,
+    avatarUrl: nextAvatar,
+    gender: nextGender,
+    profileBannerUrl: nextBanner,
+    profileAccent: nextAccent,
+    profileLocation: nextLoc,
+    profileLanguages: nextLang,
+    profileInterests: nextInt,
+    profilePurpose: nextPurp,
+    profileOccupation: nextOcc,
+    profileRelationship: nextRel,
+    profileWebsite: nextWeb,
+    profilePrivacy: nextPrivObj,
+  };
 }
 
 async function getSavedDrops(userId) {
@@ -642,6 +795,24 @@ function verifyAccessToken(token) {
   }
 }
 
+/** Bump last_profile_active_at at most once per interval (used for “last seen” on profiles). */
+const PRESENCE_TOUCH_INTERVAL_MS = 2 * 60 * 1000;
+
+async function touchProfileLastActiveThrottled(userId) {
+  const uid = String(userId || '').trim();
+  if (uid.length < 8) return;
+  const now = Date.now();
+  await q(
+    `UPDATE users SET last_profile_active_at = ?
+      WHERE id = ?
+        AND (
+          COALESCE(last_profile_active_at, 0) = 0
+          OR (? - COALESCE(last_profile_active_at, 0)) > ?
+        )`,
+    [now, uid, now, PRESENCE_TOUCH_INTERVAL_MS]
+  );
+}
+
 module.exports = {
   register,
   login,
@@ -649,6 +820,7 @@ module.exports = {
   verifyEmail,
   resendVerification,
   verifyAccessToken,
+  touchProfileLastActiveThrottled,
   completeLegacyAccount,
   completeOnboarding,
   updateProfile,

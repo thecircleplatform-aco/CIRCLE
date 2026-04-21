@@ -20,6 +20,9 @@ export const CHAT_BUBBLE = {
   textOutgoing: '#000000',
   metaIncoming: '#94A3B8',
   metaOutgoing: '#1F7FAA',
+  /** Inline @mentions inside message body (link-like) */
+  mentionLinkIncoming: '#2563EB',
+  mentionLinkOutgoing: '#0369A1',
   /** Read / outgoing status ticks (accent cyan) */
   readTickBlue: '#22D3EE',
   /** Media cap height before subtracting vertical padding */

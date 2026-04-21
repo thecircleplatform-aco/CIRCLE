@@ -32,21 +32,30 @@ loadEnvFile();
 
 const appJson = require('./app.json');
 
+/** Production Circle API (Fly). Override with EXPO_PUBLIC_CIRCLE_API_URL in client/.env for local dev. */
+const DEFAULT_CIRCLE_API_URL = 'https://status.thecircleplatform.org';
+
 const apiFromEnv = (
   process.env.EXPO_PUBLIC_CIRCLE_API_URL ||
   process.env.EXPO_PUBLIC_SOCKET_URL ||
   ''
 ).trim();
 
+const easProjectId = (process.env.EAS_PROJECT_ID || '').trim();
+
 module.exports = {
   expo: {
     ...appJson.expo,
     extra: {
       ...(appJson.expo.extra || {}),
-      /** Runtime fallback in circleApiBaseUrl() when env inlining is stale or missing */
-      circleApiBaseUrl: apiFromEnv || null,
+      /** Baked into the dev client / release; matches voiceSend fallback when unset */
+      circleApiBaseUrl: apiFromEnv || DEFAULT_CIRCLE_API_URL,
       realtimeVoiceWorkerUrl:
         (process.env.EXPO_PUBLIC_REALTIME_VOICE_WORKER_URL || '').trim() || null,
+      eas: {
+        ...(appJson.expo.extra && appJson.expo.extra.eas ? appJson.expo.extra.eas : {}),
+        ...(easProjectId ? { projectId: easProjectId } : {}),
+      },
     },
   },
 };

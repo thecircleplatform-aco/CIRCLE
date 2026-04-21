@@ -1,4 +1,4 @@
-import { Video, ResizeMode } from 'expo-av';
+import { Video, ResizeMode } from '../lib/expoAv';
 import { Film } from 'lucide-react-native';
 import React, { useMemo, useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';

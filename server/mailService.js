@@ -1,20 +1,23 @@
 const nodemailer = require('nodemailer');
+const { getServerEnv } = require('./envConfig');
 
 function hasSmtp() {
-  return Boolean(process.env.SMTP_HOST && process.env.SMTP_FROM);
+  const s = getServerEnv().smtp;
+  return Boolean(s.host && s.from);
 }
 
 function createTransport() {
   if (!hasSmtp()) return null;
+  const s = getServerEnv().smtp;
   return nodemailer.createTransport({
-    host: process.env.SMTP_HOST,
-    port: Number(process.env.SMTP_PORT) || 587,
-    secure: String(process.env.SMTP_SECURE || '').toLowerCase() === 'true',
+    host: s.host,
+    port: s.port,
+    secure: s.secure,
     auth:
-      process.env.SMTP_USER || process.env.SMTP_PASS
+      s.user || s.pass
         ? {
-            user: process.env.SMTP_USER || '',
-            pass: process.env.SMTP_PASS || '',
+            user: s.user || '',
+            pass: s.pass || '',
           }
         : undefined,
   });
@@ -25,7 +28,7 @@ function createTransport() {
  */
 async function sendMail(opts) {
   const transport = createTransport();
-  const from = process.env.SMTP_FROM || 'Circle <noreply@localhost>';
+  const from = getServerEnv().smtp.from || 'Circle <noreply@localhost>';
 
   if (!transport) {
     console.log('[mail] SMTP not configured — log only:');

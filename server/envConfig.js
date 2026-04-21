@@ -1,0 +1,122 @@
+/**
+ * Central environment access for the Circle API server.
+ * Copy `server/.env.example` → `server/.env` and fill values (never commit `.env`).
+ */
+
+function trim(s) {
+  if (s == null) return '';
+  return String(s).trim();
+}
+
+function parseCsvList(raw) {
+  return trim(raw)
+    .split(',')
+    .map((x) => x.trim())
+    .filter(Boolean);
+}
+
+function intEnv(name, fallback) {
+  const n = Number(process.env[name]);
+  return Number.isFinite(n) && n > 0 ? n : fallback;
+}
+
+function loadServerEnv() {
+  const nodeEnv = trim(process.env.NODE_ENV) || 'development';
+  const isProd = nodeEnv === 'production';
+
+  const jwtSecret = trim(process.env.JWT_SECRET || process.env.CIRCLE_JWT_SECRET);
+  const jwtRefreshSecret = trim(process.env.JWT_REFRESH_SECRET);
+
+  return {
+    nodeEnv,
+    isProd,
+    port: intEnv('PORT', 3004),
+    databaseUrl: trim(process.env.DATABASE_URL),
+    jwtSecret: jwtSecret || null,
+    jwtRefreshSecret: jwtRefreshSecret || null,
+    corsOriginsList: parseCsvList(process.env.CORS_ORIGINS),
+    forceHttps: String(process.env.FORCE_HTTPS || '').toLowerCase() === 'true',
+    publicAppUrl: trim(process.env.PUBLIC_APP_URL),
+    publicApiUrl: trim(process.env.PUBLIC_API_URL),
+    publicHomepageConfigJson: trim(process.env.PUBLIC_HOMEPAGE_CONFIG_JSON),
+    adminEmailAllowlist: trim(process.env.ADMIN_EMAIL_ALLOWLIST),
+    r2: {
+      accountId: trim(process.env.R2_ACCOUNT_ID),
+      accessKeyId: trim(process.env.R2_ACCESS_KEY_ID),
+      secretAccessKey: trim(process.env.R2_SECRET_ACCESS_KEY),
+      bucketName: trim(process.env.R2_BUCKET_NAME),
+      publicBaseUrl: trim(process.env.R2_PUBLIC_BASE_URL),
+    },
+    deepseek: {
+      apiKey: trim(process.env.DEEPSEEK_API_KEY),
+      timeoutMs: intEnv('DEEPSEEK_TIMEOUT_MS', 20000),
+      translateModel: trim(process.env.DEEPSEEK_TRANSLATE_MODEL) || 'deepseek-chat',
+      companionModel: trim(process.env.DEEPSEEK_COMPANION_MODEL) || 'deepseek-chat',
+    },
+    smtp: {
+      host: trim(process.env.SMTP_HOST),
+      port: intEnv('SMTP_PORT', 587),
+      secure: String(process.env.SMTP_SECURE || '').toLowerCase() === 'true',
+      user: trim(process.env.SMTP_USER),
+      pass: trim(process.env.SMTP_PASS),
+      from: trim(process.env.SMTP_FROM),
+    },
+  };
+}
+
+function getServerEnv() {
+  return loadServerEnv();
+}
+
+function r2ConfiguredParts(e) {
+  const r = e.r2;
+  const fields = [
+    ['R2_ACCOUNT_ID', r.accountId],
+    ['R2_ACCESS_KEY_ID', r.accessKeyId],
+    ['R2_SECRET_ACCESS_KEY', r.secretAccessKey],
+    ['R2_BUCKET_NAME', r.bucketName],
+    ['R2_PUBLIC_BASE_URL', r.publicBaseUrl],
+  ];
+  const set = fields.filter(([, v]) => v).map(([k]) => k);
+  const missing = fields.filter(([, v]) => !v).map(([k]) => k);
+  return { set, missing, allSet: set.length === 5, noneSet: set.length === 0 };
+}
+
+/**
+ * Call once after `dotenv` loads `server/.env`. Throws on fatal misconfiguration.
+ */
+function assertServerEnv() {
+  const e = getServerEnv();
+  const problems = [];
+
+  if (!e.databaseUrl || e.databaseUrl.length < 12) {
+    problems.push('DATABASE_URL must be set to a PostgreSQL URL (e.g. Neon).');
+  }
+
+  if (e.isProd) {
+    if (!e.jwtSecret || e.jwtSecret.length < 16) {
+      problems.push('JWT_SECRET (or CIRCLE_JWT_SECRET) is required in production (min 16 characters).');
+    }
+  }
+
+  const r2 = r2ConfiguredParts(e);
+  if (!r2.allSet && !r2.noneSet) {
+    console.warn(
+      `[env] R2 is partially configured (set: ${r2.set.join(', ') || 'none'}; missing: ${r2.missing.join(
+        ', '
+      )}). Uploads will be disabled until all five R2_* variables are set.`
+    );
+  }
+
+  if (!e.deepseek.apiKey) {
+    console.warn('[env] DEEPSEEK_API_KEY is not set — translation / companion AI routes will return TRANSLATE_DISABLED.');
+  }
+
+  if (problems.length) {
+    const err = new Error(`Invalid server environment:\n- ${problems.join('\n- ')}`);
+    err.code = 'BAD_ENV';
+    throw err;
+  }
+}
+
+module.exports = { getServerEnv, assertServerEnv, r2ConfiguredParts };

@@ -12,7 +12,7 @@ compatibility_date = "2025-02-14"
 [vars]
 CF_ACCOUNT_ID = ""
 REALTIMEKIT_APP_ID = ""
-# Preset created in RealtimeKit dashboard (e.g. audio-only group room)
+# Preset in RealtimeKit dashboard: must allow **mic + camera** (voice + video), not audio-only.
 REALTIMEKIT_PRESET_NAME = "circle_voice"
 PUBLIC_R2_BASE_URL = ""
 

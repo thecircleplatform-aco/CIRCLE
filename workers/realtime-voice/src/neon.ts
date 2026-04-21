@@ -13,11 +13,17 @@ export async function insertSessionStart(
     title: string | null;
     circleId: string | null;
     hostUserId: string;
+    peerUserId?: string | null;
+    callKind?: 'circle' | 'direct';
   }
 ): Promise<void> {
+  const peer = row.peerUserId ?? null;
+  const kind = row.callKind ?? 'circle';
   await sql`
-    INSERT INTO voice_realtime_sessions (meeting_id, title, circle_id, host_user_id, started_at, ended_at, participant_count)
-    VALUES (${row.meetingId}, ${row.title}, ${row.circleId}, ${row.hostUserId}, now(), NULL, 1)
+    INSERT INTO voice_realtime_sessions (
+      meeting_id, title, circle_id, host_user_id, peer_user_id, call_kind, started_at, ended_at, participant_count
+    )
+    VALUES (${row.meetingId}, ${row.title}, ${row.circleId}, ${row.hostUserId}, ${peer}, ${kind}, now(), NULL, 1)
   `;
 }
 
@@ -27,6 +33,66 @@ export async function bumpJoinCount(sql: NeonSql, meetingId: string): Promise<vo
     SET participant_count = participant_count + 1
     WHERE meeting_id = ${meetingId} AND ended_at IS NULL
   `;
+}
+
+export async function getActiveMeetingByCircle(
+  sql: NeonSql,
+  circleId: string
+): Promise<{ meetingId: string; participantCount: number } | null> {
+  const rows = await sql<{ meeting_id: string; participant_count: number }[]>`
+    SELECT meeting_id, participant_count
+    FROM voice_realtime_sessions
+    WHERE circle_id = ${circleId}
+      AND call_kind = 'circle'
+      AND ended_at IS NULL
+    ORDER BY started_at DESC
+    LIMIT 1
+  `;
+  const row = rows[0];
+  if (!row?.meeting_id) return null;
+  return {
+    meetingId: row.meeting_id,
+    participantCount: Number(row.participant_count ?? 0),
+  };
+}
+
+export type VoiceSessionRow = {
+  participantCount: number;
+  maxParticipants: number;
+  callKind: 'circle' | 'direct';
+  hostUserId: string;
+  peerUserId: string | null;
+};
+
+export async function getActiveSessionByMeeting(
+  sql: NeonSql,
+  meetingId: string
+): Promise<VoiceSessionRow | null> {
+  const rows = await sql<
+    {
+      participant_count: number;
+      call_kind: string | null;
+      host_user_id: string;
+      peer_user_id: string | null;
+    }[]
+  >`
+    SELECT participant_count, call_kind, host_user_id, peer_user_id
+    FROM voice_realtime_sessions
+    WHERE meeting_id = ${meetingId}
+      AND ended_at IS NULL
+    LIMIT 1
+  `;
+  const row = rows[0];
+  if (!row) return null;
+  const callKind = row.call_kind === 'direct' ? 'direct' : 'circle';
+  const maxParticipants = callKind === 'direct' ? 2 : 5;
+  return {
+    participantCount: Number(row.participant_count ?? 0),
+    maxParticipants,
+    callKind,
+    hostUserId: String(row.host_user_id || ''),
+    peerUserId: row.peer_user_id != null ? String(row.peer_user_id) : null,
+  };
 }
 
 export async function markSessionEnded(sql: NeonSql, meetingId: string): Promise<void> {

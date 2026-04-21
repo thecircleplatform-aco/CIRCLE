@@ -2,7 +2,7 @@ import * as ImageManipulator from 'expo-image-manipulator';
 import * as ImagePicker from 'expo-image-picker';
 
 import { uploadBytesAfterPresign } from './r2Upload';
-import { circleApiBaseUrl } from './voiceSend';
+import { circleApiBaseUrl } from './circleApiEnv';
 
 const MAX_EDGE = 1600;
 
@@ -25,11 +25,25 @@ async function presignAndPut(
     body: JSON.stringify({ kind: 'image', ext, contentType }),
   });
   if (meta.status === 503) {
-    throw new Error('R2_NOT_CONFIGURED');
+    let detail = 'Media uploads are disabled (object storage is not configured on the server).';
+    try {
+      const j = (await meta.json()) as { error?: string };
+      if (j?.error) detail = `${detail} (${j.error})`;
+    } catch {
+      /* use default */
+    }
+    throw new Error(detail);
   }
   if (!meta.ok) {
     const t = await meta.text();
-    throw new Error(t || `presign HTTP ${meta.status}`);
+    let msg = t || `presign HTTP ${meta.status}`;
+    try {
+      const j = JSON.parse(t) as { error?: string };
+      if (j?.error) msg = j.error;
+    } catch {
+      /* keep msg */
+    }
+    throw new Error(msg);
   }
   const data = (await meta.json()) as {
     uploadUrl?: string;
@@ -132,6 +146,34 @@ export async function pickImageFromLibrary(): Promise<PickedImageUpload | null> 
     return null;
   }
   return compressAndUploadPickedImage(picked.uri, picked.width, picked.height);
+}
+
+/** Library multi-select (where supported); uploads each image after compress. */
+export async function pickMultipleImagesFromLibrary(max: number): Promise<PickedImageUpload[]> {
+  const lim = Math.max(1, Math.min(24, max));
+  const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+  if (!perm.granted) {
+    return [];
+  }
+  const result = await ImagePicker.launchImageLibraryAsync({
+    mediaTypes: ['images'],
+    quality: 0.92,
+    allowsMultipleSelection: true,
+    selectionLimit: lim,
+  });
+  if (result.canceled || !result.assets?.length) {
+    return [];
+  }
+  const out: PickedImageUpload[] = [];
+  for (const asset of result.assets.slice(0, lim)) {
+    const uploaded = await compressAndUploadPickedImage(
+      asset.uri,
+      asset.width ?? MAX_EDGE,
+      asset.height ?? MAX_EDGE
+    );
+    out.push(uploaded);
+  }
+  return out;
 }
 
 export async function captureImageWithCamera(): Promise<PickedImageUpload | null> {

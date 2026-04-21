@@ -1,4 +1,4 @@
-import { BlurView } from 'expo-blur';
+import { BlurChrome } from '../ui/BlurChrome';
 import { Image } from 'expo-image';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
@@ -238,7 +238,7 @@ export function MobileMediaViewer(props: MediaViewerProps) {
       <StatusBar style="light" />
       <GestureHandlerRootView style={styles.root}>
         <View style={[styles.backdrop, { paddingTop: insets.top }]}>
-          <BlurView intensity={55} tint="dark" style={StyleSheet.absoluteFill} />
+          <BlurChrome intensity={55} tint="dark" style={StyleSheet.absoluteFill} />
           <View style={styles.darkFill} />
 
           <ViewerHeader
@@ -275,13 +275,13 @@ export function MobileMediaViewer(props: MediaViewerProps) {
             <Text style={styles.hint}>Pinch to zoom · drag to pan · swipe down to close</Text>
           ) : null}
 
-          <BlurView
+          <BlurChrome
             intensity={70}
             tint="dark"
             style={[styles.footerBlur, { paddingBottom: Math.max(insets.bottom, 14) }]}
           >
             <ViewerActions variant="mobile" onAction={onAction} />
-          </BlurView>
+          </BlurChrome>
 
           {reactionsOpen ? (
             <View

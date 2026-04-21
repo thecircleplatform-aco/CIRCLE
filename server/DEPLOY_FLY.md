@@ -1,5 +1,7 @@
 # Deploy Circle backend on Fly.io
 
+Use this when you are on a **new Fly.io account** (or a new app). All Fly config for this repo lives under `server/` (`fly.toml`, `Dockerfile`).
+
 ## 1) Prerequisites
 
 - Install Fly CLI: <https://fly.io/docs/hands-on/install-flyctl/>
@@ -9,50 +11,145 @@
 fly auth login
 ```
 
-## 2) Set app name
+## 2) App name
 
-Edit `fly.toml`:
+Edit `server/fly.toml` and set `app = "..."` to a **globally unique** name (Fly will error if it is taken).
 
-- `app = "circle-backend"` -> your unique app name.
+Alternatively, create an app first and copy its name into `fly.toml`:
 
-## 3) Set required secrets
+```bash
+cd server
+fly apps create your-unique-app-name
+```
 
-Run from repo root:
+## 3) First-time launch (optional)
+
+If you do not already have a Fly app wired to this folder:
+
+```bash
+cd server
+fly launch --no-deploy --copy-config --name your-unique-app-name
+```
+
+Review `fly.toml`, then set secrets and deploy (next steps).
+
+## 4) Required secrets
+
+Run from the `server` directory (where `fly.toml` is):
+
+```bash
+cd server
+fly secrets set \
+  NODE_ENV=production \
+  DATABASE_URL="postgresql://..." \
+  JWT_SECRET="at-least-16-chars-random" \
+  CORS_ORIGINS="https://your-client.example.com,http://localhost:8081"
+```
+
+Strongly recommended for HTTPS and correct links (use your **public** API hostname — Fly `*.fly.dev` or a custom domain):
+
+```bash
+fly secrets set FORCE_HTTPS=true PUBLIC_APP_URL="https://status.thecircleplatform.org"
+```
+
+Set the HTTP port the Node process listens on (must match `internal_port` in `fly.toml`, usually **8080**):
+
+```bash
+fly secrets set PORT=8080
+```
+
+(`FORCE_HTTPS` stays on for browsers; `/health` is exempt so Fly’s internal checks succeed.)
+
+Presigned / proxy URLs should use the same host browsers use to reach the API:
+
+```bash
+fly secrets set PUBLIC_API_URL="https://status.thecircleplatform.org"
+```
+
+Optional refresh token signing key:
+
+```bash
+fly secrets set JWT_REFRESH_SECRET="another-long-random-string"
+```
+
+### R2 (uploads)
+
+All five must be set together, or R2 stays off (see `server/.env.example`):
 
 ```bash
 fly secrets set \
-  DATABASE_URL="..." \
-  JWT_SECRET="..." \
-  JWT_REFRESH_SECRET="..." \
-  CORS_ORIGINS="https://your-web-app.example.com" \
   R2_ACCOUNT_ID="..." \
-  R2_BUCKET="..." \
   R2_ACCESS_KEY_ID="..." \
   R2_SECRET_ACCESS_KEY="..." \
-  R2_PUBLIC_BASE_URL="https://..." \
-  MAIL_FROM="..." \
-  SMTP_URL="..."
+  R2_BUCKET_NAME="..." \
+  R2_PUBLIC_BASE_URL="https://..."
 ```
 
-Optional:
-
-- `FORCE_HTTPS=true`
-- `PUBLIC_APP_URL=https://<your-fly-domain>`
-
-## 4) Deploy
+### Email (optional)
 
 ```bash
-fly launch --no-deploy
-fly deploy
+fly secrets set \
+  SMTP_HOST="..." \
+  SMTP_PORT=587 \
+  SMTP_SECURE=false \
+  SMTP_USER="..." \
+  SMTP_PASS="..." \
+  SMTP_FROM="Circle <noreply@example.com>"
 ```
 
-## 5) Verify
+### DeepSeek (optional)
 
-- `https://<app>.fly.dev/` -> status page (`Circle Backend Online`)
+```bash
+fly secrets set DEEPSEEK_API_KEY="sk-..."
+```
+
+## 5) Deploy
+
+From repo root (PowerShell):
+
+```powershell
+.\scripts\fly-deploy.ps1
+```
+
+Or manually:
+
+```bash
+cd server
+fly deploy --ha=false
+```
+
+## 6) Verify
+
+- `https://<app>.fly.dev/` — status page (`Circle Backend Online`)
 - `https://<app>.fly.dev/health`
-- Authenticated `POST /api/voice-rooms/test/ensure` creates/joins `AI Circle Test Room`
+- With a custom domain (example: `status.thecircleplatform.org`): same paths on `https://status.thecircleplatform.org/health`
 
-## 6) WebSocket signaling
+## 7) Custom domain on Fly
+
+Example hostname: **`status.thecircleplatform.org`** → same Fly app as in `server/fly.toml`.
+
+1. **DNS** (at your registrar or Cloudflare): point the hostname at Fly, usually a **CNAME** to `<your-app>.fly.dev` (see `fly certs show` after step 2 for the exact target Fly expects).
+
+2. **Request a certificate** (from `server/`):
+
+```bash
+cd server
+fly certs create status.thecircleplatform.org
+```
+
+Wait until `fly certs show` reports **Ready** (DNS must propagate first).
+
+3. **Secrets** — set public URLs to the custom host so emails and R2 proxy links stay correct:
+
+```bash
+fly secrets set \
+  PUBLIC_APP_URL="https://status.thecircleplatform.org" \
+  PUBLIC_API_URL="https://status.thecircleplatform.org"
+```
+
+4. **CORS** — `CORS_ORIGINS` must list every browser origin that calls this API (admin UI, Expo web, marketing site). Add or keep `http://localhost:5175` (etc.) for local dev.
+
+## 8) WebSocket signaling
 
 Use namespace: `/voice`
 
@@ -68,3 +165,10 @@ Server emits:
 - `voice:presence`
 - `voice:participant_muted`
 - `voice:signal`
+
+## 9) Leaving an old Fly account
+
+There is nothing app-specific stored in git besides the placeholder `app` name in `server/fly.toml`. On the machine you used before, you can remove old state if needed:
+
+- `fly auth logout`
+- Delete `%USERPROFILE%\.fly` (Windows) only if you want a fully clean CLI config — you will need to `fly auth login` again.

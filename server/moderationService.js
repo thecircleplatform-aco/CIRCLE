@@ -15,6 +15,7 @@ async function createReport({
   targetId,
   reason,
   details,
+  reasonCode,
 }) {
   const safeType =
     targetType === 'user' || targetType === 'message' || targetType === 'post'
@@ -28,12 +29,16 @@ async function createReport({
     throw err;
   }
   const safeDetails = typeof details === 'string' ? details.trim().slice(0, 1200) : null;
+  const safeReasonCode =
+    typeof reasonCode === 'string' && reasonCode.trim()
+      ? reasonCode.trim().slice(0, 64)
+      : null;
   const reportId = newId();
   await q(
     `INSERT INTO moderation_reports (
-      id, reporter_user_id, target_type, target_id, reason, details, status, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)`,
-    [reportId, reporterUserId, safeType, safeTargetId, safeReason, safeDetails, now()]
+      id, reporter_user_id, target_type, target_id, reason, reason_code, details, status, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?)`,
+    [reportId, reporterUserId, safeType, safeTargetId, safeReason, safeReasonCode, safeDetails, now()]
   );
   return reportId;
 }

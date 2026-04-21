@@ -2,6 +2,8 @@ import { StatusBar } from 'expo-status-bar';
 import { ArrowLeft, Lock, Mail } from 'lucide-react-native';
 import React, { useCallback, useEffect, useState } from 'react';
 import {
+  Alert,
+  Image,
   KeyboardAvoidingView,
   Platform,
   Pressable,
@@ -14,8 +16,12 @@ import {
 import Animated, { useAnimatedStyle, useSharedValue, withSpring, withTiming } from 'react-native-reanimated';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { AnimatedAuthGrid } from '../components/AnimatedAuthGrid';
+import { useAppUiLocale } from '../contexts/AppUiLocaleContext';
+import { useShellTheme } from '../contexts/ShellThemeContext';
 import { setAuthSession } from '../hooks/useAuthStore';
 import { loginAccount, type AuthSuccess } from '../lib/authApi';
+import { countryFlagSource } from '../lib/countries';
+import { showCircleApiDevHintsInUi } from '../lib/circleApiEnv';
 import { saveAuthBundle, setMemoryAccessToken } from '../lib/circleSession';
 
 type Props = {
@@ -24,6 +30,9 @@ type Props = {
 };
 
 export default function SignInScreen({ onBack, onComplete }: Props) {
+  const { theme } = useShellTheme();
+  const { t, lang, setLang } = useAppUiLocale();
+  const styles = React.useMemo(() => makeStyles(theme), [theme]);
   const [emailOrId, setEmailOrId] = useState('');
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
@@ -43,7 +52,7 @@ export default function SignInScreen({ onBack, onComplete }: Props) {
     setError(null);
     const id = emailOrId.trim();
     if (!id || !password) {
-      setError('Enter your email or Circle ID and password.');
+      setError(t('auth.login.error.missingFields'));
       return;
     }
     setBusy(true);
@@ -80,23 +89,54 @@ export default function SignInScreen({ onBack, onComplete }: Props) {
       onComplete(r);
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
-      if (msg === 'bad_credentials') setError('Incorrect email, Circle ID, or password.');
-      else if (msg === 'rate_limited') setError('Too many attempts. Try again shortly.');
-      else if (msg === 'network_unreachable')
-        setError(
-          'Cannot reach the Circle server. On a phone, set EXPO_PUBLIC_CIRCLE_API_URL to http://YOUR_COMPUTER_IP:3004 in client/.env and restart Expo.'
-        );
+      if (msg === 'bad_credentials') setError(t('auth.login.error.badCredentials'));
+      else if (msg === 'rate_limited') setError(t('auth.login.error.rateLimited'));
+      else if (msg === 'network_unreachable') {
+        const dev = showCircleApiDevHintsInUi();
+        let copy = dev ? t('auth.login.error.networkDev') : t('auth.login.error.networkProd');
+        if (dev) {
+          const p =
+            Platform.OS === 'web' && typeof window !== 'undefined'
+              ? window.location.port || '8003'
+              : '8003';
+          copy = copy.replace(/\{port\}/g, p);
+        }
+        setError(copy);
+      }
       else if (msg === 'invalid_server_response')
-        setError('The server returned an unexpected response. Is the API running on port 3004?');
-      else setError(msg || 'Sign in failed.');
+        setError(
+          showCircleApiDevHintsInUi()
+            ? t('auth.login.error.invalidResponseDev')
+            : t('auth.login.error.invalidResponseProd')
+        );
+      else setError(msg || t('auth.login.error.fallback'));
     } finally {
       setBusy(false);
     }
-  }, [emailOrId, password, onComplete]);
+  }, [emailOrId, password, onComplete, t]);
+
+  const goToSignUp = useCallback(() => {
+    onBack();
+  }, [onBack]);
+
+  const forgotPassword = useCallback(() => {
+    Alert.alert(
+      t('auth.passwordReset.title'),
+      t('auth.passwordReset.body'),
+      [
+        { text: t('auth.cancel'), style: 'cancel' },
+        { text: t('auth.goToSignUp'), onPress: goToSignUp },
+      ]
+    );
+  }, [goToSignUp, t]);
+
+  const toggleLang = useCallback(() => {
+    void setLang(lang === 'zh' ? 'en' : 'zh');
+  }, [lang, setLang]);
 
   return (
     <SafeAreaView style={styles.safe} edges={['top', 'bottom']}>
-      <StatusBar style="light" />
+      <StatusBar style={theme.mode === 'dark' ? 'light' : 'dark'} />
       <AnimatedAuthGrid />
       <KeyboardAvoidingView
         style={styles.flex}
@@ -107,13 +147,19 @@ export default function SignInScreen({ onBack, onComplete }: Props) {
           keyboardShouldPersistTaps="handled"
           showsVerticalScrollIndicator={false}
         >
-          <Pressable style={styles.backRow} onPress={onBack} hitSlop={12}>
-            <ArrowLeft color="#94a3b8" size={22} />
-            <Text style={styles.backText}>Back</Text>
-          </Pressable>
+          <View style={styles.topRow}>
+            <Pressable style={styles.backRow} onPress={onBack} hitSlop={12}>
+              <ArrowLeft color={theme.placeholder} size={22} />
+              <Text style={styles.backText}>{t('auth.back')}</Text>
+            </Pressable>
+            <Pressable style={styles.langBtn} onPress={toggleLang} hitSlop={10}>
+              <Image source={countryFlagSource('CN')} style={styles.langFlag} resizeMode="cover" />
+              <Text style={styles.langText}>{lang === 'zh' ? t('auth.switchToEnglish') : t('auth.switchToChinese')}</Text>
+            </Pressable>
+          </View>
 
-          <Text style={styles.title}>Sign in</Text>
-          <Text style={styles.sub}>Use your email or Circle ID (e.g. PH582471936).</Text>
+          <Text style={styles.title}>{t('auth.signIn.title')}</Text>
+          <Text style={styles.sub}>{t('auth.signIn.sub')}</Text>
 
           {error ? (
             <View style={styles.errBox}>
@@ -122,13 +168,13 @@ export default function SignInScreen({ onBack, onComplete }: Props) {
           ) : null}
 
           <Animated.View style={[styles.card, cardAnim]}>
-            <Text style={styles.label}>Email or Circle ID</Text>
+            <Text style={styles.label}>{t('auth.emailOrCircleId')}</Text>
             <View style={styles.inputWrap}>
-              <Mail size={18} color="#94a3b8" style={styles.icon} />
+              <Mail size={18} color={theme.placeholder} style={styles.icon} />
               <TextInput
                 style={styles.input}
-                placeholder="you@example.com or PH582471936"
-                placeholderTextColor="#94a3b8"
+                placeholder={t('auth.emailOrCircleId.placeholder')}
+                placeholderTextColor={theme.placeholder}
                 value={emailOrId}
                 onChangeText={setEmailOrId}
                 autoCapitalize="none"
@@ -137,13 +183,13 @@ export default function SignInScreen({ onBack, onComplete }: Props) {
               />
             </View>
 
-            <Text style={[styles.label, { marginTop: 16 }]}>Password</Text>
+            <Text style={[styles.label, { marginTop: 16 }]}>{t('auth.password')}</Text>
             <View style={styles.inputWrap}>
-              <Lock size={18} color="#94a3b8" style={styles.icon} />
+              <Lock size={18} color={theme.placeholder} style={styles.icon} />
               <TextInput
                 style={styles.input}
-                placeholder="Password"
-                placeholderTextColor="#94a3b8"
+                placeholder={t('auth.password.placeholder')}
+                placeholderTextColor={theme.placeholder}
                 value={password}
                 onChangeText={setPassword}
                 secureTextEntry
@@ -156,8 +202,16 @@ export default function SignInScreen({ onBack, onComplete }: Props) {
               onPress={() => void submit()}
               disabled={busy}
             >
-              <Text style={styles.btnText}>{busy ? 'Signing in...' : 'Sign in'}</Text>
+              <Text style={styles.btnText}>{busy ? t('auth.signIn.submitting') : t('auth.signIn.submit')}</Text>
             </Pressable>
+            <View style={styles.authLinksRow}>
+              <Pressable onPress={forgotPassword} hitSlop={8} style={({ pressed }) => pressed && { opacity: 0.7 }}>
+                <Text style={styles.authLinkText}>{t('auth.forgotPassword')}</Text>
+              </Pressable>
+              <Pressable onPress={goToSignUp} hitSlop={8} style={({ pressed }) => pressed && { opacity: 0.7 }}>
+                <Text style={styles.authLinkText}>{t('auth.signUp')}</Text>
+              </Pressable>
+            </View>
           </Animated.View>
         </ScrollView>
       </KeyboardAvoidingView>
@@ -165,10 +219,11 @@ export default function SignInScreen({ onBack, onComplete }: Props) {
   );
 }
 
-const styles = StyleSheet.create({
+function makeStyles(theme: ReturnType<typeof useShellTheme>['theme']) {
+  return StyleSheet.create({
   safe: {
     flex: 1,
-    backgroundColor: '#000000',
+    backgroundColor: theme.bg,
   },
   flex: { flex: 1 },
   scroll: {
@@ -178,43 +233,72 @@ const styles = StyleSheet.create({
     paddingBottom: 32,
     justifyContent: 'center',
   },
+  topRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 20,
+  },
   backRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    alignSelf: 'flex-start',
-    marginBottom: 20,
     paddingVertical: 6,
   },
+  langBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    borderRadius: 999,
+    borderWidth: 1,
+    borderColor: theme.border,
+    backgroundColor: theme.inputBg,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+  },
+  langFlag: {
+    width: 18,
+    height: 12,
+    borderRadius: 2,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: theme.inputBorder,
+  },
+  langText: {
+    color: theme.textSecondary,
+    fontSize: 12,
+    fontWeight: '800',
+  },
   backText: {
-    color: '#94a3b8',
+    color: theme.textMuted,
     fontSize: 15,
     fontWeight: '600',
   },
   title: {
     fontSize: 28,
     fontWeight: '900',
-    color: '#f8fafc',
+    color: theme.text,
     letterSpacing: -0.5,
   },
   sub: {
     marginTop: 8,
     fontSize: 14,
-    color: '#cbd5e1',
+    color: theme.textSecondary,
     fontWeight: '500',
     marginBottom: 18,
   },
   errBox: {
-    backgroundColor: '#450a0a',
+    backgroundColor: theme.errorBg,
+    borderColor: theme.errorBorder,
+    borderWidth: 1,
     borderRadius: 12,
     padding: 12,
     marginBottom: 14,
   },
-  errText: { color: '#fecaca', fontWeight: '600', fontSize: 13 },
+  errText: { color: theme.errorText, fontWeight: '600', fontSize: 13 },
   card: {
-    backgroundColor: 'rgba(10, 16, 32, 0.62)',
+    backgroundColor: theme.surface,
     borderWidth: 1,
-    borderColor: 'rgba(148, 163, 184, 0.34)',
+    borderColor: theme.border,
     borderRadius: 20,
     padding: 20,
     ...Platform.select({
@@ -232,38 +316,56 @@ const styles = StyleSheet.create({
   label: {
     fontSize: 13,
     fontWeight: '700',
-    color: '#dbeafe',
+    color: theme.textSecondary,
     marginBottom: 8,
   },
   inputWrap: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: 'rgba(15, 23, 42, 0.8)',
+    backgroundColor: theme.inputBg,
     borderRadius: 14,
     borderWidth: 1,
-    borderColor: 'rgba(148, 163, 184, 0.42)',
+    borderColor: theme.inputBorder,
     minHeight: 50,
   },
-  icon: { marginLeft: 14 },
+  icon: { marginLeft: 14, color: theme.placeholder },
   input: {
     flex: 1,
     paddingVertical: 12,
     paddingHorizontal: 10,
     fontSize: 16,
-    color: '#f8fafc',
+    color: theme.text,
     fontWeight: '500',
+    ...Platform.select({
+      web: {
+        outlineStyle: 'none',
+      },
+      default: null,
+    }),
   },
   btn: {
     marginTop: 22,
-    backgroundColor: '#4f46e5',
+    backgroundColor: theme.accent,
     borderRadius: 14,
     paddingVertical: 15,
     alignItems: 'center',
     minHeight: 50,
   },
   btnText: {
-    color: '#fff',
+    color: theme.accentFg,
     fontSize: 16,
     fontWeight: '800',
   },
+  authLinksRow: {
+    marginTop: 14,
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  authLinkText: {
+    color: theme.textSecondary,
+    fontWeight: '700',
+    fontSize: 13,
+  },
 });
+}

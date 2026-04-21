@@ -1,18 +1,30 @@
 import 'react-native-gesture-handler';
 import '@expo/metro-runtime';
-import { BottomSheetModalProvider } from '@gorhom/bottom-sheet';
-import React, { useCallback, useEffect, useState } from 'react';
-import { Platform, StyleSheet, Text, View } from 'react-native';
-import { chatPathForRoute, parseChatRoute, readInitialChatRoute } from './lib/chatRoute';
+import { BottomSheetModalProviderGate } from './components/BottomSheetModalProviderGate';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Platform, StyleSheet, Text, View, useColorScheme } from 'react-native';
+import {
+  chatPathForRoute,
+  parseChatRoute,
+  parseProfileShareRoute,
+  parseProfileUserRoute,
+  parseReportUserRoute,
+  profilePathForUserId,
+  profileSharePathForUserId,
+  readInitialChatRoute,
+  reportPathForUserId,
+} from './lib/chatRoute';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { setAuthSession } from './hooks/useAuthStore';
-import { clearAuthBundle, loadStoredAuth, setMemoryAccessToken } from './lib/circleSession';
+import { clearRegisteredPushFromServer, startCirclePushListeners } from './lib/circlePush';
+import { clearAuthBundle, getMemoryAccessToken, loadStoredAuth, setMemoryAccessToken } from './lib/circleSession';
+import { setChatOpenFromPushListener } from './lib/pushNavigationBus';
 import { loadThemePref, saveThemePref } from './lib/themePref';
-import { setActiveTab } from './hooks/useNavigationStore';
+import { requestDmDirectVoiceCall, setActiveTab } from './hooks/useNavigationStore';
+import { AppUiLocaleProvider } from './contexts/AppUiLocaleContext';
 import { ShellThemeProvider } from './contexts/ShellThemeContext';
 import AuthGate from './components/AuthGate';
-import PublicHomePage from './screens/PublicHomePage';
 
 function pushWebPath(pathname) {
   if (Platform.OS === 'web' && typeof window !== 'undefined' && window.location.pathname !== pathname) {
@@ -24,7 +36,7 @@ function webAuthPhaseForPath() {
   if (Platform.OS !== 'web' || typeof window === 'undefined') return 'auth';
   const pathname = (window.location.pathname || '/').replace(/\/$/, '').toLowerCase();
   if (pathname === '/login' || pathname === '/signup' || pathname === '/register') return 'auth';
-  return 'public';
+  return 'auth';
 }
 
 class RootErrorBoundary extends React.Component {
@@ -57,14 +69,39 @@ class RootErrorBoundary extends React.Component {
 
 export default function App() {
   const [phase, setPhase] = useState(() => webAuthPhaseForPath());
-  const [themeMode, setThemeMode] = useState('light');
+  const [themeMode, setThemeMode] = useState('system');
+  const systemColorScheme = useColorScheme();
   const [chatRoute, setChatRoute] = useState(() => readInitialChatRoute());
+  const [profileShareUserId, setProfileShareUserId] = useState(() => {
+    if (Platform.OS !== 'web' || typeof window === 'undefined') return null;
+    return parseProfileShareRoute(window.location.pathname);
+  });
+  const [profileUserId, setProfileUserId] = useState(() => {
+    if (Platform.OS !== 'web' || typeof window === 'undefined') return null;
+    const share = parseProfileShareRoute(window.location.pathname);
+    if (share) return share;
+    return parseProfileUserRoute(window.location.pathname);
+  });
+  /** Where the in-app Back button returns when leaving profile (native always; web when not using history.back). */
+  const profileExitRef = useRef({ type: 'home' });
+  const [reportTargetUserId, setReportTargetUserId] = useState(null);
+  const [reportMessageMeta, setReportMessageMeta] = useState(null);
+  const [editContactUserId, setEditContactUserId] = useState(null);
+  /** `{ type: 'profile', profileUserId }` when report was opened from a profile; else `{ type: 'home' }`. */
+  const reportExitRef = useRef({ type: 'home', profileUserId: null });
+  const editContactExitRef = useRef({ type: 'home', profileUserId: null });
   const [hasExplicitChatRoute, setHasExplicitChatRoute] = useState(() => {
     if (Platform.OS !== 'web' || typeof window === 'undefined') return false;
     return parseChatRoute(window.location.pathname) != null;
   });
 
   const handleSignOutFromChat = useCallback(async () => {
+    const bearer = getMemoryAccessToken();
+    try {
+      await clearRegisteredPushFromServer(bearer);
+    } catch (e) {
+      console.warn('[app] push unregister', e);
+    }
     try {
       await clearAuthBundle();
     } catch (e) {
@@ -87,18 +124,62 @@ export default function App() {
     };
   }, []);
 
+  /** Expo web on 127.0.0.1 hits stricter CORS than localhost on many APIs — normalize to localhost. */
+  useEffect(() => {
+    if (Platform.OS !== 'web' || typeof window === 'undefined') return;
+    if (window.location.hostname !== '127.0.0.1') return;
+    const { protocol, port, pathname, search, hash } = window.location;
+    const portPart = port ? `:${port}` : '';
+    const next = `${protocol}//localhost${portPart}${pathname}${search}${hash}`;
+    if (window.location.href !== next) window.location.replace(next);
+  }, []);
+
   const toggleTheme = useCallback(() => {
     setThemeMode((prev) => {
-      const next = prev === 'dark' ? 'light' : 'dark';
+      const base = prev === 'system' ? (systemColorScheme === 'dark' ? 'dark' : 'light') : prev;
+      const next = base === 'dark' ? 'light' : 'dark';
       void saveThemePref(next);
       return next;
     });
-  }, []);
+  }, [systemColorScheme]);
 
   const setShellMode = useCallback((next) => {
-    const m = next === 'dark' ? 'dark' : 'light';
+    const m = next === 'system' ? 'system' : next === 'dark' ? 'dark' : 'light';
     setThemeMode(m);
     void saveThemePref(m);
+  }, []);
+
+  const resolvedThemeMode = themeMode === 'system' ? (systemColorScheme === 'dark' ? 'dark' : 'light') : themeMode;
+
+  const onWebAuthenticated = useCallback(() => {
+    if (Platform.OS === 'web' && typeof window !== 'undefined') {
+      const pathname = window.location.pathname;
+      const shareId = parseProfileShareRoute(pathname);
+      if (shareId) {
+        profileExitRef.current = { type: 'home' };
+        setProfileShareUserId(shareId);
+        setProfileUserId(shareId);
+        setPhase('profileShare');
+        return;
+      }
+      const reportId = parseReportUserRoute(pathname);
+      if (reportId) {
+        reportExitRef.current = { type: 'home', profileUserId: null };
+        setReportTargetUserId(reportId);
+        setReportMessageMeta(null);
+        setPhase('report');
+        return;
+      }
+      const profileId = parseProfileUserRoute(pathname);
+      if (profileId) {
+        profileExitRef.current = { type: 'home' };
+        setProfileShareUserId(null);
+        setProfileUserId(profileId);
+        setPhase('profile');
+        return;
+      }
+    }
+    setPhase('home');
   }, []);
 
   useEffect(() => {
@@ -118,13 +199,119 @@ export default function App() {
             isVerified: a.isVerified,
             accessToken: a.accessToken,
           });
+          const pathnameBoot =
+            Platform.OS === 'web' && typeof window !== 'undefined' ? window.location.pathname : '';
+          const shareIdBoot = pathnameBoot ? parseProfileShareRoute(pathnameBoot) : null;
+          if (shareIdBoot) {
+            profileExitRef.current = { type: 'home' };
+            setProfileShareUserId(shareIdBoot);
+            setProfileUserId(shareIdBoot);
+            setPhase('profileShare');
+            return;
+          }
+          const reportIdBoot =
+            Platform.OS === 'web' && typeof window !== 'undefined'
+              ? parseReportUserRoute(window.location.pathname)
+              : null;
+          if (reportIdBoot) {
+            reportExitRef.current = { type: 'home', profileUserId: null };
+            setReportTargetUserId(reportIdBoot);
+            setReportMessageMeta(null);
+            setPhase('report');
+            return;
+          }
+          const profileId =
+            Platform.OS === 'web' && typeof window !== 'undefined'
+              ? parseProfileUserRoute(window.location.pathname)
+              : null;
+          if (profileId) {
+            profileExitRef.current = { type: 'home' };
+            setProfileShareUserId(null);
+            setProfileUserId(profileId);
+            setPhase('profile');
+            return;
+          }
+          setPhase(hasExplicitChatRoute ? 'chat' : 'home');
+          return;
+        }
+        // Login may finish while this async read is in flight; don't replace home/chat with / public.
+        if (getMemoryAccessToken()) {
+          const pathnameBoot2 =
+            Platform.OS === 'web' && typeof window !== 'undefined' ? window.location.pathname : '';
+          const shareIdBoot2 = pathnameBoot2 ? parseProfileShareRoute(pathnameBoot2) : null;
+          if (shareIdBoot2) {
+            profileExitRef.current = { type: 'home' };
+            setProfileShareUserId(shareIdBoot2);
+            setProfileUserId(shareIdBoot2);
+            setPhase('profileShare');
+            return;
+          }
+          const reportIdBoot2 =
+            Platform.OS === 'web' && typeof window !== 'undefined'
+              ? parseReportUserRoute(window.location.pathname)
+              : null;
+          if (reportIdBoot2) {
+            reportExitRef.current = { type: 'home', profileUserId: null };
+            setReportTargetUserId(reportIdBoot2);
+            setReportMessageMeta(null);
+            setPhase('report');
+            return;
+          }
+          const profileIdBoot =
+            Platform.OS === 'web' && typeof window !== 'undefined'
+              ? parseProfileUserRoute(window.location.pathname)
+              : null;
+          if (profileIdBoot) {
+            profileExitRef.current = { type: 'home' };
+            setProfileShareUserId(null);
+            setProfileUserId(profileIdBoot);
+            setPhase('profile');
+            return;
+          }
           setPhase(hasExplicitChatRoute ? 'chat' : 'home');
           return;
         }
         setPhase(webAuthPhaseForPath());
       } catch (e) {
         console.warn('[app] boot', e);
-        if (alive) setPhase(webAuthPhaseForPath());
+        if (!alive) return;
+        if (getMemoryAccessToken()) {
+          const pathnameErr =
+            Platform.OS === 'web' && typeof window !== 'undefined' ? window.location.pathname : '';
+          const shareIdErr = pathnameErr ? parseProfileShareRoute(pathnameErr) : null;
+          if (shareIdErr) {
+            profileExitRef.current = { type: 'home' };
+            setProfileShareUserId(shareIdErr);
+            setProfileUserId(shareIdErr);
+            setPhase('profileShare');
+            return;
+          }
+          const reportIdErr =
+            Platform.OS === 'web' && typeof window !== 'undefined'
+              ? parseReportUserRoute(window.location.pathname)
+              : null;
+          if (reportIdErr) {
+            reportExitRef.current = { type: 'home', profileUserId: null };
+            setReportTargetUserId(reportIdErr);
+            setReportMessageMeta(null);
+            setPhase('report');
+            return;
+          }
+          const profileIdErr =
+            Platform.OS === 'web' && typeof window !== 'undefined'
+              ? parseProfileUserRoute(window.location.pathname)
+              : null;
+          if (profileIdErr) {
+            profileExitRef.current = { type: 'home' };
+            setProfileShareUserId(null);
+            setProfileUserId(profileIdErr);
+            setPhase('profile');
+            return;
+          }
+          setPhase(hasExplicitChatRoute ? 'chat' : 'home');
+          return;
+        }
+        setPhase(webAuthPhaseForPath());
       }
     })();
     return () => {
@@ -133,9 +320,49 @@ export default function App() {
   }, [hasExplicitChatRoute]);
 
   useEffect(() => {
+    if (Platform.OS === 'web') return undefined;
+    setChatOpenFromPushListener((route) => {
+      setChatRoute(route);
+      setActiveTab('chats');
+      setPhase('chat');
+    });
+    const stop = startCirclePushListeners();
+    return () => {
+      stop();
+      setChatOpenFromPushListener(null);
+    };
+  }, []);
+
+  useEffect(() => {
     if (Platform.OS !== 'web' || typeof window === 'undefined') return undefined;
     const onPop = () => {
-      const next = parseChatRoute(window.location.pathname);
+      const pathname = window.location.pathname;
+      const shareId = parseProfileShareRoute(pathname);
+      if (shareId) {
+        setProfileShareUserId(shareId);
+        setProfileUserId(shareId);
+        setPhase('profileShare');
+        return;
+      }
+      setProfileShareUserId(null);
+      const reportPop = parseReportUserRoute(pathname);
+      if (reportPop) {
+        reportExitRef.current = { type: 'home', profileUserId: null };
+        setReportTargetUserId(reportPop);
+        setReportMessageMeta(null);
+        setPhase('report');
+        return;
+      }
+      setReportTargetUserId(null);
+      setReportMessageMeta(null);
+      const profileId = parseProfileUserRoute(pathname);
+      if (profileId) {
+        setProfileUserId(profileId);
+        setPhase('profile');
+        return;
+      }
+      setProfileUserId(null);
+      const next = parseChatRoute(pathname);
       setHasExplicitChatRoute(next != null);
       setChatRoute(next || { mode: 'circle', targetId: 'main' });
       setPhase((curr) => {
@@ -148,27 +375,38 @@ export default function App() {
     return () => window.removeEventListener('popstate', onPop);
   }, []);
 
+  useEffect(() => {
+    if (Platform.OS !== 'web' || typeof window === 'undefined') return undefined;
+    const onBip = (e) => {
+      e.preventDefault();
+      window.__circleDeferredInstall = e;
+    };
+    window.addEventListener('beforeinstallprompt', onBip);
+    return () => window.removeEventListener('beforeinstallprompt', onBip);
+  }, []);
+
+  useEffect(() => {
+    if (Platform.OS !== 'web' || typeof window === 'undefined') return;
+    if (!('serviceWorker' in navigator)) return;
+    window.addEventListener('load', () => {
+      navigator.serviceWorker.register('/sw.js').catch((err) => {
+        console.warn('[pwa] service worker registration failed', err);
+      });
+    });
+  }, []);
+
   let inner;
   if (phase === 'auth') {
-    inner = <AuthGate onAuthenticated={() => setPhase('home')} />;
-  } else if (phase === 'public') {
     inner = (
-      <PublicHomePage
-        onSignIn={() => {
-          pushWebPath('/login');
-          setPhase('auth');
-        }}
-        onCreateAccount={() => {
-          pushWebPath('/signup');
-          setPhase('auth');
-        }}
-      />
+      <ShellThemeProvider mode={resolvedThemeMode} onToggleTheme={toggleTheme} onSetMode={setShellMode}>
+        <AuthGate onAuthenticated={onWebAuthenticated} />
+      </ShellThemeProvider>
     );
   } else if (phase === 'home') {
     const AppShell = require('./components/AppShell').default;
     inner = (
       <ShellThemeProvider
-        mode={themeMode === 'dark' ? 'dark' : 'light'}
+        mode={resolvedThemeMode}
         onToggleTheme={toggleTheme}
         onSetMode={setShellMode}
       >
@@ -185,35 +423,272 @@ export default function App() {
             }
             setPhase('chat');
           }}
+          onOpenUserProfile={(uid) => {
+            profileExitRef.current = { type: 'home' };
+            if (Platform.OS === 'web' && typeof window !== 'undefined') {
+              pushWebPath(profilePathForUserId(uid));
+            }
+            setProfileShareUserId(null);
+            setProfileUserId(uid);
+            setPhase('profile');
+          }}
+          onOpenReportUser={(uid) => {
+            reportExitRef.current = { type: 'home', profileUserId: null };
+            pushWebPath(reportPathForUserId(uid));
+            setReportTargetUserId(uid);
+            setReportMessageMeta(null);
+            setPhase('report');
+          }}
           onSignOut={handleSignOutFromChat}
         />
       </ShellThemeProvider>
     );
-  } else {
+  } else if (phase === 'profile') {
+    const UserProfileScreen = require('./screens/UserProfileScreen').default;
+    inner = (
+      <ShellThemeProvider
+        mode={resolvedThemeMode}
+        onToggleTheme={toggleTheme}
+        onSetMode={setShellMode}
+      >
+        <UserProfileScreen
+          targetUserId={profileUserId}
+          darkMode={resolvedThemeMode === 'dark'}
+          onToggleTheme={toggleTheme}
+          onBack={() => {
+            const exit = profileExitRef.current;
+            if (Platform.OS === 'web' && typeof window !== 'undefined') {
+              if (exit.type === 'chat') {
+                setProfileShareUserId(null);
+                window.history.back();
+                return;
+              }
+              window.history.pushState({}, '', '/');
+              setHasExplicitChatRoute(false);
+              setChatRoute({ mode: 'circle', targetId: 'main' });
+              setPhase('home');
+              setProfileUserId(null);
+              setProfileShareUserId(null);
+              return;
+            }
+            if (exit.type === 'chat') {
+              setPhase('chat');
+            } else {
+              setHasExplicitChatRoute(false);
+              setPhase('home');
+            }
+            setProfileUserId(null);
+            setProfileShareUserId(null);
+          }}
+          onOpenDirectMessage={(peerUserId) => {
+            const nextRoute = { mode: 'dm', targetId: peerUserId };
+            setChatRoute(nextRoute);
+            if (Platform.OS === 'web' && typeof window !== 'undefined') {
+              window.history.pushState({}, '', chatPathForRoute(nextRoute));
+              setHasExplicitChatRoute(true);
+            }
+            setPhase('chat');
+            setProfileUserId(null);
+          }}
+          onInviteVoiceCall={({ peerUserId, displayName }) => {
+            if (Platform.OS === 'web' && typeof window !== 'undefined') {
+              window.history.pushState({}, '', '/');
+              setHasExplicitChatRoute(false);
+            }
+            setPhase('home');
+            setProfileUserId(null);
+            setActiveTab('rooms');
+            requestDmDirectVoiceCall({ peerUserId, displayName });
+          }}
+          onOpenAccountShare={(uid) => {
+            if (Platform.OS === 'web' && typeof window !== 'undefined') {
+              pushWebPath(profileSharePathForUserId(uid));
+            }
+            setProfileShareUserId(uid);
+            setProfileUserId(uid);
+            setPhase('profileShare');
+          }}
+          onOpenReportUser={(uid) => {
+            reportExitRef.current = { type: 'profile', profileUserId: profileUserId };
+            pushWebPath(reportPathForUserId(uid));
+            setReportTargetUserId(uid);
+            setReportMessageMeta(null);
+            setPhase('report');
+          }}
+          onOpenEditContact={(uid) => {
+            editContactExitRef.current = { type: 'profile', profileUserId: profileUserId };
+            setEditContactUserId(uid);
+            setPhase('editContact');
+          }}
+        />
+      </ShellThemeProvider>
+    );
+  } else if (phase === 'profileShare') {
+    const UserAccountShareScreen = require('./screens/UserAccountShareScreen').default;
+    const shareUid = profileShareUserId || profileUserId;
+    inner = (
+      <ShellThemeProvider
+        mode={resolvedThemeMode}
+        onToggleTheme={toggleTheme}
+        onSetMode={setShellMode}
+      >
+        {shareUid ? (
+          <UserAccountShareScreen
+            targetUserId={shareUid}
+            darkMode={resolvedThemeMode === 'dark'}
+            onBack={() => {
+              if (Platform.OS === 'web' && typeof window !== 'undefined') {
+                window.history.back();
+                return;
+              }
+              setProfileShareUserId(null);
+              setPhase('profile');
+            }}
+          />
+        ) : null}
+      </ShellThemeProvider>
+    );
+  } else if (phase === 'report') {
+    const ReportUserScreen = require('./screens/ReportUserScreen').default;
+    inner = reportTargetUserId ? (
+      <ShellThemeProvider
+        mode={resolvedThemeMode}
+        onToggleTheme={toggleTheme}
+        onSetMode={setShellMode}
+      >
+        <ReportUserScreen
+          targetUserId={reportTargetUserId}
+          messageReport={reportMessageMeta}
+          darkMode={resolvedThemeMode === 'dark'}
+          onBack={() => {
+            const exit = reportExitRef.current;
+            setReportTargetUserId(null);
+            setReportMessageMeta(null);
+            if (Platform.OS === 'web' && typeof window !== 'undefined') {
+              if (exit.type === 'chat' && exit.chatRoute) {
+                window.history.pushState({}, '', chatPathForRoute(exit.chatRoute));
+                setChatRoute(exit.chatRoute);
+                setHasExplicitChatRoute(true);
+                setPhase('chat');
+                return;
+              }
+              if (exit.type === 'profile' && exit.profileUserId) {
+                window.history.pushState({}, '', profilePathForUserId(exit.profileUserId));
+                setProfileUserId(exit.profileUserId);
+                setPhase('profile');
+                return;
+              }
+              window.history.pushState({}, '', '/');
+              setPhase('home');
+              return;
+            }
+            if (exit.type === 'chat' && exit.chatRoute) {
+              setChatRoute(exit.chatRoute);
+              setPhase('chat');
+            } else if (exit.type === 'profile' && exit.profileUserId) {
+              setProfileUserId(exit.profileUserId);
+              setPhase('profile');
+            } else {
+              setPhase('home');
+            }
+          }}
+        />
+      </ShellThemeProvider>
+    ) : null;
+  } else if (phase === 'editContact') {
+    const EditContactScreen = require('./screens/EditContactScreen').default;
+    inner = editContactUserId ? (
+      <ShellThemeProvider
+        mode={resolvedThemeMode}
+        onToggleTheme={toggleTheme}
+        onSetMode={setShellMode}
+      >
+        <EditContactScreen
+          targetUserId={editContactUserId}
+          darkMode={resolvedThemeMode === 'dark'}
+          onBack={() => {
+            const exit = editContactExitRef.current;
+            setEditContactUserId(null);
+            if (Platform.OS === 'web' && typeof window !== 'undefined') {
+              if (exit.type === 'profile' && exit.profileUserId) {
+                window.history.pushState({}, '', profilePathForUserId(exit.profileUserId));
+                setProfileUserId(exit.profileUserId);
+                setPhase('profile');
+                return;
+              }
+              window.history.pushState({}, '', '/');
+              setPhase('home');
+              return;
+            }
+            if (exit.type === 'profile' && exit.profileUserId) {
+              setProfileUserId(exit.profileUserId);
+              setPhase('profile');
+            } else {
+              setPhase('home');
+            }
+          }}
+        />
+      </ShellThemeProvider>
+    ) : null;
+  } else if (phase === 'chat') {
     const ChatScreen = require('./screens/ChatScreen').default;
     inner = (
-      <ChatScreen
-        mode={chatRoute.mode}
-        targetId={chatRoute.targetId}
-        darkMode={themeMode === 'dark'}
+      <ShellThemeProvider
+        mode={resolvedThemeMode}
         onToggleTheme={toggleTheme}
-        onSignOut={handleSignOutFromChat}
-        onGoHome={() => {
-          if (Platform.OS === 'web' && typeof window !== 'undefined') {
-            window.history.pushState({}, '', '/');
-            setHasExplicitChatRoute(false);
-          }
-          setPhase('home');
-        }}
-        onOpenVoiceRooms={() => {
-          if (Platform.OS === 'web' && typeof window !== 'undefined') {
-            window.history.pushState({}, '', '/');
-            setHasExplicitChatRoute(false);
-          }
-          setActiveTab('rooms');
-          setPhase('home');
-        }}
-      />
+        onSetMode={setShellMode}
+      >
+        <ChatScreen
+          mode={chatRoute.mode}
+          targetId={chatRoute.targetId}
+          darkMode={resolvedThemeMode === 'dark'}
+          onToggleTheme={toggleTheme}
+          onSignOut={handleSignOutFromChat}
+          onGoHome={() => {
+            if (Platform.OS === 'web' && typeof window !== 'undefined') {
+              window.history.pushState({}, '', '/');
+              setHasExplicitChatRoute(false);
+            }
+            setPhase('home');
+          }}
+          onOpenVoiceRooms={() => {
+            if (Platform.OS === 'web' && typeof window !== 'undefined') {
+              window.history.pushState({}, '', '/');
+              setHasExplicitChatRoute(false);
+            }
+            setActiveTab('rooms');
+            setPhase('home');
+          }}
+          onOpenDirectMessage={(peerUserId) => {
+            const nextRoute = { mode: 'dm', targetId: peerUserId };
+            setChatRoute(nextRoute);
+            if (Platform.OS === 'web' && typeof window !== 'undefined') {
+              window.history.pushState({}, '', chatPathForRoute(nextRoute));
+              setHasExplicitChatRoute(true);
+            }
+            setPhase('chat');
+          }}
+          onOpenUserProfile={(uid) => {
+            profileExitRef.current = { type: 'chat', route: chatRoute };
+            if (Platform.OS === 'web' && typeof window !== 'undefined') {
+              pushWebPath(profilePathForUserId(uid));
+            }
+            setProfileShareUserId(null);
+            setProfileUserId(uid);
+            setPhase('profile');
+          }}
+          onOpenReportFromChat={(reportedUserId, meta) => {
+            reportExitRef.current = {
+              type: 'chat',
+              chatRoute: { mode: chatRoute.mode, targetId: chatRoute.targetId },
+            };
+            pushWebPath(reportPathForUserId(reportedUserId));
+            setReportTargetUserId(reportedUserId);
+            setReportMessageMeta(meta);
+            setPhase('report');
+          }}
+        />
+      </ShellThemeProvider>
     );
   }
 
@@ -221,11 +696,9 @@ export default function App() {
     <RootErrorBoundary>
       <GestureHandlerRootView style={styles.root}>
         <SafeAreaProvider>
-          {Platform.OS === 'web' ? (
-            inner
-          ) : (
-            <BottomSheetModalProvider>{inner}</BottomSheetModalProvider>
-          )}
+          <AppUiLocaleProvider>
+            <BottomSheetModalProviderGate>{inner}</BottomSheetModalProviderGate>
+          </AppUiLocaleProvider>
         </SafeAreaProvider>
       </GestureHandlerRootView>
     </RootErrorBoundary>

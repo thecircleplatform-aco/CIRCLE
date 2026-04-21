@@ -1,5 +1,6 @@
 import { sessionHeaders } from './circleSession';
-import { circleApiBaseUrl } from './voiceSend';
+import { circleApiBaseUrl } from './circleApiEnv';
+import { apiErrorOrHttpFallback } from './apiUserFacingError';
 import type { DiscoverCircle } from './circleSpacesApi';
 import { readJsonObjectSafe } from './httpJson';
 
@@ -39,7 +40,9 @@ export async function fetchHomeApi(
   });
   const data = await readJsonObjectSafe(res, 'home');
   if (!res.ok) {
-    throw new Error(typeof data.error === 'string' ? data.error : `home HTTP ${res.status}`);
+    throw new Error(
+      apiErrorOrHttpFallback(typeof data.error === 'string' ? data.error : undefined, `home HTTP ${res.status}`)
+    );
   }
   const feedRows = Array.isArray(data.feed) ? data.feed : [];
   const modules = (data.modules as Record<string, unknown> | undefined) ?? {};
@@ -107,7 +110,7 @@ export async function createFeedPostApi(
     body: JSON.stringify(body),
   });
   const data = (await readJsonObjectSafe(res, 'create_post')) as { error?: string };
-  if (!res.ok) throw new Error(data.error || `create post HTTP ${res.status}`);
+  if (!res.ok) throw new Error(apiErrorOrHttpFallback(data.error, `create post HTTP ${res.status}`));
 }
 
 export async function createModerationReportApi(
@@ -126,5 +129,5 @@ export async function createModerationReportApi(
     body: JSON.stringify(body),
   });
   const data = (await readJsonObjectSafe(res, 'moderation_report')) as { error?: string };
-  if (!res.ok) throw new Error(data.error || `report HTTP ${res.status}`);
+  if (!res.ok) throw new Error(apiErrorOrHttpFallback(data.error, `report HTTP ${res.status}`));
 }

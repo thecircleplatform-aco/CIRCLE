@@ -15,7 +15,8 @@ import {
   Star,
 } from 'lucide-react-native';
 import React from 'react';
-import { Alert, Linking, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Alert, Linking, Platform, Pressable, StyleSheet, Switch, Text, View } from 'react-native';
+import { useAppUiLocale } from '../contexts/AppUiLocaleContext';
 import type { ShellTheme } from '../lib/shellTheme';
 
 const SQUIRCLE = 40;
@@ -99,7 +100,11 @@ export type AppPreferenceSectionsProps = {
   theme: ShellTheme;
   variant: 'chat' | 'profile';
   translationLanguageLabel: string;
+  powerSavingEnabled?: boolean;
+  onTogglePowerSaving?: (enabled: boolean) => void;
   onOpenTranslationLanguagePicker?: () => void;
+  /** You tab: open app UI language picker (device default + user override). */
+  onOpenAppLanguage?: () => void;
   onPrivacyNavigate: () => void;
   onNotificationsNavigate: () => void;
   onDevicesNavigate: () => void;
@@ -111,13 +116,18 @@ export function AppPreferenceSections({
   theme,
   variant,
   translationLanguageLabel,
+  powerSavingEnabled = false,
+  onTogglePowerSaving,
   onOpenTranslationLanguagePicker,
+  onOpenAppLanguage,
   onPrivacyNavigate,
   onNotificationsNavigate,
   onDevicesNavigate,
   onAdminContactNavigate,
   onDataStorageNavigate,
 }: AppPreferenceSectionsProps) {
+  const { t, label: appLangLabel } = useAppUiLocale();
+
   const cardWrap = [
     styles.card,
     {
@@ -129,20 +139,16 @@ export function AppPreferenceSections({
   ];
 
   const onLanguage =
-    variant === 'profile'
-      ? () =>
-          Alert.alert(
-            'Language',
-            'Translation target language is set from any chat: tap ⋮ → Settings → Translation.'
-          )
-      : onOpenTranslationLanguagePicker;
+    variant === 'profile' ? onOpenAppLanguage : onOpenTranslationLanguagePicker;
 
   const langSubtitle =
-    variant === 'profile' ? 'Set from chat ⋮ → Settings → Translation' : translationLanguageLabel;
+    variant === 'profile'
+      ? `${appLangLabel} · ${t('pref.languageHint')}`
+      : translationLanguageLabel;
 
   return (
     <>
-      <Text style={[styles.sectionLabel, { color: theme.accent }]}>General</Text>
+      <Text style={[styles.sectionLabel, { color: theme.accent }]}>{t('pref.general')}</Text>
       <View style={cardWrap}>
         <PrefRow
           theme={theme}
@@ -151,10 +157,13 @@ export function AppPreferenceSections({
               <Languages size={20} color="#f5f3ff" strokeWidth={2.2} />
             </Squircle>
           }
-          title="Language"
+          title={t('pref.language')}
           subtitle={langSubtitle}
           onPress={onLanguage}
-          disabled={variant === 'chat' && !onOpenTranslationLanguagePicker}
+          disabled={
+            (variant === 'chat' && !onOpenTranslationLanguagePicker) ||
+            (variant === 'profile' && !onOpenAppLanguage)
+          }
         />
         <PrefRow
           theme={theme}
@@ -163,14 +172,23 @@ export function AppPreferenceSections({
               <BatteryMedium size={20} color="#fff7ed" strokeWidth={2.2} />
             </Squircle>
           }
-          title="Power saving"
-          subtitle="Reduce background work on low battery"
+          title={t('pref.powerSaving')}
+          subtitle={
+            onTogglePowerSaving
+              ? powerSavingEnabled
+                ? t('pref.powerOn')
+                : t('pref.powerOff')
+              : t('pref.powerUnavailable')
+          }
           isLast
-          onPress={() =>
-            Alert.alert(
-              'Power saving',
-              'Circle will add adaptive performance options in a future update. For now, use your system battery saver.'
-            )
+          right={
+            <Switch
+              value={powerSavingEnabled}
+              onValueChange={onTogglePowerSaving}
+              disabled={!onTogglePowerSaving}
+              thumbColor={powerSavingEnabled ? '#fef3c7' : '#f8fafc'}
+              trackColor={{ false: '#cbd5e1', true: '#ea580c' }}
+            />
           }
         />
       </View>
@@ -233,8 +251,8 @@ export function AppPreferenceSections({
               <MessageSquare size={20} color="#eff6ff" strokeWidth={2.2} />
             </Squircle>
           }
-          title="Chat settings"
-          subtitle="Wallpaper, night mode, and animations"
+          title={t('pref.chatSet')}
+          subtitle={t('pref.chatSetSub')}
           onPress={() =>
             Alert.alert(
               'Chat settings',
@@ -249,8 +267,8 @@ export function AppPreferenceSections({
               <Shield size={20} color="#ecfdf5" strokeWidth={2.2} />
             </Squircle>
           }
-          title="Privacy & security"
-          subtitle="Last seen, devices, blocked users"
+          title={t('pref.privacy')}
+          subtitle={t('pref.privacySub')}
           onPress={onPrivacyNavigate}
         />
         <PrefRow
@@ -260,8 +278,8 @@ export function AppPreferenceSections({
               <Bell size={20} color="#fff1f2" strokeWidth={2.2} />
             </Squircle>
           }
-          title="Notifications"
-          subtitle="Sounds, mentions, and email"
+          title={t('pref.notify')}
+          subtitle={t('pref.notifySub')}
           onPress={onNotificationsNavigate}
         />
         <PrefRow
@@ -271,8 +289,8 @@ export function AppPreferenceSections({
               <HardDrive size={20} color="#f0f9ff" strokeWidth={2.2} />
             </Squircle>
           }
-          title="Data and storage"
-          subtitle="Media download and cache"
+          title={t('pref.data')}
+          subtitle={t('pref.dataSub')}
           onPress={
             onDataStorageNavigate
               ? onDataStorageNavigate
@@ -290,8 +308,8 @@ export function AppPreferenceSections({
               <Folder size={20} color="#f0f9ff" strokeWidth={2.2} />
             </Squircle>
           }
-          title="Chat folders"
-          subtitle="Sort chats into folders"
+          title={t('pref.folders')}
+          subtitle={t('pref.foldersSub')}
           onPress={() =>
             Alert.alert('Chat folders', 'Circle opens one chat at a time. Custom folders are on the roadmap.')
           }
@@ -303,15 +321,15 @@ export function AppPreferenceSections({
               <Smartphone size={20} color="#f0fdf4" strokeWidth={2.2} />
             </Squircle>
           }
-          title="Devices"
-          subtitle={variant === 'profile' ? 'Sessions and account on this screen' : 'This device — You tab for sessions'}
+          title={t('pref.devices')}
+          subtitle={variant === 'profile' ? t('pref.devicesP') : t('pref.devicesC')}
           isLast
           onPress={onDevicesNavigate}
         />
       </View>
 
       <View style={cardWrap}>
-        <Text style={[styles.helpInCardTitle, { color: theme.accent }]}>Help</Text>
+        <Text style={[styles.helpInCardTitle, { color: theme.accent }]}>{t('pref.help')}</Text>
         <PrefRow
           theme={theme}
           icon={
@@ -319,8 +337,8 @@ export function AppPreferenceSections({
               <MessageSquare size={20} color="#f0f9ff" strokeWidth={2.2} />
             </Squircle>
           }
-          title="Admin contact"
-          subtitle="Open support details and start live chat"
+          title={t('pref.admin')}
+          subtitle={t('pref.adminSub')}
           onPress={() => {
             if (onAdminContactNavigate) {
               onAdminContactNavigate();
@@ -336,8 +354,8 @@ export function AppPreferenceSections({
               <MessageSquare size={20} color="#fff7ed" strokeWidth={2.2} />
             </Squircle>
           }
-          title="Ask a question"
-          subtitle="Contact the Circle team"
+          title={t('pref.ask')}
+          subtitle={t('pref.askSub')}
           onPress={() => {
             const url = 'mailto:support@circle.app?subject=Circle%20support';
             void Linking.openURL(url).catch(() =>
@@ -352,8 +370,8 @@ export function AppPreferenceSections({
               <BookOpen size={20} color="#eff6ff" strokeWidth={2.2} />
             </Squircle>
           }
-          title="Circle FAQ"
-          subtitle="Answers to common questions"
+          title={t('pref.faq')}
+          subtitle={t('pref.faqSub')}
           onPress={() =>
             void Linking.openURL('https://circle.app').catch(() =>
               Alert.alert('FAQ', 'Could not open the browser. Try again on a network connection.')
@@ -367,8 +385,8 @@ export function AppPreferenceSections({
               <Sparkles size={20} color="#f5f3ff" strokeWidth={2.2} />
             </Squircle>
           }
-          title="What’s new"
-          subtitle="Recent Circle features"
+          title={t('pref.whats')}
+          subtitle={t('pref.whatsSub')}
           onPress={() =>
             Alert.alert(
               'What’s new',
@@ -383,8 +401,8 @@ export function AppPreferenceSections({
               <Shield size={20} color="#ecfdf5" strokeWidth={2.2} />
             </Squircle>
           }
-          title="Privacy policy"
-          subtitle="How we handle your data"
+          title={t('pref.policy')}
+          subtitle={t('pref.policySub')}
           isLast
           onPress={() =>
             void Linking.openURL('https://circle.app/privacy').catch(() =>

@@ -1,6 +1,8 @@
 import React from 'react';
 import { StyleSheet, Text } from 'react-native';
 
+import { MentionTextParts } from './MentionTextParts';
+
 type Props = {
   text?: string;
   time: string;
@@ -10,6 +12,7 @@ type Props = {
   textStyle?: object;
   metaIncomingColor: string;
   metaOutgoingColor: string;
+  onMentionPress?: (mentionWithAt: string) => void;
 };
 
 export function MessageBubble({
@@ -21,10 +24,11 @@ export function MessageBubble({
   textStyle,
   metaIncomingColor,
   metaOutgoingColor,
+  onMentionPress,
 }: Props) {
   return (
     <Text style={[styles.body, textStyle]}>
-      <Text>{text || ''}</Text>
+      <MentionTextParts text={text || ''} isOutgoing={isOutgoing} onMentionPress={onMentionPress} />
       {showInlineMeta ? (
         <Text
           style={[

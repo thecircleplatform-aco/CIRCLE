@@ -1,7 +1,7 @@
 import { ArrowLeft, LogOut } from 'lucide-react-native';
 import { StatusBar } from 'expo-status-bar';
 import React, { useMemo, useState } from 'react';
-import { Alert, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Alert, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useShellTheme } from '../../contexts/ShellThemeContext';
 
 type SessionRow = { id: string; createdAt: number; expiresAt: number };
@@ -198,6 +198,12 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingVertical: 11,
     fontWeight: '600',
+    ...Platform.select({
+      web: {
+        outlineStyle: 'none',
+      },
+      default: null,
+    }),
   },
   primaryBtn: {
     borderRadius: 12,

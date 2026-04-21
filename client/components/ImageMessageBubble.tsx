@@ -1,7 +1,17 @@
 import { Image as ExpoImage } from 'expo-image';
 import { ImageOff } from 'lucide-react-native';
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Image as RNImage, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Image as RNImage,
+  NativeScrollEvent,
+  NativeSyntheticEvent,
+  Platform,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
 
 import { replyHapticLight } from '../lib/haptics';
 import { sanitizePublicMediaUrl } from '../lib/sanitizeMediaUrl';
@@ -11,6 +21,10 @@ const DOUBLE_MS = 280;
 type Props = {
   /** Local `file://` or remote HTTPS */
   uri: string;
+  /** When 2+ URLs, shows a horizontal paged image strip in the bubble */
+  galleryUris?: string[];
+  /** Optional per-slide thumbnail (same length as `galleryUris` when set) */
+  galleryThumbnailUris?: string[];
   width?: number;
   height?: number;
   /** Cap longest side; defaults to 260. Should match chat bubble max width. */
@@ -19,8 +33,8 @@ type Props = {
   maxHeight?: number;
   /** Show dim overlay + spinner while uploading */
   sendingOverlay?: boolean;
-  /** Open full viewer (skip while sending) */
-  onOpen?: () => void;
+  /** Open full viewer (skip while sending). `slideIndex` is set for multi-image taps. */
+  onOpen?: (slideIndex?: number) => void;
   /**
    * When set with `onOpen`, first tap waits for a possible second tap.
    * Second tap within the window triggers quick reply instead of opening the viewer.
@@ -91,6 +105,8 @@ function ChatImage({
 
 export function ImageMessageBubble({
   uri,
+  galleryUris,
+  galleryThumbnailUris,
   width,
   height,
   maxWidth = DEFAULT_MAX_W,
@@ -101,11 +117,29 @@ export function ImageMessageBubble({
   timeOverlay,
   timeOverlayVariant = 'incoming',
 }: Props) {
+  const slides = useMemo(() => {
+    const g = galleryUris?.filter((u) => typeof u === 'string' && u.trim()) ?? [];
+    return g.length >= 2 ? g : null;
+  }, [galleryUris]);
+
+  const slideThumbs = useMemo(() => {
+    if (!slides || !galleryThumbnailUris?.length) return null;
+    return slides.map((u, i) => galleryThumbnailUris[i] || u);
+  }, [slides, galleryThumbnailUris]);
+
   const safeUri = useMemo(() => sanitizePublicMediaUrl(uri) || uri, [uri]);
   const [loaded, setLoaded] = useState(false);
-  const [failed, setFailed] = useState(() => !safeUri || safeUri.length < 4);
+  const [failed, setFailed] = useState(() => {
+    if (galleryUris && galleryUris.filter((u) => typeof u === 'string' && u.trim()).length >= 2) {
+      return false;
+    }
+    const s = sanitizePublicMediaUrl(uri) || uri;
+    return !s || s.length < 4;
+  });
+  const [activeSlide, setActiveSlide] = useState(0);
   const tapTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const tapCount = useRef(0);
+  const pendingOpenSlide = useRef(0);
 
   const { w: boxW, h: boxH } = useMemo(
     () => fitImageBox(width, height, maxWidth, maxHeight),
@@ -113,9 +147,18 @@ export function ImageMessageBubble({
   );
 
   useEffect(() => {
+    if (slides && slides.length >= 2) {
+      setFailed(false);
+      setLoaded(false);
+      return;
+    }
     setFailed(!safeUri || safeUri.length < 4);
     setLoaded(false);
-  }, [safeUri]);
+  }, [safeUri, slides]);
+
+  useEffect(() => {
+    setActiveSlide(0);
+  }, [slides ? slides.join('|') : '']);
 
   const clearTimer = () => {
     if (tapTimer.current) {
@@ -126,27 +169,47 @@ export function ImageMessageBubble({
 
   useEffect(() => () => clearTimer(), []);
 
-  const handlePress = () => {
-    if (sendingOverlay || !onOpen) return;
-    if (!onQuickReplyDoubleTap) {
-      onOpen();
-      return;
-    }
-    tapCount.current += 1;
-    if (tapCount.current >= 2) {
+  const fireOpen = useCallback(
+    (slideIndex: number) => {
+      if (sendingOverlay || !onOpen) return;
+      if (!onQuickReplyDoubleTap) {
+        onOpen(slides ? slideIndex : undefined);
+        return;
+      }
+      if (pendingOpenSlide.current !== slideIndex && tapCount.current > 0) {
+        clearTimer();
+        tapCount.current = 0;
+      }
+      pendingOpenSlide.current = slideIndex;
+      tapCount.current += 1;
+      if (tapCount.current >= 2) {
+        clearTimer();
+        tapCount.current = 0;
+        replyHapticLight();
+        onQuickReplyDoubleTap();
+        return;
+      }
       clearTimer();
-      tapCount.current = 0;
-      replyHapticLight();
-      onQuickReplyDoubleTap();
-      return;
-    }
-    clearTimer();
-    tapTimer.current = setTimeout(() => {
-      tapCount.current = 0;
-      onOpen();
-      tapTimer.current = null;
-    }, DOUBLE_MS);
-  };
+      tapTimer.current = setTimeout(() => {
+        tapCount.current = 0;
+        onOpen(slides ? pendingOpenSlide.current : undefined);
+        tapTimer.current = null;
+      }, DOUBLE_MS);
+    },
+    [onOpen, onQuickReplyDoubleTap, sendingOverlay, slides]
+  );
+
+  const handlePress = () => fireOpen(0);
+
+  const onCarouselScroll = useCallback(
+    (e: NativeSyntheticEvent<NativeScrollEvent>) => {
+      if (!slides?.length) return;
+      const x = e.nativeEvent.contentOffset.x;
+      const i = Math.round(x / boxW);
+      setActiveSlide(Math.min(Math.max(0, i), slides.length - 1));
+    },
+    [boxW, slides]
+  );
 
   if (failed) {
     return (
@@ -159,6 +222,78 @@ export function ImageMessageBubble({
           <Text style={styles.errorHint} numberOfLines={2}>
             Check your connection or media URL. Pull to refresh messages after fixing R2/CORS.
           </Text>
+        </View>
+      </View>
+    );
+  }
+
+  if (slides && slides.length >= 2) {
+    return (
+      <View style={[styles.wrap, { width: boxW, height: boxH }]}>
+        <ScrollView
+          horizontal
+          pagingEnabled
+          showsHorizontalScrollIndicator
+          decelerationRate="fast"
+          keyboardShouldPersistTaps="handled"
+          style={{ width: boxW, height: boxH }}
+          onScroll={onCarouselScroll}
+          onMomentumScrollEnd={onCarouselScroll}
+          scrollEventThrottle={16}
+        >
+          {slides.map((slideUri, slideIndex) => {
+            const displayUri = sanitizePublicMediaUrl(slideUri) || slideUri;
+            const thumbUri = slideThumbs?.[slideIndex]
+              ? sanitizePublicMediaUrl(slideThumbs[slideIndex]) || slideThumbs[slideIndex]
+              : displayUri;
+            return (
+              <Pressable
+                key={`${slideIndex}-${displayUri}`}
+                style={{ width: boxW, height: boxH }}
+                onPress={() => fireOpen(slideIndex)}
+                accessibilityRole="button"
+                accessibilityLabel={`View image ${slideIndex + 1} of ${slides.length}`}
+              >
+                <ChatImage
+                  uri={thumbUri}
+                  style={[styles.img, StyleSheet.absoluteFillObject]}
+                  onLoad={() => setLoaded(true)}
+                  onError={() => {
+                    /* keep other slides visible; avoid blanking whole album */
+                  }}
+                />
+              </Pressable>
+            );
+          })}
+        </ScrollView>
+        {!loaded ? <View style={styles.loader} /> : null}
+        {sendingOverlay ? (
+          <View style={[styles.overlay, styles.overlayNoPointer]}>
+            <View style={styles.overlayTint} />
+            <View style={styles.overlayCenter}>
+              <Text style={styles.overlayLabel}>Sending…</Text>
+            </View>
+          </View>
+        ) : null}
+        {timeOverlay && !sendingOverlay ? (
+          <View style={[styles.timeChip, styles.overlayNoPointer]} pointerEvents="none">
+            <Text
+              style={[
+                styles.timeChipText,
+                timeOverlayVariant === 'outgoing' && styles.timeChipTextOutgoing,
+              ]}
+            >
+              {timeOverlay}
+            </Text>
+          </View>
+        ) : null}
+        <View style={[styles.dotsRow, styles.overlayNoPointer]} pointerEvents="none">
+          {slides.map((_, i) => (
+            <View
+              key={i}
+              style={[styles.dot, i > 0 && styles.dotGap, i === activeSlide && styles.dotActive]}
+            />
+          ))}
         </View>
       </View>
     );
@@ -293,5 +428,30 @@ const styles = StyleSheet.create({
   },
   timeChipTextOutgoing: {
     color: '#ffffff',
+  },
+  dotsRow: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    bottom: 8,
+    flexDirection: 'row',
+    justifyContent: 'center',
+    alignItems: 'center',
+    zIndex: 3,
+  },
+  dot: {
+    width: 5,
+    height: 5,
+    borderRadius: 3,
+    backgroundColor: 'rgba(248, 250, 252, 0.35)',
+  },
+  dotGap: {
+    marginLeft: 5,
+  },
+  dotActive: {
+    backgroundColor: 'rgba(248, 250, 252, 0.95)',
+    width: 6,
+    height: 6,
+    borderRadius: 3,
   },
 });

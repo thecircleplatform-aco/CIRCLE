@@ -1,115 +1,145 @@
 import React from 'react';
-import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
-import { Camera, Search, type LucideIcon } from 'lucide-react-native';
+import { Alert, Platform, Pressable, StyleSheet, TextInput, View } from 'react-native';
+import { Plus, Search, type LucideIcon } from 'lucide-react-native';
+import { AppScreenHeader } from './AppScreenHeader';
 import { useShellTheme } from '../contexts/ShellThemeContext';
 
 type Props = {
   title: string;
   /** One line under the title (e.g. value prop). */
   subtitle?: string;
+  /** Rendered after the title row and before the search field. */
+  betweenTitleAndSearch?: React.ReactNode;
+  /** When set, shown at the end of the title row instead of right/camera actions (e.g. segment tabs). */
+  topRowEnd?: React.ReactNode;
   value: string;
   onChange: (next: string) => void;
   placeholder?: string;
+  /** Use Circle accent for search field + header icon wells (Chats). */
+  brandChrome?: boolean;
   /** Default true for Chats parity; set false if not needed. */
   showCamera?: boolean;
   onCameraPress?: () => void;
   rightActionIcon?: LucideIcon;
   rightActionLabel?: string;
   onRightActionPress?: () => void;
+  /** Second icon in the title row (e.g. New chat next to Find). */
+  rightAction2Icon?: LucideIcon;
+  rightAction2Label?: string;
+  onRightAction2Press?: () => void;
 };
 
 export function SearchHeader({
   title,
   subtitle,
+  betweenTitleAndSearch,
+  topRowEnd,
   value,
   onChange,
   placeholder = 'Search',
+  brandChrome = false,
   showCamera = true,
-  onCameraPress,
   rightActionIcon: RightActionIcon,
   rightActionLabel = 'Action',
   onRightActionPress,
+  rightAction2Icon: RightAction2Icon,
+  rightAction2Label = 'Action',
+  onRightAction2Press,
 }: Props) {
   const { theme } = useShellTheme();
+  const isDark = theme.mode === 'dark';
+  const brandWellBg = isDark ? 'rgba(34, 158, 217, 0.22)' : 'rgba(34, 158, 217, 0.14)';
+  const brandWellBorder = isDark ? 'rgba(34, 158, 217, 0.45)' : 'rgba(34, 158, 217, 0.32)';
+  const brandSearchBg = isDark ? 'rgba(34, 158, 217, 0.1)' : 'rgba(34, 158, 217, 0.07)';
+  const brandSearchBorder = isDark ? 'rgba(34, 158, 217, 0.32)' : 'rgba(34, 158, 217, 0.2)';
+
+  const iconBtnSurface = brandChrome
+    ? { backgroundColor: brandWellBg, borderColor: brandWellBorder, borderWidth: StyleSheet.hairlineWidth }
+    : { backgroundColor: theme.inputBg, borderWidth: 0 };
+  const iconTint = brandChrome ? theme.accent : theme.icon;
+  const searchSurface = brandChrome
+    ? { backgroundColor: brandSearchBg, borderColor: brandSearchBorder }
+    : { backgroundColor: theme.inputBg, borderColor: theme.inputBorder };
+  const searchIconTint = brandChrome ? theme.accent : theme.placeholder;
+
+  const showComingSoon = () => {
+    Alert.alert('Coming soon');
+  };
+
+  const endIcons = topRowEnd ? null : (
+    <>
+      {RightActionIcon ? (
+        <Pressable
+          onPress={onRightActionPress}
+          style={[styles.iconBtn, iconBtnSurface]}
+          accessibilityRole="button"
+          accessibilityLabel={rightActionLabel}
+        >
+          <RightActionIcon size={20} color={iconTint} strokeWidth={2.2} />
+        </Pressable>
+      ) : null}
+      {RightAction2Icon && onRightAction2Press ? (
+        <Pressable
+          onPress={onRightAction2Press}
+          style={[styles.iconBtn, iconBtnSurface]}
+          accessibilityRole="button"
+          accessibilityLabel={rightAction2Label}
+        >
+          <RightAction2Icon size={20} color={iconTint} strokeWidth={2.2} />
+        </Pressable>
+      ) : null}
+      {showCamera ? (
+        <Pressable
+          onPress={showComingSoon}
+          style={[styles.iconBtn, styles.circularIconBtn, iconBtnSurface]}
+          accessibilityRole="button"
+          accessibilityLabel="Add"
+        >
+          <Plus size={20} color={iconTint} strokeWidth={2.2} />
+        </Pressable>
+      ) : null}
+    </>
+  );
+
   return (
-    <View style={[styles.wrap, { backgroundColor: theme.bg }]}>
-      <View style={styles.topRow}>
-        <View style={styles.titleBlock}>
-          <Text style={[styles.title, { color: theme.text }]}>{title}</Text>
-          {subtitle ? (
-            <Text style={[styles.subtitle, { color: theme.textMuted }]} numberOfLines={2}>
-              {subtitle}
-            </Text>
-          ) : null}
+    <AppScreenHeader
+      title={title}
+      subtitle={subtitle}
+      subtitleNumberOfLines={subtitle ? 2 : undefined}
+      layout={topRowEnd ? 'segmentTabs' : 'default'}
+      end={topRowEnd ?? endIcons}
+      afterTitle={betweenTitleAndSearch}
+      footer={
+        <View style={[styles.search, searchSurface]}>
+          <Search size={16} color={searchIconTint} strokeWidth={2.2} />
+          <TextInput
+            value={value}
+            onChangeText={onChange}
+            placeholder={placeholder}
+            placeholderTextColor={theme.placeholder}
+            style={[styles.input, styles.inputWebNoFocusRing, { color: theme.text }]}
+          />
         </View>
-        <View style={styles.topActions}>
-          {RightActionIcon ? (
-            <Pressable
-              onPress={onRightActionPress}
-              style={[styles.iconBtn, { backgroundColor: theme.inputBg }]}
-              accessibilityRole="button"
-              accessibilityLabel={rightActionLabel}
-            >
-              <RightActionIcon size={20} color={theme.icon} strokeWidth={2.2} />
-            </Pressable>
-          ) : null}
-          {showCamera ? (
-            <Pressable
-              onPress={onCameraPress}
-              style={[styles.iconBtn, { backgroundColor: theme.inputBg }]}
-              accessibilityRole="button"
-              accessibilityLabel="Camera"
-            >
-              <Camera size={20} color={theme.icon} strokeWidth={2.2} />
-            </Pressable>
-          ) : (
-            <View style={styles.iconSpacer} />
-          )}
-        </View>
-      </View>
-      <View
-        style={[
-          styles.search,
-          { backgroundColor: theme.inputBg, borderColor: theme.inputBorder },
-        ]}
-      >
-        <Search size={16} color={theme.placeholder} strokeWidth={2.2} />
-        <TextInput
-          value={value}
-          onChangeText={onChange}
-          placeholder={placeholder}
-          placeholderTextColor={theme.placeholder}
-          style={[styles.input, { color: theme.text }]}
-        />
-      </View>
-    </View>
+      }
+    />
   );
 }
 
 const styles = StyleSheet.create({
-  wrap: { paddingHorizontal: 16, paddingTop: 8, paddingBottom: 10 },
-  topRow: { flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'space-between' },
-  titleBlock: { flex: 1, paddingRight: 8, minWidth: 0 },
-  topActions: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  title: { fontSize: 29, fontWeight: '800', letterSpacing: -0.4 },
-  subtitle: {
-    marginTop: 4,
-    fontSize: 14,
-    fontWeight: '500',
-    lineHeight: 20,
-  },
   iconBtn: {
     width: 34,
     height: 34,
-    borderRadius: 17,
+    borderRadius: 9,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  iconSpacer: { width: 34, height: 34 },
+  circularIconBtn: {
+    borderRadius: 17,
+  },
   search: {
     marginTop: 10,
-    minHeight: 42,
-    borderRadius: 12,
+    minHeight: 40,
+    borderRadius: 8,
     flexDirection: 'row',
     alignItems: 'center',
     paddingHorizontal: 12,
@@ -117,4 +147,14 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
   },
   input: { flex: 1, fontSize: 14, fontWeight: '500', paddingVertical: 0 },
+  /** Web browsers draw a default focus outline; keep focus styling on the outer search pill only. */
+  inputWebNoFocusRing: Platform.select({
+    web: {
+      borderWidth: 0,
+      outlineWidth: 0,
+      outlineColor: 'transparent',
+      boxShadow: 'none',
+    },
+    default: {},
+  }),
 });

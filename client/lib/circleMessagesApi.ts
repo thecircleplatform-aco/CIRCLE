@@ -1,6 +1,31 @@
 import { sessionHeaders } from './circleSession';
 import type { MessageReplyTo } from './replyTypes';
-import { circleApiBaseUrl } from './voiceSend';
+import { apiErrorOrHttpFallback } from './apiUserFacingError';
+import { circleApiBaseUrl } from './circleApiEnv';
+
+/** Avoid `Unexpected token '<'` when the server returns HTML (SPA index, 404 page, proxy misroute). */
+async function readCircleApiJson<T extends Record<string, unknown>>(
+  res: Response,
+  context: string
+): Promise<T> {
+  const text = await res.text();
+  const trimmed = text.trim();
+  if (!trimmed) {
+    throw new Error(`${context}: empty response (HTTP ${res.status}).`);
+  }
+  if (trimmed.startsWith('<')) {
+    throw new Error(
+      `${context}: the server sent a web page instead of JSON (HTTP ${res.status}). ` +
+        'Set EXPO_PUBLIC_CIRCLE_API_URL (or app config extra.circleApiBaseUrl) to your Circle API base URL ' +
+        '(the Node server), not the static web app URL — and deploy a server build that includes the Eddie coach route.'
+    );
+  }
+  try {
+    return JSON.parse(text) as T;
+  } catch {
+    throw new Error(`${context}: response was not valid JSON (HTTP ${res.status}).`);
+  }
+}
 
 export type ServerMessage =
   | {
@@ -11,6 +36,8 @@ export type ServerMessage =
       senderAvatarUrl?: string;
       status?: string;
       clientUploadId?: string;
+      /** Server: DM sharing / protection — hide copy of sensitive content. */
+      noForward?: boolean;
       kind: 'poll';
       poll: {
         pollId: string;
@@ -34,6 +61,7 @@ export type ServerMessage =
       senderAvatarUrl?: string;
       status?: string;
       clientUploadId?: string;
+      noForward?: boolean;
       kind: 'deleted';
       text: string;
       deletedForEveryone?: true;
@@ -47,8 +75,15 @@ export type ServerMessage =
       senderAvatarUrl?: string;
       status?: string;
       clientUploadId?: string;
+      noForward?: boolean;
       kind?: 'text';
       text: string;
+      /** Ghost Security: others see a placeholder until the requester reveals. */
+      ghostContentHidden?: boolean;
+      /** Only the member who ran /ghost can flip visibility for everyone. */
+      ghostCanTogglePublic?: boolean;
+      /** When true, full Ghost text is visible to all chat members. */
+      ghostPublic?: boolean;
       replyTo?: MessageReplyTo;
     }
   | {
@@ -59,6 +94,7 @@ export type ServerMessage =
       senderAvatarUrl?: string;
       status?: string;
       clientUploadId?: string;
+      noForward?: boolean;
       kind: 'voice';
       mimeType: string;
       durationMs: number;
@@ -75,8 +111,11 @@ export type ServerMessage =
       senderAvatarUrl?: string;
       status?: string;
       clientUploadId?: string;
+      noForward?: boolean;
       kind: 'image';
       mediaUrl: string;
+      /** Multi-image album (2+); first entry matches `mediaUrl`. */
+      mediaUrls?: string[];
       thumbnailUrl?: string;
       width?: number;
       height?: number;
@@ -90,6 +129,7 @@ export type ServerMessage =
       senderAvatarUrl?: string;
       status?: string;
       clientUploadId?: string;
+      noForward?: boolean;
       kind: 'video';
       mediaUrl: string;
       mimeType: string;
@@ -180,6 +220,23 @@ export async function fetchMessages(
   return list.map((m) => (m.kind === 'deleted' ? coerceDeletedTombstone(m) : m));
 }
 
+export async function postEddieCoach(userId: string, chatId: string, query: string): Promise<{ text: string }> {
+  const api = circleApiBaseUrl();
+  const res = await fetch(`${api}/api/chats/${encodeURIComponent(chatId)}/eddie-coach`, {
+    method: 'POST',
+    headers: sessionHeaders(userId),
+    body: JSON.stringify({ query }),
+  });
+  const data = await readCircleApiJson<{ ok?: boolean; text?: string; error?: string }>(res, 'Eddie coach');
+  if (!res.ok) {
+    throw new Error(
+      apiErrorOrHttpFallback(typeof data.error === 'string' ? data.error : undefined, `eddie-coach HTTP ${res.status}`)
+    );
+  }
+  const text = typeof data.text === 'string' ? data.text : '';
+  return { text };
+}
+
 export async function postMessage(
   userId: string,
   chatId: string,
@@ -193,7 +250,34 @@ export async function postMessage(
   });
   const data = (await res.json()) as { ok?: boolean; message?: ServerMessage; error?: string };
   if (!res.ok) {
-    throw new Error(data.error || `post HTTP ${res.status}`);
+    throw new Error(apiErrorOrHttpFallback(typeof data.error === 'string' ? data.error : undefined, `post HTTP ${res.status}`));
+  }
+  if (!data.message) {
+    throw new Error('No message in response');
+  }
+  return data.message;
+}
+
+export async function setGhostMessagePublic(
+  userId: string,
+  chatId: string,
+  messageId: string,
+  ghostPublic: boolean
+): Promise<ServerMessage> {
+  const api = circleApiBaseUrl();
+  const res = await fetch(
+    `${api}/api/chats/${encodeURIComponent(chatId)}/messages/${encodeURIComponent(messageId)}/ghost-public`,
+    {
+      method: 'POST',
+      headers: { ...sessionHeaders(userId), 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ghostPublic }),
+    }
+  );
+  const data = (await res.json()) as { ok?: boolean; message?: ServerMessage; error?: string };
+  if (!res.ok) {
+    throw new Error(
+      apiErrorOrHttpFallback(typeof data.error === 'string' ? data.error : undefined, `ghost-public HTTP ${res.status}`)
+    );
   }
   if (!data.message) {
     throw new Error('No message in response');
@@ -216,7 +300,7 @@ export async function deleteMessage(
   );
   const data = (await res.json()) as { ok?: boolean; message?: ServerMessage; error?: string };
   if (!res.ok) {
-    throw new Error(data.error || `delete HTTP ${res.status}`);
+    throw new Error(apiErrorOrHttpFallback(typeof data.error === 'string' ? data.error : undefined, `delete HTTP ${res.status}`));
   }
   if (!data.message) {
     throw new Error('No message in delete response');
@@ -237,7 +321,7 @@ export async function createPoll(
     body: JSON.stringify({ question, options }),
   });
   const data = (await res.json()) as { ok?: boolean; message?: ServerMessage; error?: string };
-  if (!res.ok) throw new Error(data.error || `poll HTTP ${res.status}`);
+  if (!res.ok) throw new Error(apiErrorOrHttpFallback(typeof data.error === 'string' ? data.error : undefined, `poll HTTP ${res.status}`));
   if (!data.message) throw new Error('No poll message in response');
   return data.message;
 }
@@ -255,7 +339,7 @@ export async function votePoll(
     body: JSON.stringify({ optionId }),
   });
   const data = (await res.json()) as { ok?: boolean; message?: ServerMessage; error?: string };
-  if (!res.ok) throw new Error(data.error || `vote HTTP ${res.status}`);
+  if (!res.ok) throw new Error(apiErrorOrHttpFallback(typeof data.error === 'string' ? data.error : undefined, `vote HTTP ${res.status}`));
   if (!data.message) throw new Error('No poll message in vote response');
   return data.message;
 }

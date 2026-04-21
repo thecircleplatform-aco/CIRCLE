@@ -1,13 +1,15 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, Animated, FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
-import { Search, Plus } from 'lucide-react-native';
+import { Lock, Search } from 'lucide-react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ChatListRow } from '../../components/ChatListRow';
 import ChatRowActionsSheet from '../../components/chats/ChatRowActionsSheet';
+import ChatAvatarQuickActionsModal from '../../components/chats/ChatAvatarQuickActionsModal';
 import DiscoverUsersScreen from '../../components/chats/DiscoverUsersScreen';
 import FindUserByIdModal from '../../components/chats/FindUserByIdModal';
 import { SearchHeader } from '../../components/SearchHeader';
 import { SegmentTabs } from '../../components/SegmentTabs';
+import { resolveCircleAvatarUrl } from '../../lib/circleAvatarUrl';
 import {
   discoverCirclesApi,
   leaveCircleApi,
@@ -15,8 +17,10 @@ import {
   type DiscoverCircle,
   type PrivateDmChat,
 } from '../../lib/circleSpacesApi';
+import { humanizeCircleFetchError } from '../../lib/circleNetworkError';
 import { ensureSession } from '../../lib/circleSession';
 import { useShellTheme } from '../../contexts/ShellThemeContext';
+import { useAppUiLocale } from '../../contexts/AppUiLocaleContext';
 import {
   keyFor,
   sortChatRowsByPins,
@@ -27,6 +31,11 @@ import { useNotificationStore } from '../../hooks/useNotificationStore';
 
 type Props = {
   onOpenChat: (targetId: string) => void;
+  onOpenCircleInfo?: (circleSlug: string) => void;
+  onOpenUserProfile?: (userId: string) => void;
+  onOpenReportUser?: (userId: string) => void;
+  /** Opens in-app explainer for “end-to-end encrypted” (Chats footer link). */
+  onOpenE2eeInfo?: () => void;
 };
 
 type RowItem = {
@@ -42,8 +51,16 @@ type RowItem = {
   leaveCircleTarget: string;
 };
 
-export default function ChatsScreen({ onOpenChat }: Props) {
+export default function ChatsScreen({
+  onOpenChat,
+  onOpenCircleInfo,
+  onOpenUserProfile,
+  onOpenReportUser,
+  onOpenE2eeInfo,
+}: Props) {
   const { theme } = useShellTheme();
+  const { lang, t } = useAppUiLocale();
+  const isZh = lang === 'zh';
   const insets = useSafeAreaInsets();
   const [joinedCircles, setJoinedCircles] = useState<DiscoverCircle[]>([]);
   const [privateChats, setPrivateChats] = useState<PrivateDmChat[]>([]);
@@ -56,6 +73,7 @@ export default function ChatsScreen({ onOpenChat }: Props) {
   const [showDiscoverUsers, setShowDiscoverUsers] = useState(false);
   const [sessionUserId, setSessionUserId] = useState<string | null>(null);
   const [actionRow, setActionRow] = useState<RowItem | null>(null);
+  const [avatarActionRow, setAvatarActionRow] = useState<RowItem | null>(null);
   const fadeAnim = useRef(new Animated.Value(1)).current;
 
   const pinOrder = useChatListPreferencesStore((s) => s.pinOrder);
@@ -87,7 +105,7 @@ export default function ChatsScreen({ onOpenChat }: Props) {
         await loadData();
       } catch (e) {
         if (alive) {
-          setError(e instanceof Error ? e.message : String(e));
+          setError(humanizeCircleFetchError(e, t));
           setLoading(false);
         }
       }
@@ -95,7 +113,7 @@ export default function ChatsScreen({ onOpenChat }: Props) {
     return () => {
       alive = false;
     };
-  }, [loadData]);
+  }, [loadData, t]);
 
   useEffect(() => {
     Animated.timing(fadeAnim, { toValue: 0.93, duration: 80, useNativeDriver: true }).start(() => {
@@ -136,9 +154,15 @@ export default function ChatsScreen({ onOpenChat }: Props) {
             id: c.slug || c.circleId,
             kind: 'circle' as const,
             title: c.title,
-            subtitle: `${c.memberCount} members`,
+            subtitle: isZh ? `${c.memberCount} 位成员` : `${c.memberCount} members`,
             timestampLabel: relativeTime(c.lastActivityAt),
-            avatarUrl: c.iconUrl,
+            avatarUrl: resolveCircleAvatarUrl({
+              iconUrl: c.iconUrl,
+              bannerUrl: c.bannerUrl,
+              title: c.title,
+              slug: c.slug,
+              rulesText: c.rulesText,
+            }),
             avatarGender: 'other',
             lastActivityAt: c.lastActivityAt,
             leaveCircleTarget: c.slug || c.circleId,
@@ -147,7 +171,7 @@ export default function ChatsScreen({ onOpenChat }: Props) {
             id: `dm:${dm.peerUserId}`,
             kind: 'private' as const,
             title: dm.peerDisplayName,
-            subtitle: dm.lastMessageText?.trim() || 'No messages yet',
+            subtitle: dm.lastMessageText?.trim() || (isZh ? '暂无消息' : 'No messages yet'),
             timestampLabel: relativeTime(dm.lastActivityAt),
             avatarUrl: dm.peerAvatarUrl,
             avatarGender: dm.peerGender,
@@ -158,8 +182,10 @@ export default function ChatsScreen({ onOpenChat }: Props) {
     return sortChatRowsByPins(notHidden, pinOrder);
   }, [segment, filteredCircles, filteredPrivate, hidden, pinOrder]);
 
-  /** Hug bottom nav: small gap above the tab strip (nav sits outside this screen). */
-  const fabBottom = 10 + Math.max(insets.bottom, 4);
+  const isDark = theme.mode === 'dark';
+  const findCornerWellBg = isDark ? 'rgba(34, 158, 217, 0.22)' : 'rgba(34, 158, 217, 0.14)';
+  const findCornerWellBorder = isDark ? 'rgba(34, 158, 217, 0.45)' : 'rgba(34, 158, 217, 0.32)';
+  const findCornerBottom = 14 + Math.max(insets.bottom, 4);
 
   return (
     <View style={[styles.screen, { backgroundColor: theme.bg }]}>
@@ -171,6 +197,10 @@ export default function ChatsScreen({ onOpenChat }: Props) {
             setShowDiscoverUsers(false);
             onOpenChat(`dm:${peerUserId}`);
           }}
+          onNewChat={() => {
+            setShowDiscoverUsers(false);
+            setFindUserOpen(true);
+          }}
         />
       ) : null}
       {!showDiscoverUsers ? (
@@ -179,24 +209,21 @@ export default function ChatsScreen({ onOpenChat }: Props) {
         title="Circle"
         value={query}
         onChange={setQuery}
-        placeholder="Search conversations"
-        rightActionIcon={Search}
-        rightActionLabel="Find private circles"
-        onRightActionPress={() => {
-          if (segment !== 'private') setSegment('private');
-          setShowDiscoverUsers(true);
-        }}
+        placeholder={isZh ? '搜索会话' : 'Search conversations'}
+        brandChrome
+        showCamera={false}
+        topRowEnd={
+          <SegmentTabs
+            variant="brand"
+            value={segment}
+            onChange={setSegment}
+            options={[
+              { key: 'circles', label: isZh ? '圈子' : 'Circles' },
+              { key: 'private', label: isZh ? '私聊' : 'Private' },
+            ]}
+          />
+        }
       />
-      <View style={styles.segmentWrap}>
-        <SegmentTabs
-          value={segment}
-          onChange={setSegment}
-          options={[
-            { key: 'circles', label: 'Circles' },
-            { key: 'private', label: 'Private chats' },
-          ]}
-        />
-      </View>
 
       <Animated.View style={[styles.listWrap, { opacity: fadeAnim }]}>
         {error ? (
@@ -236,10 +263,10 @@ export default function ChatsScreen({ onOpenChat }: Props) {
           >
             <Text style={[styles.emptyText, { color: theme.emptyText }]}>
               {query.trim()
-                ? 'No chats match your search.'
+                ? isZh ? '没有匹配的聊天。' : 'No chats match your search.'
                 : segment === 'circles'
-                  ? 'No joined circles yet. Join from Explore.'
-                  : 'No private conversations yet.'}
+                  ? isZh ? '还没有加入任何圈子。去发现页加入。' : 'No joined circles yet. Join from Explore.'
+                  : isZh ? '还没有私聊会话。' : 'No private conversations yet.'}
             </Text>
           </View>
         ) : null}
@@ -260,33 +287,65 @@ export default function ChatsScreen({ onOpenChat }: Props) {
                 isMuted={isMuted(item.kind, item.id)}
                 onPress={(target) => onOpenChat(target)}
                 onRequestActions={() => setActionRow(item)}
+                onAvatarPress={(target) => {
+                  if (!target.startsWith('dm:')) return;
+                  setAvatarActionRow(item);
+                }}
               />
             )}
+            ListFooterComponent={
+              <View style={styles.listFooter}>
+                <Lock size={14} color={theme.textMuted} strokeWidth={2.2} />
+                <View style={styles.listFooterTextRow}>
+                  {onOpenE2eeInfo ? (
+                    <>
+                      <Pressable
+                        onPress={onOpenE2eeInfo}
+                        accessibilityRole="link"
+                        accessibilityLabel={isZh ? '了解端到端加密' : 'Learn about end-to-end encryption'}
+                        style={({ pressed }) => [{ opacity: pressed ? 0.75 : 1 }]}
+                      >
+                        <Text style={[styles.listFooterLink, { color: theme.accent }]}>{isZh ? '端到端加密' : 'End-to-end encrypted'}</Text>
+                      </Pressable>
+                      <Text style={[styles.listFooterText, { color: theme.textMuted }]}>
+                        {isZh ? ' 由 Ghosts 提供' : ' by Ghosts'}
+                      </Text>
+                    </>
+                  ) : (
+                    <Text style={[styles.listFooterText, { color: theme.textMuted }]}>
+                      {isZh ? '端到端加密 · 由 Ghosts 提供' : 'End-to-end encrypted by Ghosts'}
+                    </Text>
+                  )}
+                </View>
+              </View>
+            }
             contentContainerStyle={[styles.listContent, { backgroundColor: theme.listRowBg }]}
             showsVerticalScrollIndicator={false}
           />
         ) : null}
-      </Animated.View>
 
-      <Pressable
-        onPress={() => {
-          if (segment !== 'private') setSegment('private');
-          setFindUserOpen(true);
-        }}
-        style={({ pressed }) => [
-          styles.fab,
-          {
-            bottom: fabBottom,
-            backgroundColor: theme.accent,
-            opacity: pressed ? 0.92 : 1,
-            shadowColor: theme.mode === 'dark' ? '#000' : '#0f172a',
-          },
-        ]}
-        accessibilityRole="button"
-        accessibilityLabel="New chat"
-      >
-        <Plus size={26} color={theme.accentFg} strokeWidth={2.6} />
-      </Pressable>
+        {!loading ? (
+          <Pressable
+            onPress={() => {
+              if (segment !== 'private') setSegment('private');
+              setShowDiscoverUsers(true);
+            }}
+            style={({ pressed }) => [
+              styles.listCornerBtn,
+              {
+                bottom: findCornerBottom,
+                backgroundColor: findCornerWellBg,
+                borderColor: findCornerWellBorder,
+                opacity: pressed ? 0.88 : 1,
+              },
+            ]}
+            accessibilityRole="button"
+            accessibilityLabel={isZh ? '查找私聊圈子' : 'Find private circles'}
+          >
+            <Search size={20} color={theme.accent} strokeWidth={2.2} />
+          </Pressable>
+        ) : null}
+      </Animated.View>
 
       <FindUserByIdModal
         visible={findUserOpen}
@@ -304,6 +363,11 @@ export default function ChatsScreen({ onOpenChat }: Props) {
         kind={actionRow?.kind ?? 'circle'}
         isPinned={actionRow ? isPinned(actionRow.kind, actionRow.id) : false}
         isMuted={actionRow ? isMuted(actionRow.kind, actionRow.id) : false}
+        onCircleInfo={
+          actionRow?.kind === 'circle' && onOpenCircleInfo
+            ? () => onOpenCircleInfo(actionRow.leaveCircleTarget)
+            : undefined
+        }
         onClose={() => setActionRow(null)}
         onTogglePin={() => {
           if (!actionRow) return;
@@ -317,10 +381,10 @@ export default function ChatsScreen({ onOpenChat }: Props) {
           const row = actionRow;
           setActionRow(null);
           if (!row || row.kind !== 'circle' || !sessionUserId) return;
-          Alert.alert('Leave circle', `Leave “${row.title}”? You can rejoin from Explore.`, [
-            { text: 'Cancel', style: 'cancel' },
+          Alert.alert(isZh ? '退出圈子' : 'Leave circle', isZh ? `退出“${row.title}”？你可以在发现页重新加入。` : `Leave “${row.title}”? You can rejoin from Explore.`, [
+            { text: isZh ? '取消' : 'Cancel', style: 'cancel' },
             {
-              text: 'Leave',
+              text: isZh ? '退出' : 'Leave',
               style: 'destructive',
               onPress: () => {
                 void (async () => {
@@ -329,8 +393,8 @@ export default function ChatsScreen({ onOpenChat }: Props) {
                     await loadData();
                   } catch (e) {
                     Alert.alert(
-                      'Could not leave',
-                      e instanceof Error ? e.message : 'Please try again.'
+                      isZh ? '退出失败' : 'Could not leave',
+                      e instanceof Error ? e.message : isZh ? '请重试。' : 'Please try again.'
                     );
                   }
                 })();
@@ -342,10 +406,10 @@ export default function ChatsScreen({ onOpenChat }: Props) {
           const row = actionRow;
           setActionRow(null);
           if (!row || row.kind !== 'private') return;
-          Alert.alert('Remove chat', `Remove “${row.title}” from this list?`, [
-            { text: 'Cancel', style: 'cancel' },
+          Alert.alert(isZh ? '移除聊天' : 'Remove chat', isZh ? `从列表中移除“${row.title}”？` : `Remove “${row.title}” from this list?`, [
+            { text: isZh ? '取消' : 'Cancel', style: 'cancel' },
             {
-              text: 'Remove',
+              text: isZh ? '移除' : 'Remove',
               style: 'destructive',
               onPress: () => {
                 hideChat('private', row.id);
@@ -354,6 +418,31 @@ export default function ChatsScreen({ onOpenChat }: Props) {
               },
             },
           ]);
+        }}
+      />
+      <ChatAvatarQuickActionsModal
+        visible={avatarActionRow != null}
+        title={avatarActionRow?.title ?? ''}
+        avatarUrl={avatarActionRow?.avatarUrl}
+        avatarGender={avatarActionRow?.avatarGender}
+        onClose={() => setAvatarActionRow(null)}
+        onMessage={() => {
+          const row = avatarActionRow;
+          setAvatarActionRow(null);
+          if (!row) return;
+          onOpenChat(row.id);
+        }}
+        onReport={() => {
+          const row = avatarActionRow;
+          setAvatarActionRow(null);
+          if (!row || !onOpenReportUser || !row.id.startsWith('dm:')) return;
+          onOpenReportUser(row.id.slice(3));
+        }}
+        onInfo={() => {
+          const row = avatarActionRow;
+          setAvatarActionRow(null);
+          if (!row || !onOpenUserProfile || !row.id.startsWith('dm:')) return;
+          onOpenUserProfile(row.id.slice(3));
         }}
       />
         </>
@@ -375,23 +464,52 @@ function relativeTime(epochMs: number): string {
 
 const styles = StyleSheet.create({
   screen: { flex: 1 },
-  fab: {
+  listWrap: { flex: 1, position: 'relative' },
+  listCornerBtn: {
     position: 'absolute',
-    right: 18,
+    right: 16,
     width: 56,
     height: 56,
-    borderRadius: 28,
+    borderRadius: 18,
     alignItems: 'center',
     justifyContent: 'center',
+    zIndex: 2,
     elevation: 6,
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.28,
-    shadowRadius: 8,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 3 },
+    shadowOpacity: 0.18,
+    shadowRadius: 6,
   },
-  segmentWrap: { paddingHorizontal: 16, paddingTop: 2, paddingBottom: 8 },
-  listWrap: { flex: 1 },
   listContent: {
-    paddingBottom: 120,
+    paddingBottom: 104,
+  },
+  listFooter: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingHorizontal: 16,
+    paddingTop: 18,
+    paddingBottom: 6,
+    flexWrap: 'wrap',
+  },
+  listFooterTextRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 1,
+  },
+  listFooterText: {
+    fontSize: 12,
+    fontWeight: '600',
+    letterSpacing: 0.15,
+  },
+  listFooterLink: {
+    fontSize: 12,
+    fontWeight: '700',
+    letterSpacing: 0.15,
+    textDecorationLine: 'underline',
   },
   skeletonWrap: { paddingTop: 4 },
   skeletonRow: {

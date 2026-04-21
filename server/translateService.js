@@ -3,8 +3,9 @@
  * Uses DeepSeek chat completion API when DEEPSEEK_API_KEY is set.
  */
 
+const { getServerEnv } = require('./envConfig');
+
 const MAX_CHARS = 5000;
-const UPSTREAM_TIMEOUT_MS = Number(process.env.DEEPSEEK_TIMEOUT_MS || 20000);
 
 /** Trim and strip accidental wrapping quotes from .env / Fly secrets. */
 function sanitizeDeepSeekApiKey(raw) {
@@ -84,8 +85,9 @@ function plainTextTranslationFallback(raw) {
 }
 
 async function translateText({ text, targetLang }) {
-  const key = sanitizeDeepSeekApiKey(process.env.DEEPSEEK_API_KEY);
-  const model = process.env.DEEPSEEK_TRANSLATE_MODEL?.trim() || 'deepseek-chat';
+  const ds = getServerEnv().deepseek;
+  const key = sanitizeDeepSeekApiKey(ds.apiKey);
+  const model = ds.translateModel;
   if (!key) {
     const err = new Error('TRANSLATE_DISABLED');
     err.code = 'TRANSLATE_DISABLED';
@@ -196,8 +198,9 @@ async function requestDeepSeek({ key, model, systemPrompt, userPrompt }) {
 }
 
 async function deepSeekCall({ key, model, systemPrompt, userPrompt, withJsonResponseFormat }) {
+  const timeoutMs = getServerEnv().deepseek.timeoutMs;
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), UPSTREAM_TIMEOUT_MS);
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const reqBody = {
       model,
@@ -245,7 +248,7 @@ async function deepSeekCall({ key, model, systemPrompt, userPrompt, withJsonResp
     return data;
   } catch (e) {
     if (e?.name === 'AbortError') {
-      const err = new Error(`deepseek_timeout_${UPSTREAM_TIMEOUT_MS}ms`);
+      const err = new Error(`deepseek_timeout_${timeoutMs}ms`);
       err.code = 'UPSTREAM';
       throw err;
     }

@@ -123,7 +123,7 @@ const styles = StyleSheet.create({
     backgroundColor: '#ffffff',
     overflow: 'hidden',
   },
-  cardDark: { backgroundColor: '#0b1220', borderColor: 'rgba(148, 163, 184, 0.25)' },
+  cardDark: { backgroundColor: '#000000', borderColor: 'rgba(148, 163, 184, 0.25)' },
   rowMeta: { fontSize: 12, fontWeight: '600', color: '#64748b' },
   rowMetaDark: { color: '#94a3b8' },
   rowValue: { marginTop: 3, fontSize: 16, fontWeight: '600', color: '#0f172a' },

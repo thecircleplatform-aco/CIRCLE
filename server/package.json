@@ -9,7 +9,9 @@
     "migrate:sqlite": "node scripts/migrate-sqlite-to-pg.js",
     "migrate:auth": "node scripts/migrate-auth-continuity.js",
     "admin:seed-superadmin": "node scripts/seed-superadmin.js",
-    "test:admin": "node --test tests/admin-auth.test.js"
+    "test:admin": "node --test tests/admin-auth.test.js",
+    "deploy:fly": "fly deploy",
+    "deploy:fly:remote": "fly deploy --remote-only"
   },
   "engines": {
     "node": ">=18"

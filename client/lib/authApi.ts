@@ -1,4 +1,5 @@
-import { circleApiBaseUrl } from './voiceSend';
+import { apiErrorOrHttpFallback } from './apiUserFacingError';
+import { circleApiBaseUrl, localCircleApiFallbackCandidates } from './circleApiEnv';
 
 async function readJsonObject(res: Response): Promise<Record<string, unknown>> {
   const text = await res.text();
@@ -22,12 +23,44 @@ async function authFetch(url: string, init: RequestInit): Promise<Response> {
   }
 }
 
+function shouldRetryAcrossBases(msg: string): boolean {
+  return msg === 'network_unreachable' || msg === 'invalid_server_response';
+}
+
+async function authFetchWithBaseFallback(path: string, init: RequestInit): Promise<Response> {
+  const primary = circleApiBaseUrl();
+  try {
+    return await authFetch(`${primary}${path}`, init);
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    if (!shouldRetryAcrossBases(msg)) throw e;
+    const fallbackBases = localCircleApiFallbackCandidates(primary);
+    for (const base of fallbackBases) {
+      try {
+        return await authFetch(`${base}${path}`, init);
+      } catch {
+        /* try next fallback */
+      }
+    }
+    throw e;
+  }
+}
+
 export type RegisterBody = {
   displayName: string;
   email: string;
   password: string;
   gender?: 'male' | 'female' | 'other';
+  country?: string;
   mobileFingerprint?: string;
+  humanCheckId?: string;
+  humanCheckAnswer?: string;
+};
+
+export type HumanCheckChallenge = {
+  challengeId: string;
+  prompt: string;
+  choices: string[];
 };
 
 export type AuthSuccess = {
@@ -48,15 +81,16 @@ export type AuthSuccess = {
 };
 
 export async function registerAccount(body: RegisterBody): Promise<AuthSuccess> {
-  const api = circleApiBaseUrl();
-  const res = await authFetch(`${api}/api/auth/register`, {
+  const res = await authFetchWithBaseFallback('/api/auth/register', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
   });
   const data = await readJsonObject(res);
   if (!res.ok) {
-    throw new Error(typeof data.error === 'string' ? data.error : `register HTTP ${res.status}`);
+    throw new Error(
+      apiErrorOrHttpFallback(typeof data.error === 'string' ? data.error : undefined, `register HTTP ${res.status}`)
+    );
   }
   if (
     !data.accessToken ||
@@ -91,6 +125,28 @@ export async function registerAccount(body: RegisterBody): Promise<AuthSuccess> 
   };
 }
 
+export async function getHumanCheckChallenge(): Promise<HumanCheckChallenge> {
+  const api = circleApiBaseUrl();
+  const res = await authFetch(`${api}/api/auth/human-check`, {
+    method: 'GET',
+    headers: { 'Content-Type': 'application/json' },
+  });
+  const data = await readJsonObject(res);
+  if (!res.ok) {
+    throw new Error(
+      apiErrorOrHttpFallback(
+        typeof data.error === 'string' ? data.error : undefined,
+        `human-check HTTP ${res.status}`
+      )
+    );
+  }
+  return {
+    challengeId: String(data.challengeId || ''),
+    prompt: String(data.prompt || ''),
+    choices: Array.isArray(data.choices) ? data.choices.map((c) => String(c)) : [],
+  };
+}
+
 export async function loginAccount(body: {
   emailOrCircleId: string;
   password: string;
@@ -103,7 +159,9 @@ export async function loginAccount(body: {
   });
   const data = await readJsonObject(res);
   if (!res.ok) {
-    throw new Error(typeof data.error === 'string' ? data.error : `login HTTP ${res.status}`);
+    throw new Error(
+      apiErrorOrHttpFallback(typeof data.error === 'string' ? data.error : undefined, `login HTTP ${res.status}`)
+    );
   }
   if (!data.accessToken || !data.refreshToken || !data.userId || !data.chatId) {
     throw new Error('Bad login response');
@@ -141,7 +199,9 @@ export async function refreshSession(refreshToken: string): Promise<AuthSuccess>
   });
   const data = await readJsonObject(res);
   if (!res.ok) {
-    throw new Error(typeof data.error === 'string' ? data.error : `refresh HTTP ${res.status}`);
+    throw new Error(
+      apiErrorOrHttpFallback(typeof data.error === 'string' ? data.error : undefined, `refresh HTTP ${res.status}`)
+    );
   }
   if (!data.accessToken || !data.refreshToken || !data.userId || !data.chatId) {
     throw new Error('Bad refresh response');
@@ -185,7 +245,12 @@ export async function completeLegacyAccount(
   });
   const data = await readJsonObject(res);
   if (!res.ok) {
-    throw new Error(typeof data.error === 'string' ? data.error : `complete legacy HTTP ${res.status}`);
+    throw new Error(
+      apiErrorOrHttpFallback(
+        typeof data.error === 'string' ? data.error : undefined,
+        `complete legacy HTTP ${res.status}`
+      )
+    );
   }
 }
 
@@ -201,7 +266,12 @@ export async function completeOnboarding(accessToken: string): Promise<void> {
   });
   const data = await readJsonObject(res);
   if (!res.ok) {
-    throw new Error(typeof data.error === 'string' ? data.error : `complete onboarding HTTP ${res.status}`);
+    throw new Error(
+      apiErrorOrHttpFallback(
+        typeof data.error === 'string' ? data.error : undefined,
+        `complete onboarding HTTP ${res.status}`
+      )
+    );
   }
 }
 
@@ -216,7 +286,7 @@ export async function resendVerificationEmail(accessToken: string): Promise<void
   });
   const data = (await readJsonObject(res)) as { error?: string };
   if (!res.ok) {
-    throw new Error(data.error || `resend HTTP ${res.status}`);
+    throw new Error(apiErrorOrHttpFallback(data.error, `resend HTTP ${res.status}`));
   }
 }
 
@@ -235,7 +305,9 @@ export async function updateProfile(
   });
   const data = await readJsonObject(res);
   if (!res.ok) {
-    throw new Error(typeof data.error === 'string' ? data.error : `profile HTTP ${res.status}`);
+    throw new Error(
+      apiErrorOrHttpFallback(typeof data.error === 'string' ? data.error : undefined, `profile HTTP ${res.status}`)
+    );
   }
   return {
     displayName: String(data.displayName ?? ''),

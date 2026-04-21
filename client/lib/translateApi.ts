@@ -1,5 +1,5 @@
 import { sessionHeaders } from './circleSession';
-import { circleApiBaseUrl } from './voiceSend';
+import { circleApiBaseUrl } from './circleApiEnv';
 
 function friendlyTranslateError(status: number, rawError?: string, reason?: string): string {
   const err = (rawError || '').trim();

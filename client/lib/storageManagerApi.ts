@@ -1,7 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Image as ExpoImage } from 'expo-image';
 import { sessionHeaders } from './circleSession';
-import { circleApiBaseUrl } from './voiceSend';
+import { circleApiBaseUrl } from './circleApiEnv';
 
 export type SentMediaItem = {
   messageId: string;

@@ -10,7 +10,7 @@ export type RecommendationReason =
 export function reasonLabel(r: RecommendationReason): string {
   if (r === 'joined_circle_match') return 'From your circles';
   if (r === 'interest_match') return 'Matches your interests';
-  if (r === 'following_author') return 'From people you follow';
+  if (r === 'following_author') return 'From people you circled';
   if (r === 'fresh') return 'New in your feed';
   return 'Trending now';
 }
@@ -37,7 +37,7 @@ export function rankScore({ mode, post, joinedCircleSlugs, likedTopics, followin
   if (mode === 'latest') {
     return { score: post.createdAt, reason: 'fresh' };
   }
-  if (mode === 'following') {
+  if (mode === 'following' || mode === 'circling') {
     const score = followAffinity * 0.55 + freshness * 0.25 + engagement * 0.2;
     return { score, reason: followAffinity > 0.8 ? 'following_author' : 'fresh' };
   }

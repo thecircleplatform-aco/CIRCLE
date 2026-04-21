@@ -1,13 +1,13 @@
-import { Image } from 'expo-image';
-import React, { useMemo, useState } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Info } from 'lucide-react-native';
+import React from 'react';
+import { ActivityIndicator, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import type { DiscoverCircle } from '../lib/circleSpacesApi';
-import { allFallbackCircleCovers, pickCircleCoverImage } from '../lib/circleCoverImage';
 
 type Props = {
   item: DiscoverCircle;
   joining: boolean;
   onOpen: () => void;
+  onInfoPress?: () => void;
 };
 
 function formatCount(n: number): string {
@@ -27,33 +27,9 @@ function formatLastActivity(ts: number): string {
   return 'Earlier';
 }
 
-export default function CircleCard({ item, joining, onOpen }: Props) {
-  const imageCandidates = useMemo(() => {
-    const topicCover = pickCircleCoverImage({ title: item.title, slug: item.slug, rulesText: item.rulesText });
-    const fallbackCovers = allFallbackCircleCovers();
-    const set = new Set<string>();
-    if (item.bannerUrl && item.bannerUrl.trim()) set.add(item.bannerUrl.trim());
-    set.add(topicCover);
-    fallbackCovers.forEach((u) => set.add(u));
-    return Array.from(set);
-  }, [item.bannerUrl, item.rulesText, item.slug, item.title]);
-  const [imgIndex, setImgIndex] = useState(0);
-  const activeUri = imageCandidates[imgIndex] || null;
-  const showImage = Boolean(activeUri);
+export default function CircleCard({ item, joining, onOpen, onInfoPress }: Props) {
   const subtitle = item.rulesText?.trim() || `#${item.slug} · community`;
 
-  React.useEffect(() => {
-    setImgIndex(0);
-  }, [item.circleId, imageCandidates.length]);
-
-  const onImageError = () => {
-    setImgIndex((prev) => {
-      const next = prev + 1;
-      return next < imageCandidates.length ? next : prev;
-    });
-  };
-
-  const exhausted = imgIndex >= imageCandidates.length - 1 && !showImage;
   const ctaLabel = joining ? 'Joining…' : item.isMember ? 'Open' : 'Join & open';
   const a11yLabel = `${item.title}. ${formatCount(item.memberCount)} members. ${formatLastActivity(
     item.lastActivityAt ?? 0
@@ -61,29 +37,38 @@ export default function CircleCard({ item, joining, onOpen }: Props) {
 
   return (
     <View style={styles.card}>
-      {showImage ? (
-        <Image
-          source={{ uri: activeUri! }}
-          style={styles.cover}
-          contentFit="cover"
-          transition={220}
-          cachePolicy="memory-disk"
-          onError={onImageError}
-        />
-      ) : (
-        <View style={[styles.cover, styles.coverFallback]} />
-      )}
-      <View style={StyleSheet.absoluteFill} pointerEvents="none">
-        <View style={{ flex: exhausted ? 0.22 : 0.28 }} />
-        <View
-          style={[
-            styles.tonalBottom,
-            exhausted && styles.tonalBottomStrong,
-          ]}
-        />
-      </View>
+      {onInfoPress ? (
+        <Pressable
+          style={({ pressed }) => [styles.infoFab, pressed && styles.infoFabPressed]}
+          onPress={onInfoPress}
+          hitSlop={8}
+          accessibilityRole="button"
+          accessibilityLabel={`About ${item.title}`}
+        >
+          <Info size={18} color="rgba(248,250,252,0.95)" strokeWidth={2.4} />
+        </Pressable>
+      ) : null}
+      <View style={[styles.cover, styles.coverFallback]} />
 
       <View style={styles.content}>
+        <View pointerEvents="none" style={styles.liveChatBackdrop}>
+          <View style={styles.liveChatColumn}>
+            <View style={[styles.chatLine, styles.chatLineWide]} />
+            <View style={[styles.chatLine, styles.chatLineShort]} />
+            <View style={[styles.chatLine, styles.chatLineMid]} />
+            <View style={[styles.chatLine, styles.chatLineShort]} />
+            <View style={[styles.chatLine, styles.chatLineWide]} />
+            <View style={[styles.chatLine, styles.chatLineMid]} />
+          </View>
+          <View style={[styles.liveChatColumn, styles.liveChatColumnMirror]}>
+            <View style={[styles.chatLine, styles.chatLineWide]} />
+            <View style={[styles.chatLine, styles.chatLineShort]} />
+            <View style={[styles.chatLine, styles.chatLineMid]} />
+            <View style={[styles.chatLine, styles.chatLineShort]} />
+            <View style={[styles.chatLine, styles.chatLineWide]} />
+            <View style={[styles.chatLine, styles.chatLineMid]} />
+          </View>
+        </View>
         <View>
           <Text style={styles.title} numberOfLines={2}>
             {item.title}
@@ -120,64 +105,105 @@ export default function CircleCard({ item, joining, onOpen }: Props) {
   );
 }
 
+const cardShadow =
+  Platform.OS === 'web'
+    ? { boxShadow: '0 2px 12px rgba(15, 23, 42, 0.12)' }
+    : Platform.OS === 'android'
+      ? { elevation: 5 }
+      : {
+          shadowColor: '#0f172a',
+          shadowOffset: { width: 0, height: 4 },
+          shadowOpacity: 0.14,
+          shadowRadius: 10,
+        };
+
 const styles = StyleSheet.create({
   card: {
-    height: 212,
-    borderRadius: 20,
+    position: 'relative',
+    width: '100%',
+    alignSelf: 'stretch',
+    aspectRatio: 4 / 4.8,
+    borderRadius: 16,
     overflow: 'hidden',
     borderWidth: StyleSheet.hairlineWidth,
-    borderColor: 'rgba(255,255,255,0.16)',
-    backgroundColor: '#0b1220',
-    marginBottom: 12,
+    borderColor: 'rgba(15, 23, 42, 0.1)',
+    backgroundColor: '#0f172a',
+    marginBottom: 10,
+    ...cardShadow,
   },
   cover: {
     ...StyleSheet.absoluteFillObject,
   },
   coverFallback: {
-    backgroundColor: '#1e293b',
-  },
-  tonalBottom: {
-    flex: 1,
-    backgroundColor: 'rgba(2, 6, 23, 0.42)',
-  },
-  tonalBottomStrong: {
-    backgroundColor: 'rgba(2, 6, 23, 0.58)',
+    backgroundColor: '#0b1220',
   },
   content: {
     flex: 1,
     justifyContent: 'space-between',
-    paddingHorizontal: 14,
-    paddingVertical: 13,
+    paddingHorizontal: 12,
+    paddingVertical: 11,
+    position: 'relative',
+  },
+  liveChatBackdrop: {
+    ...StyleSheet.absoluteFillObject,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 12,
+    paddingVertical: 12,
+    opacity: 0.38,
+  },
+  liveChatColumn: {
+    gap: 7,
+    width: '46%',
+  },
+  liveChatColumnMirror: {
+    transform: [{ scaleX: -1 }],
+  },
+  chatLine: {
+    height: 7,
+    borderRadius: 999,
+    backgroundColor: 'rgba(241, 245, 249, 0.62)',
+  },
+  chatLineWide: {
+    width: '100%',
+  },
+  chatLineMid: {
+    width: '76%',
+  },
+  chatLineShort: {
+    width: '56%',
   },
   title: {
     color: '#fff',
-    fontSize: 20,
-    fontWeight: '800',
-    letterSpacing: -0.35,
-    lineHeight: 24,
+    fontSize: 17,
+    fontWeight: '700',
+    letterSpacing: -0.2,
+    lineHeight: 21,
   },
   subtitle: {
     color: 'rgba(241, 245, 249, 0.88)',
-    fontSize: 13,
+    fontSize: 12,
     fontWeight: '500',
-    marginTop: 5,
-    lineHeight: 18,
+    marginTop: 4,
+    lineHeight: 16,
   },
-  bottomRow: { gap: 10 },
+  bottomRow: { gap: 8 },
   meta: {
     color: 'rgba(203, 213, 225, 0.92)',
     fontWeight: '600',
-    fontSize: 12,
+    fontSize: 11,
     letterSpacing: 0.1,
   },
   button: {
-    alignSelf: 'flex-start',
-    backgroundColor: 'rgba(255,255,255,0.12)',
-    borderRadius: 999,
-    paddingHorizontal: 14,
-    paddingVertical: 10,
+    alignSelf: 'stretch',
+    backgroundColor: 'rgba(255,255,255,0.16)',
+    borderRadius: 9,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
     borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.28)',
+    borderColor: 'rgba(255,255,255,0.26)',
+    alignItems: 'center',
   },
   buttonPressed: {
     backgroundColor: 'rgba(255,255,255,0.18)',
@@ -193,7 +219,24 @@ const styles = StyleSheet.create({
   buttonText: {
     color: '#fff',
     fontWeight: '700',
-    fontSize: 13,
+    fontSize: 12,
     letterSpacing: 0.2,
+  },
+  infoFab: {
+    position: 'absolute',
+    top: 10,
+    right: 10,
+    zIndex: 4,
+    width: 36,
+    height: 36,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: 'rgba(15, 23, 42, 0.45)',
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.22)',
+  },
+  infoFabPressed: {
+    backgroundColor: 'rgba(15, 23, 42, 0.62)',
   },
 });

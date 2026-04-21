@@ -10,17 +10,26 @@ function requireAuth() {
       const sub = authService.verifyAccessToken(bearer);
       if (sub) {
         req.circleUserId = sub;
+        setImmediate(() => {
+          authService.touchProfileLastActiveThrottled(sub).catch((e) => console.warn('[presence]', e?.message || e));
+        });
         return next();
       }
       // Continuity fallback for legacy clients carrying user id header.
       if (legacy && legacy.length >= 8) {
         req.circleUserId = legacy;
+        setImmediate(() => {
+          authService.touchProfileLastActiveThrottled(legacy).catch((e) => console.warn('[presence]', e?.message || e));
+        });
         return next();
       }
       return res.status(401).json({ ok: false, error: 'invalid_token' });
     }
     if (legacy && legacy.length >= 8) {
       req.circleUserId = legacy;
+      setImmediate(() => {
+        authService.touchProfileLastActiveThrottled(legacy).catch((e) => console.warn('[presence]', e?.message || e));
+      });
       return next();
     }
     return res.status(401).json({ ok: false, error: 'unauthorized' });

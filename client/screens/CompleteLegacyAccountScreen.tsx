@@ -3,6 +3,7 @@ import { KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 
+import { useAppUiLocale } from '../contexts/AppUiLocaleContext';
 import { useAuthStore, setAuthSession } from '../hooks/useAuthStore';
 import { completeLegacyAccount } from '../lib/authApi';
 import { loadStoredAuth, saveAuthBundle } from '../lib/circleSession';
@@ -13,6 +14,7 @@ type Props = {
 
 export default function CompleteLegacyAccountScreen({ onDone }: Props) {
   const { session } = useAuthStore();
+  const { t } = useAppUiLocale();
   const [displayName, setDisplayName] = useState(session?.displayName || '');
   const [email, setEmail] = useState(session?.email || '');
   const [password, setPassword] = useState('');
@@ -22,9 +24,9 @@ export default function CompleteLegacyAccountScreen({ onDone }: Props) {
   const submit = useCallback(async () => {
     if (!session?.accessToken || !session.userId) return;
     setError(null);
-    if (displayName.trim().length < 2) return setError('Display name must be at least 2 characters.');
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) return setError('Enter a valid email.');
-    if (password.length < 8) return setError('Password must be at least 8 characters.');
+    if (displayName.trim().length < 2) return setError(t('legacy.error.displayName'));
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) return setError(t('legacy.error.email'));
+    if (password.length < 8) return setError(t('legacy.error.password'));
     setBusy(true);
     try {
       await completeLegacyAccount(session.accessToken, {
@@ -60,21 +62,21 @@ export default function CompleteLegacyAccountScreen({ onDone }: Props) {
     } finally {
       setBusy(false);
     }
-  }, [displayName, email, onDone, password, session]);
+  }, [displayName, email, onDone, password, session, t]);
 
   return (
     <SafeAreaView style={styles.safe} edges={['top', 'bottom']}>
       <StatusBar style="light" />
       <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
         <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
-          <Text style={styles.title}>Complete your account</Text>
-          <Text style={styles.sub}>Finish setup to protect your legacy account and keep data continuity.</Text>
+          <Text style={styles.title}>{t('legacy.title')}</Text>
+          <Text style={styles.sub}>{t('legacy.sub')}</Text>
           {error ? <Text style={styles.err}>{error}</Text> : null}
-          <TextInput style={styles.input} value={displayName} onChangeText={setDisplayName} placeholder="Display name" placeholderTextColor="#94a3b8" />
-          <TextInput style={styles.input} value={email} onChangeText={setEmail} placeholder="Email" placeholderTextColor="#94a3b8" autoCapitalize="none" />
-          <TextInput style={styles.input} value={password} onChangeText={setPassword} placeholder="Create password" placeholderTextColor="#94a3b8" secureTextEntry />
+          <TextInput style={styles.input} value={displayName} onChangeText={setDisplayName} placeholder={t('legacy.displayName')} placeholderTextColor="#94a3b8" />
+          <TextInput style={styles.input} value={email} onChangeText={setEmail} placeholder={t('legacy.email')} placeholderTextColor="#94a3b8" autoCapitalize="none" />
+          <TextInput style={styles.input} value={password} onChangeText={setPassword} placeholder={t('legacy.password')} placeholderTextColor="#94a3b8" secureTextEntry />
           <Pressable style={styles.btn} onPress={() => void submit()} disabled={busy}>
-            <Text style={styles.btnText}>{busy ? 'Saving...' : 'Complete account'}</Text>
+            <Text style={styles.btnText}>{busy ? t('legacy.saving') : t('legacy.complete')}</Text>
           </Pressable>
         </ScrollView>
       </KeyboardAvoidingView>
@@ -98,6 +100,12 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingVertical: 12,
     marginBottom: 10,
+    ...Platform.select({
+      web: {
+        outlineStyle: 'none',
+      },
+      default: null,
+    }),
   },
   btn: { marginTop: 8, backgroundColor: '#5E5CE6', borderRadius: 12, paddingVertical: 14, alignItems: 'center' },
   btnText: { color: '#fff', fontWeight: '800', fontSize: 15 },

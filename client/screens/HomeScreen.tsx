@@ -12,6 +12,7 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import CircleCard from '../components/CircleCard';
+import { useAppUiLocale } from '../contexts/AppUiLocaleContext';
 import { joinCircleApi, type DiscoverCircle } from '../lib/circleSpacesApi';
 import { ensureSession } from '../lib/circleSession';
 import { fetchHomeApi } from '../lib/homeApi';
@@ -29,6 +30,7 @@ function formatCount(n: number) {
 }
 
 export default function HomeScreen({ darkMode = false, onOpenCircle }: Props) {
+  const { t } = useAppUiLocale();
   const [userId, setUserId] = useState<string | null>(null);
   const [items, setItems] = useState<DiscoverCircle[]>([]);
   const [refreshing, setRefreshing] = useState(false);
@@ -116,15 +118,15 @@ export default function HomeScreen({ darkMode = false, onOpenCircle }: Props) {
         contentContainerStyle={styles.scroll}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} />}
       >
-        <Text style={[styles.title, darkMode && styles.titleDark]}>Discover Circles</Text>
+        <Text style={[styles.title, darkMode && styles.titleDark]}>{t('home.title')}</Text>
         <Text style={[styles.sub, darkMode && styles.subDark]}>
-          Join active communities and open Circle chats instantly.
+          {t('home.sub')}
         </Text>
 
         <TextInput
           value={search}
           onChangeText={setSearch}
-          placeholder="Search circles (music, gaming, AI...)"
+          placeholder={t('home.searchPlaceholder')}
           placeholderTextColor="#94a3b8"
           style={[styles.search, darkMode && styles.searchDark]}
           onSubmitEditing={() => void onRefresh()}
@@ -137,30 +139,35 @@ export default function HomeScreen({ darkMode = false, onOpenCircle }: Props) {
           </View>
         ) : null}
 
-        {bootLoading
-          ? Array.from({ length: 3 }).map((_, idx) => (
+        {bootLoading ? (
+          <View style={styles.circleGrid}>
+            {Array.from({ length: 4 }).map((_, idx) => (
               <View key={`sk-${idx}`} style={styles.skeletonCard}>
                 <View style={styles.skeletonTitle} />
                 <View style={styles.skeletonSub} />
                 <View style={styles.skeletonBtn} />
               </View>
-            ))
-          : null}
-
-        {list.length === 0 ? (
-          <View style={styles.centerBox}>
-            <Text style={[styles.empty, darkMode && styles.emptyDark]}>No circles found.</Text>
+            ))}
           </View>
         ) : null}
 
-        {list.map((c) => (
-          <CircleCard
-            key={c.circleId}
-            item={c}
-            joining={joiningId === c.circleId}
-            onOpen={() => void handleJoinOrOpen(c)}
-          />
-        ))}
+        {list.length === 0 ? (
+          <View style={styles.centerBox}>
+            <Text style={[styles.empty, darkMode && styles.emptyDark]}>{t('home.empty')}</Text>
+          </View>
+        ) : null}
+
+        <View style={styles.circleGrid}>
+          {list.map((c) => (
+            <View key={c.circleId} style={styles.circleCell}>
+              <CircleCard
+                item={c}
+                joining={joiningId === c.circleId}
+                onOpen={() => void handleJoinOrOpen(c)}
+              />
+            </View>
+          ))}
+        </View>
       </ScrollView>
     </SafeAreaView>
   );
@@ -202,9 +209,19 @@ const styles = StyleSheet.create({
     marginBottom: 12,
   },
   errText: { color: '#991b1b', fontWeight: '600' },
+  circleGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'space-between',
+  },
+  circleCell: {
+    width: '48%',
+    minWidth: 0,
+  },
   skeletonCard: {
-    height: 212,
-    borderRadius: 20,
+    width: '48%',
+    aspectRatio: 4 / 5,
+    borderRadius: 16,
     borderWidth: 1,
     borderColor: 'rgba(255,255,255,0.12)',
     backgroundColor: '#0f172a',

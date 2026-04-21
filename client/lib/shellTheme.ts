@@ -26,6 +26,8 @@ export type ShellTheme = {
   listRowBg: string;
   listRowPressed: string;
   listRowBorder: string;
+  /** Ring around row / header chat avatars: light = dark edge, dark = light edge. */
+  listAvatarBorder: string;
   avatarFallbackBg: string;
   avatarFallbackText: string;
   errorBg: string;
@@ -149,6 +151,7 @@ function light(): ShellTheme {
     listRowBg: '#ffffff',
     listRowPressed: '#f1f5f9',
     listRowBorder: 'rgba(15, 23, 42, 0.08)',
+    listAvatarBorder: 'rgba(15, 23, 42, 0.42)',
     avatarFallbackBg: 'rgba(94, 92, 230, 0.12)',
     avatarFallbackText: '#4338ca',
     errorBg: '#fef2f2',
@@ -256,7 +259,8 @@ function dark(): ShellTheme {
     accentFg: '#ffffff',
     border: 'rgba(255, 255, 255, 0.12)',
     borderSubtle: 'rgba(148, 163, 184, 0.2)',
-    surface: '#0b1220',
+    /** Match `bg` so list/chat canvases are not a separate blue-gray slab (#0b1220). */
+    surface: '#000000',
     surface2: '#0f172a',
     elevated: '#111827',
     inputBg: 'rgba(15, 23, 42, 0.85)',
@@ -268,15 +272,16 @@ function dark(): ShellTheme {
     segmentThumbBorder: 'rgba(148, 163, 184, 0.35)',
     segmentLabel: '#94a3b8',
     segmentLabelActive: '#f8fafc',
-    listRowBg: '#0b1220',
+    listRowBg: '#000000',
     listRowPressed: '#111827',
     listRowBorder: 'rgba(148, 163, 184, 0.18)',
+    listAvatarBorder: 'rgba(255, 255, 255, 0.92)',
     avatarFallbackBg: 'rgba(94, 92, 230, 0.22)',
     avatarFallbackText: '#e0e7ff',
     errorBg: 'rgba(127, 29, 29, 0.35)',
     errorBorder: 'rgba(248, 113, 113, 0.45)',
     errorText: '#fecaca',
-    emptyBg: '#0b1220',
+    emptyBg: '#000000',
     emptyBorder: 'rgba(148, 163, 184, 0.28)',
     emptyText: '#94a3b8',
     skeletonLine: 'rgba(30, 41, 59, 0.95)',
@@ -302,7 +307,7 @@ function dark(): ShellTheme {
     dropsTabBorderActive: 'rgba(99, 102, 241, 0.65)',
     dropsTabText: '#cbd5e1',
     dropsTabTextActive: '#eef2ff',
-    dropCardBg: '#0b1220',
+    dropCardBg: '#000000',
     dropCardBorder: 'rgba(148, 163, 184, 0.3)',
     dropCardAvatarBg: '#1e293b',
     dropCardAvatarText: '#e2e8f0',

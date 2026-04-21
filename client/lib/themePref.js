@@ -5,15 +5,17 @@ const THEME_KEY = 'circle_theme_v1';
 export async function loadThemePref() {
   try {
     const v = await AsyncStorage.getItem(THEME_KEY);
-    return v === 'dark' ? 'dark' : 'light';
+    if (v === 'light' || v === 'dark' || v === 'system') return v;
+    return 'system';
   } catch {
-    return 'light';
+    return 'system';
   }
 }
 
 export async function saveThemePref(theme) {
   try {
-    await AsyncStorage.setItem(THEME_KEY, theme === 'dark' ? 'dark' : 'light');
+    const next = theme === 'light' || theme === 'dark' || theme === 'system' ? theme : 'system';
+    await AsyncStorage.setItem(THEME_KEY, next);
   } catch {
     /* ignore local storage errors */
   }

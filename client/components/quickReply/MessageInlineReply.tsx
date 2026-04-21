@@ -12,6 +12,7 @@ import {
 
 import type { MessageReplyTo } from '../../lib/replyTypes';
 import { replyAuthorLabel } from '../../lib/replyPreviewFromMessage';
+import { MentionTextParts } from '../MentionTextParts';
 import { sanitizePublicMediaUrl } from '../../lib/sanitizeMediaUrl';
 
 const THUMB = 28;
@@ -31,6 +32,7 @@ type Props = {
   bubbleVariant?: 'incoming' | 'outgoing';
   /** Tighter spacing when followed by voice/media in the same bubble */
   dense?: boolean;
+  onMentionPress?: (mentionWithAt: string) => void;
 };
 
 function InlineThumb({ uri, messageId }: { uri: string; messageId: string }) {
@@ -78,6 +80,7 @@ export function MessageInlineReply({
   onPressOrig,
   bubbleVariant = 'incoming',
   dense = false,
+  onMentionPress,
 }: Props) {
   const who = replyAuthorLabel(reply, currentUserId);
   const isImage = reply.kind === 'image';
@@ -128,7 +131,8 @@ export function MessageInlineReply({
             numberOfLines={1}
             ellipsizeMode="tail"
           >
-            {isVoice ? `Voice: ${snippet}` : isVideo ? `Video: ${snippet}` : snippet}
+            {isVoice ? 'Voice: ' : isVideo ? 'Video: ' : ''}
+            <MentionTextParts text={snippet} isOutgoing={outgoing} onMentionPress={onMentionPress} />
           </Text>
         </View>
       </View>

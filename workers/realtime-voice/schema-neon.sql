@@ -4,6 +4,8 @@ CREATE TABLE IF NOT EXISTS voice_realtime_sessions (
   title TEXT,
   circle_id TEXT,
   host_user_id TEXT NOT NULL,
+  peer_user_id TEXT,
+  call_kind TEXT NOT NULL DEFAULT 'circle',
   started_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   ended_at TIMESTAMPTZ,
   participant_count INT NOT NULL DEFAULT 0

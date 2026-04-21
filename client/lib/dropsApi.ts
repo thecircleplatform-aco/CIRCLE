@@ -1,7 +1,12 @@
 import { sessionHeaders } from './circleSession';
-import { circleApiBaseUrl } from './voiceSend';
+import { apiErrorOrHttpFallback } from './apiUserFacingError';
+import { circleApiBaseUrl } from './circleApiEnv';
 
-export type DropFeedMode = 'for_you' | 'following' | 'latest';
+export type DropFeedMode = 'for_you' | 'circling' | 'following' | 'latest' | 'trending';
+
+export type DropPostType = 'text' | 'image' | 'carousel' | 'question' | 'poll' | 'link' | 'video';
+
+export type DropPostPayload = Record<string, unknown>;
 
 export type DropPost = {
   id: string;
@@ -24,7 +29,15 @@ export type DropPost = {
   likedByMe: boolean;
   savedByMe: boolean;
   authorFollowedByMe: boolean;
+  authorCircledByMe: boolean;
   topic: string;
+  postType: DropPostType;
+  payload: DropPostPayload;
+  detectedTopics: string[];
+  reachState: string;
+  viewCount: number;
+  aiRiskScore: number;
+  videoDurationMs: number | null;
 };
 
 export type DropReply = {
@@ -48,6 +61,48 @@ function asObj(v: unknown): Record<string, unknown> {
   return v && typeof v === 'object' ? (v as Record<string, unknown>) : {};
 }
 
+function mapDropPost(r: Record<string, unknown>): DropPost {
+  const payloadRaw = r.payload;
+  const payload =
+    payloadRaw && typeof payloadRaw === 'object' && !Array.isArray(payloadRaw)
+      ? (payloadRaw as DropPostPayload)
+      : {};
+  const topicsRaw = r.detectedTopics;
+  const detectedTopics = Array.isArray(topicsRaw) ? topicsRaw.map((t) => String(t)) : [];
+  const circled = Boolean(r.authorCircledByMe ?? r.authorFollowedByMe);
+  return {
+    id: String(r.id ?? ''),
+    authorUserId: String(r.authorUserId ?? ''),
+    authorName: String(r.authorName ?? 'Circle user'),
+    authorAvatarUrl: r.authorAvatarUrl != null ? String(r.authorAvatarUrl) : null,
+    circleId: r.circleId != null ? String(r.circleId) : null,
+    circleSlug: String(r.circleSlug ?? 'public'),
+    circleTitle: String(r.circleTitle ?? 'Public Profile'),
+    visibility: r.visibility === 'public' ? 'public' : 'circle',
+    text: String(r.text ?? ''),
+    originalText: String(r.originalText ?? r.text ?? ''),
+    imageUrl: r.imageUrl != null ? String(r.imageUrl) : null,
+    videoUrl: r.videoUrl != null ? String(r.videoUrl) : null,
+    languageCode: String(r.languageCode ?? 'en'),
+    createdAt: Number(r.createdAt ?? 0),
+    likeCount: Number(r.likeCount ?? 0),
+    replyCount: Number(r.replyCount ?? 0),
+    redropCount: Number(r.redropCount ?? 0),
+    likedByMe: Boolean(r.likedByMe),
+    savedByMe: Boolean(r.savedByMe),
+    authorFollowedByMe: circled,
+    authorCircledByMe: circled,
+    topic: String(r.topic ?? 'general'),
+    postType: (String(r.postType ?? 'text') as DropPostType) || 'text',
+    payload,
+    detectedTopics,
+    reachState: String(r.reachState ?? 'normal'),
+    viewCount: Number(r.viewCount ?? 0),
+    aiRiskScore: Number(r.aiRiskScore ?? 0),
+    videoDurationMs: r.videoDurationMs != null ? Number(r.videoDurationMs) : null,
+  };
+}
+
 export async function fetchDropsFeed(
   userId: string,
   opts?: { mode?: DropFeedMode; topic?: string; cursor?: string | null; limit?: number }
@@ -63,50 +118,31 @@ export async function fetchDropsFeed(
     headers: sessionHeaders(userId),
   });
   const data = asObj(await res.json().catch(() => ({})));
-  if (!res.ok) throw new Error(String(data.error || `drops_feed HTTP ${res.status}`));
+  if (!res.ok)
+    throw new Error(
+      apiErrorOrHttpFallback(typeof data.error === 'string' ? data.error : undefined, `drops_feed HTTP ${res.status}`)
+    );
   const rows = Array.isArray(data.items) ? data.items : [];
   return {
-    items: rows.map((row) => {
-      const r = asObj(row);
-      return {
-        id: String(r.id ?? ''),
-        authorUserId: String(r.authorUserId ?? ''),
-        authorName: String(r.authorName ?? 'Circle user'),
-        authorAvatarUrl: r.authorAvatarUrl != null ? String(r.authorAvatarUrl) : null,
-        circleId: r.circleId != null ? String(r.circleId) : null,
-        circleSlug: String(r.circleSlug ?? 'public'),
-        circleTitle: String(r.circleTitle ?? 'Public Profile'),
-        visibility: r.visibility === 'public' ? 'public' : 'circle',
-        text: String(r.text ?? ''),
-        originalText: String(r.originalText ?? r.text ?? ''),
-        imageUrl: r.imageUrl != null ? String(r.imageUrl) : null,
-        videoUrl: r.videoUrl != null ? String(r.videoUrl) : null,
-        languageCode: String(r.languageCode ?? 'en'),
-        createdAt: Number(r.createdAt ?? 0),
-        likeCount: Number(r.likeCount ?? 0),
-        replyCount: Number(r.replyCount ?? 0),
-        redropCount: Number(r.redropCount ?? 0),
-        likedByMe: Boolean(r.likedByMe),
-        savedByMe: Boolean(r.savedByMe),
-        authorFollowedByMe: Boolean(r.authorFollowedByMe),
-        topic: String(r.topic ?? 'general'),
-      } satisfies DropPost;
-    }),
+    items: rows.map((row) => mapDropPost(asObj(row))),
     nextCursor: data.nextCursor ? String(data.nextCursor) : null,
   };
 }
 
-export async function createDropApi(
-  userId: string,
-  body: {
-    text?: string;
-    imageUrl?: string | null;
-    videoUrl?: string | null;
-    circleId?: string | null;
-    visibility?: 'circle' | 'public';
-    languageCode?: string;
-  }
-): Promise<{ postId: string }> {
+export type CreateDropBody = {
+  text?: string;
+  imageUrl?: string | null;
+  imageUrls?: string[];
+  videoUrl?: string | null;
+  videoDurationMs?: number | null;
+  circleId?: string | null;
+  visibility?: 'circle' | 'public';
+  languageCode?: string;
+  postType?: DropPostType;
+  payload?: DropPostPayload;
+};
+
+export async function createDropApi(userId: string, body: CreateDropBody): Promise<{ postId: string }> {
   const api = circleApiBaseUrl();
   const res = await fetch(`${api}/api/drops`, {
     method: 'POST',
@@ -114,7 +150,10 @@ export async function createDropApi(
     body: JSON.stringify(body),
   });
   const data = asObj(await res.json().catch(() => ({})));
-  if (!res.ok) throw new Error(String(data.error || `drops_create HTTP ${res.status}`));
+  if (!res.ok)
+    throw new Error(
+      apiErrorOrHttpFallback(typeof data.error === 'string' ? data.error : undefined, `drops_create HTTP ${res.status}`)
+    );
   return { postId: String(data.postId ?? '') };
 }
 
@@ -126,7 +165,10 @@ async function postSimple(userId: string, path: string, body?: Record<string, un
     body: JSON.stringify(body || {}),
   });
   const data = asObj(await res.json().catch(() => ({})));
-  if (!res.ok) throw new Error(String(data.error || `drops_action HTTP ${res.status}`));
+  if (!res.ok)
+    throw new Error(
+      apiErrorOrHttpFallback(typeof data.error === 'string' ? data.error : undefined, `drops_action HTTP ${res.status}`)
+    );
   return data;
 }
 
@@ -148,6 +190,22 @@ export async function replyDropApi(userId: string, postId: string, body: string)
   await postSimple(userId, `/api/drops/${encodeURIComponent(postId)}/reply`, { body });
 }
 
+export async function reportDropApi(
+  userId: string,
+  postId: string,
+  reasonCode: string,
+  details?: string
+): Promise<void> {
+  await postSimple(userId, `/api/drops/${encodeURIComponent(postId)}/report`, {
+    reasonCode,
+    details: details || '',
+  });
+}
+
+export async function voteDropPollApi(userId: string, postId: string, optionId: string): Promise<void> {
+  await postSimple(userId, `/api/drops/${encodeURIComponent(postId)}/poll-vote`, { optionId });
+}
+
 export async function fetchDropReplies(userId: string, postId: string, limit = 80): Promise<DropReply[]> {
   const api = circleApiBaseUrl();
   const res = await fetch(
@@ -155,7 +213,10 @@ export async function fetchDropReplies(userId: string, postId: string, limit = 8
     { headers: sessionHeaders(userId) }
   );
   const data = asObj(await res.json().catch(() => ({})));
-  if (!res.ok) throw new Error(String(data.error || `drops_replies HTTP ${res.status}`));
+  if (!res.ok)
+    throw new Error(
+      apiErrorOrHttpFallback(typeof data.error === 'string' ? data.error : undefined, `drops_replies HTTP ${res.status}`)
+    );
   const rows = Array.isArray(data.items) ? data.items : [];
   return rows.map((row) => {
     const r = asObj(row);
@@ -170,9 +231,26 @@ export async function fetchDropReplies(userId: string, postId: string, limit = 8
   });
 }
 
+/** Toggle: if already circled, uncircles; otherwise circles. Prefer setCircleCreatorApi for explicit state. */
 export async function toggleDropFollowApi(userId: string, targetUserId: string): Promise<boolean> {
   const out = await postSimple(userId, `/api/drops/follows/${encodeURIComponent(targetUserId)}`);
-  return Boolean(out.following);
+  return Boolean(out.following ?? out.circled);
+}
+
+export async function setCircleCreatorApi(userId: string, targetUserId: string, circled: boolean): Promise<boolean> {
+  const api = circleApiBaseUrl();
+  const path = `/api/users/${encodeURIComponent(targetUserId)}/circle`;
+  const res = await fetch(`${api}${path}`, {
+    method: circled ? 'POST' : 'DELETE',
+    headers: sessionHeaders(userId),
+    body: circled ? JSON.stringify({}) : undefined,
+  });
+  const data = asObj(await res.json().catch(() => ({})));
+  if (!res.ok)
+    throw new Error(
+      apiErrorOrHttpFallback(typeof data.error === 'string' ? data.error : undefined, `circle HTTP ${res.status}`)
+    );
+  return Boolean(data.circled ?? data.following ?? circled);
 }
 
 export async function joinCircleFromDropApi(
@@ -192,7 +270,13 @@ export async function fetchSuggestedCirclesApi(
     headers: sessionHeaders(userId),
   });
   const data = asObj(await res.json().catch(() => ({})));
-  if (!res.ok) throw new Error(String(data.error || `drops_suggestions HTTP ${res.status}`));
+  if (!res.ok)
+    throw new Error(
+      apiErrorOrHttpFallback(
+        typeof data.error === 'string' ? data.error : undefined,
+        `drops_suggestions HTTP ${res.status}`
+      )
+    );
   const rows = Array.isArray(data.items) ? data.items : [];
   return rows.map((row) => {
     const r = asObj(row);

@@ -14,6 +14,7 @@ type Props = {
   avatarGender?: string;
   timestampLabel?: string;
   onPress: (id: string) => void;
+  onAvatarPress?: (id: string) => void;
   isPinned?: boolean;
   isMuted?: boolean;
   onRequestActions?: () => void;
@@ -27,6 +28,7 @@ export function ChatListRow({
   avatarGender,
   timestampLabel,
   onPress,
+  onAvatarPress,
   isPinned = false,
   isMuted = false,
   onRequestActions,
@@ -56,17 +58,40 @@ export function ChatListRow({
       onLongPress={onRequestActions}
       delayLongPress={420}
     >
-      {avatarUrl && !imgFailed ? (
-        <Image
-          source={{ uri: avatarUrl }}
-          style={[styles.avatar, { backgroundColor: theme.skeletonLine }]}
-          onError={() => setImgFailed(true)}
-        />
-      ) : (
-        <View style={[styles.avatarFallback, { backgroundColor: fallbackAvatar.bg }]}>
-          <Text style={[styles.avatarText, { color: fallbackAvatar.fg }]}>{fallbackAvatar.glyph}</Text>
-        </View>
-      )}
+      <Pressable
+        onPress={(e) => {
+          e.stopPropagation();
+          onAvatarPress?.(id);
+        }}
+        disabled={!onAvatarPress}
+        accessibilityRole={onAvatarPress ? 'button' : undefined}
+        accessibilityLabel={onAvatarPress ? `${title} quick actions` : undefined}
+        style={({ pressed }) => [pressed && onAvatarPress ? { opacity: 0.86 } : null]}
+      >
+        {avatarUrl && !imgFailed ? (
+          <Image
+            source={{ uri: avatarUrl }}
+            style={[
+              styles.avatar,
+              {
+                backgroundColor: theme.skeletonLine,
+                borderWidth: 1,
+                borderColor: theme.listAvatarBorder,
+              },
+            ]}
+            onError={() => setImgFailed(true)}
+          />
+        ) : (
+          <View
+            style={[
+              styles.avatarFallback,
+              { backgroundColor: fallbackAvatar.bg, borderWidth: 1, borderColor: theme.listAvatarBorder },
+            ]}
+          >
+            <Text style={[styles.avatarText, { color: fallbackAvatar.fg }]}>{fallbackAvatar.glyph}</Text>
+          </View>
+        )}
+      </Pressable>
       <View style={styles.mid}>
         <View style={styles.titleRow}>
           {isPinned ? <Pin size={14} color={theme.accent} strokeWidth={2.4} style={styles.pinIcon} /> : null}
@@ -122,13 +147,14 @@ const styles = StyleSheet.create({
     paddingVertical: 8,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
-  avatar: { width: 52, height: 52, borderRadius: 26 },
+  avatar: { width: 52, height: 52, borderRadius: 26, overflow: 'hidden' },
   avatarFallback: {
     width: 52,
     height: 52,
     borderRadius: 26,
     alignItems: 'center',
     justifyContent: 'center',
+    overflow: 'hidden',
   },
   avatarText: { fontSize: 16, fontWeight: '800' },
   mid: { flex: 1, minWidth: 0 },

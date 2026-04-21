@@ -1,7 +1,7 @@
 {
   "name": "circle-expo",
   "private": true,
-  "description": "Run scripts from repo root — they forward into /client where the Expo app lives.",
+  "description": "Monorepo root. `npm run deploy:fly:web` publishes ONLY the Expo web client (client/) to Fly — same app as mobile, not the API server.",
   "scripts": {
     "start": "npm --prefix client run start",
     "start:clean": "npm --prefix client run start:clean",
@@ -9,6 +9,8 @@
     "start:localhost:clean": "npm --prefix client run start:localhost:clean",
     "web": "npm --prefix client run web",
     "web:clean": "npm --prefix client run web:clean",
+    "web:build": "npm --prefix client run build:web",
+    "deploy:fly:web": "powershell -ExecutionPolicy Bypass -File ./scripts/fly-deploy-web.ps1",
     "android": "npm --prefix client run android",
     "ios": "npm --prefix client run ios"
   }

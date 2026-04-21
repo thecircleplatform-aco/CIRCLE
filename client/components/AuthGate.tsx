@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { BackHandler, Platform } from 'react-native';
 
 import LoginScreen from '../screens/LoginScreen';
@@ -22,6 +22,9 @@ function pushWeb(pathname: string) {
 }
 
 export default function AuthGate({ onAuthenticated }: Props) {
+  const onAuthenticatedRef = useRef(onAuthenticated);
+  onAuthenticatedRef.current = onAuthenticated;
+
   const [phase, setPhase] = useState<AuthPhase>(() => {
     if (Platform.OS !== 'web' || typeof window === 'undefined') return 'login';
     const p = (window.location.pathname || '/').replace(/\/$/, '').toLowerCase();
@@ -58,7 +61,7 @@ export default function AuthGate({ onAuthenticated }: Props) {
           return;
         }
         setPhase('ready');
-        onAuthenticated();
+        onAuthenticatedRef.current();
         return;
       }
       setPhase('login');
@@ -66,7 +69,7 @@ export default function AuthGate({ onAuthenticated }: Props) {
     return () => {
       alive = false;
     };
-  }, [onAuthenticated]);
+  }, []);
 
   useEffect(() => {
     if (Platform.OS !== 'android') return undefined;
@@ -108,7 +111,7 @@ export default function AuthGate({ onAuthenticated }: Props) {
           }
           setPhase('ready');
           pushWeb('/');
-          onAuthenticated();
+          onAuthenticatedRef.current();
         }}
       />
     );
@@ -130,7 +133,7 @@ export default function AuthGate({ onAuthenticated }: Props) {
         onDone={() => {
           setPhase('ready');
           pushWeb('/');
-          onAuthenticated();
+          onAuthenticatedRef.current();
         }}
       />
     );
@@ -153,7 +156,7 @@ export default function AuthGate({ onAuthenticated }: Props) {
         }
         setPhase('ready');
         pushWeb('/');
-        onAuthenticated();
+        onAuthenticatedRef.current();
       }}
     />
   );

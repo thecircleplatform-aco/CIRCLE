@@ -32,6 +32,7 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { AppPreferenceSections } from '../components/AppPreferenceSections';
 import { AutoTranslateSettingsScreen } from '../components/AutoTranslateSettingsScreen';
+import { useAppUiLocale } from '../contexts/AppUiLocaleContext';
 import { useAuthStore, setAuthSession } from '../hooks/useAuthStore';
 import { updateProfile } from '../lib/authApi';
 import { loadStoredAuth, saveAuthBundle } from '../lib/circleSession';
@@ -40,7 +41,7 @@ import { APP_UI_STAMP } from '../lib/appUiStamp';
 import { getShellTheme, type ShellTheme } from '../lib/shellTheme';
 import { clearAppCacheData, fetchSentMedia, permanentlyDeleteSentMedia, type SentMediaItem } from '../lib/storageManagerApi';
 import { avatarStyleForGender } from '../lib/userGender';
-import { circleApiBaseUrl } from '../lib/voiceSend';
+import { circleApiBaseUrl, circleApiUrlLooksLocalDev } from '../lib/circleApiEnv';
 
 export type SettingsScreenProps = {
   onBack: () => void;
@@ -49,8 +50,10 @@ export type SettingsScreenProps = {
   onSignOut?: () => void | Promise<void>;
   translationLanguageLabel?: string;
   autoTranslateEnabled?: boolean;
+  powerSavingEnabled?: boolean;
   onOpenTranslationLanguagePicker?: () => void;
   onToggleAutoTranslate?: (enabled: boolean) => void;
+  onTogglePowerSaving?: (enabled: boolean) => void;
   /** Leave chat (home shell) and open the You tab for privacy, notifications, account center, etc. */
   onOpenYouTab?: () => void;
 };
@@ -144,11 +147,14 @@ export default function SettingsScreen({
   onSignOut,
   translationLanguageLabel = 'English',
   autoTranslateEnabled = true,
+  powerSavingEnabled = false,
   onOpenTranslationLanguagePicker,
   onToggleAutoTranslate,
+  onTogglePowerSaving,
   onOpenYouTab,
 }: SettingsScreenProps) {
   const theme = useMemo(() => getShellTheme(darkMode ? 'dark' : 'light'), [darkMode]);
+  const { t } = useAppUiLocale();
   const { session } = useAuthStore();
   const [storedName, setStoredName] = useState<string | null>(null);
   const [storedCircleId, setStoredCircleId] = useState<string | null>(null);
@@ -189,28 +195,28 @@ export default function SettingsScreen({
 
   const apiUrl = circleApiBaseUrl();
 
-  const heroSubtitle = email || circleId || 'Guest session';
+  const heroSubtitle = email || circleId || t('settings.guestSession');
 
   const copyCircleId = useCallback(async () => {
     if (!circleId) return;
     try {
       await Clipboard.setStringAsync(circleId);
-      Alert.alert('Copied', 'Circle ID copied to clipboard.');
+      Alert.alert(t('settings.copiedTitle'), t('settings.copiedBody'));
     } catch {
-      Alert.alert('Copy', 'Could not copy.');
+      Alert.alert(t('settings.copyFailTitle'), t('settings.copyFailBody'));
     }
-  }, [circleId]);
+  }, [circleId, t]);
 
   const confirmSignOut = useCallback(() => {
     if (!onSignOut) return;
     const run = () => {
       void Promise.resolve(onSignOut()).catch(() => {});
     };
-    Alert.alert('Sign out', 'You will need to sign in again to use this account on this device.', [
-      { text: 'Cancel', style: 'cancel' },
-      { text: 'Sign out', style: 'destructive', onPress: run },
+    Alert.alert(t('settings.signOutConfirmTitle'), t('settings.signOutConfirmBody'), [
+      { text: t('settings.cancel'), style: 'cancel' },
+      { text: t('settings.signOut'), style: 'destructive', onPress: run },
     ]);
-  }, [onSignOut]);
+  }, [onSignOut, t]);
 
   const saveAvatarToProfile = useCallback(
     async (nextAvatarUrl: string) => {
@@ -256,13 +262,13 @@ export default function SettingsScreen({
       if (!picked) return;
       const uploaded = await compressAndUploadPickedImage(picked.uri, picked.width, picked.height);
       await saveAvatarToProfile(uploaded.publicUrl);
-      Alert.alert('Profile photo', 'Profile photo updated.');
+      Alert.alert(t('settings.profilePhotoTitle'), t('settings.profilePhotoUpdated'));
     } catch (e) {
-      Alert.alert('Profile photo', e instanceof Error ? e.message : String(e));
+      Alert.alert(t('settings.profilePhotoTitle'), e instanceof Error ? e.message : String(e));
     } finally {
       setSavingAvatar(false);
     }
-  }, [saveAvatarToProfile, savingAvatar]);
+  }, [saveAvatarToProfile, savingAvatar, t]);
 
   const reloadSentMedia = useCallback(async () => {
     const activeUserId = session?.userId;
@@ -272,11 +278,11 @@ export default function SettingsScreen({
       const list = await fetchSentMedia(activeUserId, 'image');
       setMediaItems(list);
     } catch (e) {
-      Alert.alert('Storage', e instanceof Error ? e.message : String(e));
+      Alert.alert(t('settings.storage'), e instanceof Error ? e.message : String(e));
     } finally {
       setLoadingMedia(false);
     }
-  }, [session?.userId]);
+  }, [session?.userId, t]);
 
   useEffect(() => {
     void reloadSentMedia();
@@ -284,36 +290,36 @@ export default function SettingsScreen({
 
   const clearLocalCache = useCallback(() => {
     if (clearingCache) return;
-    Alert.alert('Clear app cache', 'This clears local cached images and temporary app data.', [
-      { text: 'Cancel', style: 'cancel' },
+    Alert.alert(t('settings.clearCacheConfirmTitle'), t('settings.clearCacheConfirmBody'), [
+      { text: t('settings.cancel'), style: 'cancel' },
       {
-        text: 'Clear cache',
+        text: t('settings.clearCacheAction'),
         style: 'destructive',
         onPress: () => {
           setClearingCache(true);
           void clearAppCacheData()
             .then(() => {
-              Alert.alert('Cache cleared', 'Local cache has been cleared.');
+              Alert.alert(t('settings.cacheClearedTitle'), t('settings.cacheClearedBody'));
             })
             .catch((e) => {
-              Alert.alert('Storage', e instanceof Error ? e.message : String(e));
+              Alert.alert(t('settings.storage'), e instanceof Error ? e.message : String(e));
             })
             .finally(() => setClearingCache(false));
         },
       },
     ]);
-  }, [clearingCache]);
+  }, [clearingCache, t]);
 
   const deleteMediaItem = useCallback(
     (item: SentMediaItem) => {
       if (!session?.userId || deletingMediaId) return;
       Alert.alert(
-        'Delete media',
-        'This will permanently remove this media from your chats and storage. This action cannot be undone.',
+        t('settings.deleteMediaTitle'),
+        t('settings.deleteMediaBody'),
         [
-          { text: 'Cancel', style: 'cancel' },
+          { text: t('settings.cancel'), style: 'cancel' },
           {
-            text: 'Delete permanently',
+            text: t('settings.deletePermanently'),
             style: 'destructive',
             onPress: () => {
               setDeletingMediaId(item.messageId);
@@ -322,7 +328,7 @@ export default function SettingsScreen({
                   setMediaItems((prev) => prev.filter((m) => m.messageId !== item.messageId));
                 })
                 .catch((e) => {
-                  Alert.alert('Storage', e instanceof Error ? e.message : String(e));
+                  Alert.alert(t('settings.storage'), e instanceof Error ? e.message : String(e));
                 })
                 .finally(() => setDeletingMediaId(null));
             },
@@ -330,7 +336,7 @@ export default function SettingsScreen({
         ]
       );
     },
-    [session?.userId, deletingMediaId]
+    [session?.userId, deletingMediaId, t]
   );
 
   const cardWrap = useMemo(
@@ -351,8 +357,8 @@ export default function SettingsScreen({
       onOpenYouTab();
       return;
     }
-    Alert.alert('You tab', 'Open the You tab in the bottom bar for privacy, notifications, and account tools.');
-  }, [onOpenYouTab]);
+    Alert.alert(t('settings.youTabTitle'), t('settings.youTabBody'));
+  }, [onOpenYouTab, t]);
 
   const appVersion = Constants.nativeAppVersion || Constants.expoConfig?.version || '1.0.0';
 
@@ -372,11 +378,11 @@ export default function SettingsScreen({
           style={({ pressed }) => [styles.backBtn, pressed && { opacity: 0.7 }]}
           onPress={onBack}
           accessibilityRole="button"
-          accessibilityLabel="Back to chat"
+          accessibilityLabel={t('settings.backToChat')}
         >
           <ArrowLeft color={theme.icon} size={24} strokeWidth={2.2} />
         </Pressable>
-        <Text style={[styles.topTitle, { color: theme.text }]}>Settings</Text>
+        <Text style={[styles.topTitle, { color: theme.text }]}>{t('settings.title')}</Text>
         <View style={styles.topBarSpacer} />
       </View>
 
@@ -411,11 +417,11 @@ export default function SettingsScreen({
           </Pressable>
           <Text style={[styles.heroName, { color: theme.text }]}>{displayName}</Text>
           <Text style={[styles.heroMeta, { color: theme.textMuted }]} numberOfLines={2}>
-            {savingAvatar ? 'Uploading…' : heroSubtitle}
+            {savingAvatar ? t('settings.uploading') : heroSubtitle}
           </Text>
         </View>
 
-        <Text style={[styles.uiStamp, { color: theme.textMuted }]}>UI {APP_UI_STAMP} · chat settings</Text>
+        <Text style={[styles.uiStamp, { color: theme.textMuted }]}>UI {APP_UI_STAMP} · {t('settings.uiStamp')}</Text>
 
         <Text style={[styles.sectionLabel, { color: theme.accent }]}>Your Circle</Text>
         <View style={cardWrap}>
@@ -426,8 +432,8 @@ export default function SettingsScreen({
                 <Camera size={20} color={theme.accentFg} strokeWidth={2.2} />
               </Squircle>
             }
-            title="Profile photo"
-            subtitle={signedIn ? (savingAvatar ? 'Uploading…' : 'Change or upload your picture') : 'Sign in to update'}
+            title={t('settings.profilePhoto')}
+            subtitle={signedIn ? (savingAvatar ? t('settings.uploading') : t('settings.profilePhotoChange')) : t('settings.profilePhotoSignIn')}
             onPress={signedIn ? () => void onPickProfilePhoto() : undefined}
             disabled={savingAvatar || !signedIn}
           />
@@ -438,7 +444,7 @@ export default function SettingsScreen({
                 <UserRound size={20} color="#eef2ff" strokeWidth={2.2} />
               </Squircle>
             }
-            title="Display name"
+            title={t('settings.displayName')}
             subtitle={displayName}
           />
           {circleId ? (
@@ -449,7 +455,7 @@ export default function SettingsScreen({
                   <Copy size={20} color="#f0f9ff" strokeWidth={2.2} />
                 </Squircle>
               }
-              title="Circle ID"
+              title={t('settings.circleId')}
               subtitle={circleId}
               onPress={() => void copyCircleId()}
               isLast={!email}
@@ -463,14 +469,14 @@ export default function SettingsScreen({
                   <Mail size={20} color="#ecfdf5" strokeWidth={2.2} />
                 </Squircle>
               }
-              title="Email"
+              title={t('settings.email')}
               subtitle={email}
               isLast
               right={
                 verified ? (
-                  <Text style={styles.verifiedPill}>Verified</Text>
+                  <Text style={styles.verifiedPill}>{t('settings.verified')}</Text>
                 ) : (
-                  <Text style={[styles.unverifiedPill, { color: theme.textSecondary }]}>Pending</Text>
+                  <Text style={[styles.unverifiedPill, { color: theme.textSecondary }]}>{t('settings.pending')}</Text>
                 )
               }
             />
@@ -482,8 +488,8 @@ export default function SettingsScreen({
                   <UserRound size={20} color="#f8fafc" strokeWidth={2.2} />
                 </Squircle>
               }
-              title="Account"
-              subtitle="Guest session — register for a Circle ID and email."
+              title={t('settings.account')}
+              subtitle={t('settings.accountGuestSub')}
               isLast
             />
           )}
@@ -493,6 +499,8 @@ export default function SettingsScreen({
           theme={theme}
           variant="chat"
           translationLanguageLabel={translationLanguageLabel}
+          powerSavingEnabled={powerSavingEnabled}
+          onTogglePowerSaving={onTogglePowerSaving}
           onOpenTranslationLanguagePicker={onOpenTranslationLanguagePicker}
           onPrivacyNavigate={goYouOrHint}
           onNotificationsNavigate={goYouOrHint}
@@ -501,7 +509,7 @@ export default function SettingsScreen({
           onDataStorageNavigate={openStorageManagerSection}
         />
 
-        <Text style={[styles.sectionLabel, { color: theme.accent }]}>Appearance</Text>
+        <Text style={[styles.sectionLabel, { color: theme.accent }]}>{t('settings.appearance')}</Text>
         <View style={cardWrap}>
           <SettingRow
             theme={theme}
@@ -510,8 +518,8 @@ export default function SettingsScreen({
                 <Palette size={20} color="#fffbeb" strokeWidth={2.2} />
               </Squircle>
             }
-            title="Theme"
-            subtitle={darkMode ? 'Dark appearance' : 'Light appearance'}
+            title={t('settings.theme')}
+            subtitle={darkMode ? t('settings.themeDark') : t('settings.themeLight')}
             isLast
             right={
               <Switch
@@ -525,7 +533,7 @@ export default function SettingsScreen({
           />
         </View>
 
-        <Text style={[styles.sectionLabel, { color: theme.accent }]}>Connection</Text>
+        <Text style={[styles.sectionLabel, { color: theme.accent }]}>{t('settings.connection')}</Text>
         <View style={cardWrap}>
           <SettingRow
             theme={theme}
@@ -534,13 +542,13 @@ export default function SettingsScreen({
                 <Server size={20} color="#f5f3ff" strokeWidth={2.2} />
               </Squircle>
             }
-            title="API server"
+            title={t('settings.apiServer')}
             subtitle={apiUrl}
             isLast
           />
         </View>
 
-        <Text style={[styles.sectionLabel, { color: theme.accent }]}>Translation</Text>
+        <Text style={[styles.sectionLabel, { color: theme.accent }]}>{t('settings.translation')}</Text>
         <View style={cardWrap}>
           <AutoTranslateSettingsScreen
             theme={theme}
@@ -555,7 +563,7 @@ export default function SettingsScreen({
           style={[styles.sectionLabel, { color: theme.accent }]}
           onLayout={(e) => setStorageSectionY(e.nativeEvent.layout.y)}
         >
-          Storage manager
+          {t('profile.storageTitle')}
         </Text>
         <View style={cardWrap}>
           <SettingRow
@@ -565,8 +573,8 @@ export default function SettingsScreen({
                 <HardDrive size={20} color="#f0f9ff" strokeWidth={2.2} />
               </Squircle>
             }
-            title="Clear app cache"
-            subtitle={clearingCache ? 'Clearing cache…' : 'Clear local cached files and temporary app data'}
+            title={t('profile.clearCache')}
+            subtitle={clearingCache ? t('profile.clearing') : t('profile.clearCacheSub')}
             onPress={clearLocalCache}
             disabled={clearingCache}
             isLast={mediaItems.length === 0}
@@ -575,12 +583,12 @@ export default function SettingsScreen({
           {mediaItems.length > 0 ? (
             <View style={[styles.mediaListWrap, { borderTopColor: theme.borderSubtle }]}>
               <View style={styles.mediaListHeader}>
-                <Text style={[styles.mediaListTitle, { color: theme.text }]}>Media you sent</Text>
+                <Text style={[styles.mediaListTitle, { color: theme.text }]}>{t('profile.mediaSent')}</Text>
                 <Pressable
                   style={({ pressed }) => [styles.reloadMediaBtn, pressed && { opacity: 0.75 }]}
                   onPress={() => void reloadSentMedia()}
                 >
-                  <Text style={[styles.reloadMediaBtnText, { color: theme.accent }]}>Refresh</Text>
+                  <Text style={[styles.reloadMediaBtnText, { color: theme.accent }]}>{t('profile.refresh')}</Text>
                 </Pressable>
               </View>
               {loadingMedia ? <ActivityIndicator size="small" color={theme.accent} /> : null}
@@ -615,8 +623,7 @@ export default function SettingsScreen({
           ) : null}
         </View>
         <Text style={[styles.storageNote, { color: theme.textMuted }]}>
-          Chat text and media are automatically cleaned every 60 days. You can also remove your sent media here at any
-          time.
+          {t('settings.storageNote')}
         </Text>
 
         {signedIn && onSignOut ? (
@@ -631,17 +638,20 @@ export default function SettingsScreen({
             ]}
             onPress={confirmSignOut}
             accessibilityRole="button"
-            accessibilityLabel="Sign out"
+            accessibilityLabel={t('settings.signOut')}
           >
             <LogOut size={20} color="#b91c1c" />
-            <Text style={styles.signOutText}>Sign out</Text>
+            <Text style={styles.signOutText}>{t('settings.signOut')}</Text>
           </Pressable>
         ) : null}
 
         <Text style={[styles.footerNote, { color: theme.textMuted }]}>
           Circle {appVersion} · {Platform.OS}
           {'\n'}
-          Set EXPO_PUBLIC_CIRCLE_API_URL in client/.env if this device cannot reach the server.
+          API: {circleApiBaseUrl()}
+          {circleApiUrlLooksLocalDev()
+            ? `\n${t('settings.localDevHint')}`
+            : ''}
         </Text>
       </ScrollView>
     </SafeAreaView>

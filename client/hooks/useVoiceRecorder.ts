@@ -1,4 +1,4 @@
-import { Audio } from 'expo-av';
+import { Audio } from '../lib/expoAv';
 import * as Haptics from 'expo-haptics';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, AppState, type AppStateStatus, Platform } from 'react-native';

@@ -1,0 +1,921 @@
+import { ChevronLeft, Plus, Search, Send, Smile, Sparkles, Sticker, X } from 'lucide-react-native';
+import React, { useCallback, useMemo, useRef, useState } from 'react';
+import {
+  ActivityIndicator,
+  Alert,
+  Platform,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  useWindowDimensions,
+  View,
+} from 'react-native';
+
+export type AccessoryTabId = 'emoji' | 'eddie' | 'stickers';
+
+export type ChatComposerAccessoryPanelProps = {
+  darkMode?: boolean;
+  /** When false, Eddie coach cannot reach the server. */
+  connected?: boolean;
+  activeTab: AccessoryTabId;
+  onTabChange: (tab: AccessoryTabId) => void;
+  onPickChar: (ch: string) => void;
+  onClose: () => void;
+  /** Eddie uses the last ~100 messages on the server (not posted to chat). */
+  onEddieCoachAsk?: (query: string) => Promise<string>;
+};
+
+/** Curated emoji — enough for a Telegram-like grid without shipping a full emoji font DB. */
+const PICKER_EMOJI = [
+  '😀',
+  '😃',
+  '😄',
+  '😁',
+  '😅',
+  '😂',
+  '🤣',
+  '🥲',
+  '😊',
+  '😇',
+  '🙂',
+  '😉',
+  '😌',
+  '😍',
+  '🥰',
+  '😘',
+  '😗',
+  '😙',
+  '😚',
+  '😋',
+  '😛',
+  '😜',
+  '🤪',
+  '😝',
+  '🤑',
+  '🤗',
+  '🤭',
+  '🤫',
+  '🤔',
+  '🤐',
+  '🤨',
+  '😐',
+  '😑',
+  '😶',
+  '😏',
+  '😒',
+  '🙄',
+  '😬',
+  '🤥',
+  '😌',
+  '😔',
+  '😪',
+  '🤤',
+  '😴',
+  '😷',
+  '🤒',
+  '🤕',
+  '🤢',
+  '🤮',
+  '🤧',
+  '🥵',
+  '🥶',
+  '🥴',
+  '😵',
+  '🤯',
+  '🤠',
+  '🥳',
+  '😎',
+  '🤓',
+  '🧐',
+  '😕',
+  '😟',
+  '🙁',
+  '😮',
+  '😯',
+  '😲',
+  '😳',
+  '🥺',
+  '😦',
+  '😧',
+  '😨',
+  '😰',
+  '😥',
+  '😢',
+  '😭',
+  '😱',
+  '😖',
+  '😣',
+  '😞',
+  '😓',
+  '😩',
+  '😫',
+  '🥱',
+  '😤',
+  '😡',
+  '😠',
+  '🤬',
+  '👍',
+  '👎',
+  '👏',
+  '🙌',
+  '👐',
+  '🤝',
+  '🙏',
+  '💪',
+  '✨',
+  '🔥',
+  '💯',
+  '❤️',
+  '🧡',
+  '💛',
+  '💚',
+  '💙',
+  '💜',
+  '🖤',
+  '💔',
+  '❣️',
+  '💕',
+  '💞',
+  '💓',
+  '💗',
+  '💖',
+  '💘',
+  '💝',
+  '🎉',
+  '🎊',
+  '🎁',
+  '🏆',
+  '⭐',
+  '🌟',
+  '✅',
+  '❌',
+  '⚠️',
+  '📌',
+  '📎',
+  '🎵',
+  '🎶',
+  '📷',
+  '🎬',
+  '✈️',
+  '🚀',
+  '☀️',
+  '🌙',
+  '⚡',
+  '🌈',
+  '☕',
+  '🍕',
+  '🍔',
+  '🎂',
+  '🐱',
+  '🐶',
+  '🦊',
+  '🐻',
+  '🐼',
+  '🦁',
+  '🐸',
+  '🦄',
+];
+
+const EMOJI_GRID_COLS = 5;
+/** Fixed height so ScrollView cannot expand unbounded (esp. web). */
+const PANEL_H = 340;
+const BOTTOM_NAV_H = 54;
+/** Eddie tab: input + send (replaces bottom tab bar). */
+const EDDIE_FOOTER_H = 52;
+const SEARCH_ROW_H = 48;
+const HEADER_H = 78;
+/** Eddie tab: back + title only (no pack strip). */
+const EDDIE_HEADER_H = 52;
+
+type StickerPackId = 'recent' | 'circle';
+
+export function ChatComposerAccessoryPanel({
+  darkMode = false,
+  connected = true,
+  activeTab,
+  onTabChange,
+  onPickChar,
+  onClose,
+  onEddieCoachAsk,
+}: ChatComposerAccessoryPanelProps) {
+  const { width: windowWidth } = useWindowDimensions();
+  const searchInputRef = useRef<TextInput>(null);
+  const eddieInputRef = useRef<TextInput>(null);
+  const eddieCoachInflightRef = useRef(false);
+  const [query, setQuery] = useState('');
+  const [eddieQuestion, setEddieQuestion] = useState('');
+  const [eddieAnswer, setEddieAnswer] = useState('');
+  const [eddieBusy, setEddieBusy] = useState(false);
+  const [eddieErr, setEddieErr] = useState<string | null>(null);
+  const [stickerPack, setStickerPack] = useState<StickerPackId>('recent');
+  const palette = useMemo(
+    () => ({
+      bg: darkMode ? '#1c1c1e' : '#f1f5f9',
+      surface: darkMode ? '#2c2c2e' : '#ffffff',
+      border: darkMode ? 'rgba(255,255,255,0.08)' : 'rgba(148, 163, 184, 0.35)',
+      text: darkMode ? '#f1f5f9' : '#0f172a',
+      muted: darkMode ? '#94a3b8' : '#64748b',
+      tabInactive: darkMode ? '#64748b' : '#64748b',
+      searchBg: darkMode ? '#2c2c2e' : '#e2e8f0',
+      pillBg: darkMode ? 'rgba(255,255,255,0.06)' : 'rgba(255,255,255,0.9)',
+    }),
+    [darkMode]
+  );
+
+  const filteredEmoji = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return PICKER_EMOJI;
+    return PICKER_EMOJI.filter((e) => e.includes(q) || e === q);
+  }, [query]);
+
+  const emojiCellMetrics = useMemo(() => {
+    const gap = 6;
+    const sidePad = 28;
+    const usable = Math.max(260, windowWidth - sidePad);
+    const cellW = Math.floor((usable - gap * (EMOJI_GRID_COLS - 1)) / EMOJI_GRID_COLS);
+    return { gap, cellW: Math.max(42, cellW) };
+  }, [windowWidth]);
+
+  const headerChrome = activeTab === 'eddie' ? EDDIE_HEADER_H : HEADER_H;
+  const searchChrome = activeTab === 'emoji' || activeTab === 'stickers' ? SEARCH_ROW_H : 8;
+  const footerChrome = activeTab === 'eddie' ? EDDIE_FOOTER_H : BOTTOM_NAV_H;
+  const scrollAreaH = PANEL_H - headerChrome - searchChrome - footerChrome - 10;
+
+  const renderEmojiCells = (data: string[], size: 'md' | 'lg', keyPrefix: string) => {
+    const { gap, cellW } = emojiCellMetrics;
+    const fontSize =
+      size === 'lg' ? Math.min(36, Math.round(cellW * 0.72)) : Math.min(28, Math.round(cellW * 0.58));
+    return (
+      <View style={[styles.emojiGrid, { gap }]}>
+        {data.map((ch, i) => (
+          <Pressable
+            key={`${keyPrefix}-${i}-${ch}`}
+            onPress={() => onPickChar(ch)}
+            style={({ pressed }) => [
+              styles.emojiCell,
+              { width: cellW, height: cellW },
+              pressed && { opacity: 0.65 },
+            ]}
+          >
+            <Text style={{ fontSize }}>{ch}</Text>
+          </Pressable>
+        ))}
+      </View>
+    );
+  };
+
+  const onClearSearch = useCallback(() => setQuery(''), []);
+
+  const onAddStickerPack = useCallback(() => {
+    Alert.alert(
+      'Sticker packs',
+      'Browse and install sticker packs from the Circle store will be available in a future update.',
+      [{ text: 'OK' }]
+    );
+  }, []);
+
+  const runEddieCoach = useCallback(async () => {
+    const q = eddieQuestion.trim();
+    if (!q || !onEddieCoachAsk) return;
+    if (!connected) {
+      setEddieErr('Connect to Circle to ask Eddie.');
+      return;
+    }
+    if (eddieCoachInflightRef.current) return;
+    eddieCoachInflightRef.current = true;
+    setEddieBusy(true);
+    setEddieErr(null);
+    try {
+      const text = await onEddieCoachAsk(q);
+      setEddieAnswer(text.trim());
+    } catch (e) {
+      setEddieErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      eddieCoachInflightRef.current = false;
+      setEddieBusy(false);
+    }
+  }, [connected, eddieQuestion, onEddieCoachAsk]);
+
+  const bottomNavItems = useMemo(
+    () =>
+      [
+        { key: 'emoji' as const, tab: 'emoji' as const, label: 'Emoji', Icon: Smile },
+        { key: 'eddie' as const, tab: 'eddie' as const, label: 'Eddie', Icon: Sparkles },
+        { key: 'stickers' as const, tab: 'stickers' as const, label: 'Stickers', Icon: Sticker },
+        { key: 'search' as const, tab: null, label: 'Search', Icon: Search },
+        { key: 'done' as const, tab: null, label: 'Done', Icon: X },
+      ] as const,
+    []
+  );
+
+  const packChip = useCallback(
+    (label: string, selected: boolean, onPress: () => void, isAdd?: boolean) => (
+      <Pressable
+        key={label}
+        onPress={onPress}
+        style={({ pressed }) => [
+          styles.packChip,
+          {
+            borderColor: selected ? palette.text : palette.border,
+            backgroundColor: selected ? palette.pillBg : palette.surface,
+          },
+          pressed && { opacity: 0.78 },
+        ]}
+      >
+        {isAdd ? <Plus size={14} color={palette.muted} strokeWidth={2.4} style={{ marginRight: 4 }} /> : null}
+        <Text
+          style={[styles.packChipLabel, { color: selected ? palette.text : palette.muted }]}
+          numberOfLines={1}
+        >
+          {label}
+        </Text>
+      </Pressable>
+    ),
+    [palette]
+  );
+
+  return (
+    <View
+      style={[
+        styles.wrap,
+        { backgroundColor: palette.bg, borderColor: palette.border, height: PANEL_H, maxHeight: PANEL_H },
+      ]}
+    >
+      <View
+        style={[
+          styles.headerBlock,
+          activeTab === 'eddie' && styles.headerBlockEddie,
+          { borderBottomColor: palette.border },
+        ]}
+      >
+        {activeTab === 'eddie' ? (
+          <View style={styles.eddieHeaderRow}>
+            <Text style={[styles.headerTitleEddieCenter, { color: palette.text }]}>Eddie</Text>
+            <Pressable
+              onPress={() => onTabChange('emoji')}
+              hitSlop={10}
+              accessibilityRole="button"
+              accessibilityLabel="Back to emoji"
+              style={({ pressed }) => [styles.eddieBackBtnAbs, pressed && { opacity: 0.65 }]}
+            >
+              <ChevronLeft size={26} color={palette.text} strokeWidth={2.2} />
+            </Pressable>
+          </View>
+        ) : (
+          <>
+            <Text style={[styles.headerTitle, { color: palette.text }]}>
+              {activeTab === 'emoji' ? 'Emoji' : 'Stickers'}
+            </Text>
+            {activeTab === 'emoji' ? (
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                contentContainerStyle={styles.packStrip}
+                keyboardShouldPersistTaps="handled"
+              >
+                {packChip('Smileys & symbols', true, () => {}, false)}
+                {packChip(
+                  '+ Add pack',
+                  false,
+                  () => {
+                    onAddStickerPack();
+                  },
+                  true
+                )}
+              </ScrollView>
+            ) : null}
+            {activeTab === 'stickers' ? (
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                contentContainerStyle={styles.packStrip}
+                keyboardShouldPersistTaps="handled"
+              >
+                {packChip(
+                  'Recent',
+                  stickerPack === 'recent',
+                  () => setStickerPack('recent'),
+                  false
+                )}
+                {packChip(
+                  'Circle pack',
+                  stickerPack === 'circle',
+                  () => setStickerPack('circle'),
+                  false
+                )}
+                {packChip(
+                  '+ Add pack',
+                  false,
+                  () => {
+                    onAddStickerPack();
+                  },
+                  true
+                )}
+              </ScrollView>
+            ) : null}
+          </>
+        )}
+      </View>
+
+      {activeTab === 'emoji' || activeTab === 'stickers' ? (
+        <View style={[styles.searchRow, { backgroundColor: palette.searchBg }]}>
+          <Search size={18} color={palette.muted} strokeWidth={2} />
+          <TextInput
+            ref={searchInputRef}
+            value={query}
+            onChangeText={setQuery}
+            placeholder={activeTab === 'stickers' ? 'Search stickers…' : 'Search emoji…'}
+            placeholderTextColor={palette.muted}
+            style={[styles.searchInput, { color: palette.text }]}
+            editable
+          />
+          {query.length > 0 ? (
+            <Pressable onPress={onClearSearch} hitSlop={8}>
+              <Text style={[styles.clearTxt, { color: palette.muted }]}>Clear</Text>
+            </Pressable>
+          ) : null}
+        </View>
+      ) : (
+        <View style={styles.searchRowSpacer} />
+      )}
+
+      <ScrollView
+        keyboardShouldPersistTaps="handled"
+        showsVerticalScrollIndicator={false}
+        style={[styles.scrollFlex, { height: scrollAreaH, maxHeight: scrollAreaH }]}
+        contentContainerStyle={styles.scrollContent}
+      >
+        {activeTab === 'emoji' ? (
+          <>
+            <Text style={[styles.sectionLabel, { color: palette.muted }]}>Smileys & symbols</Text>
+            {renderEmojiCells(filteredEmoji, 'md', 'emoji')}
+          </>
+        ) : null}
+
+        {activeTab === 'stickers' ? (
+          <>
+            {stickerPack === 'recent' ? (
+              <>
+                <Text style={[styles.sectionLabel, { color: palette.muted }]}>Recently used</Text>
+                <Text style={[styles.hint, { color: palette.muted }]}>
+                  Same emoji set, larger tiles — synced packs will appear here when available.
+                </Text>
+                {renderEmojiCells(PICKER_EMOJI.slice(0, 48), 'lg', 'recent')}
+              </>
+            ) : (
+              <>
+                <Text style={[styles.sectionLabel, { color: palette.muted }]}>Circle pack</Text>
+                <Text style={[styles.hint, { color: palette.muted }]}>
+                  Built-in pack. Add more from the strip above when the store ships.
+                </Text>
+                {renderEmojiCells(PICKER_EMOJI.slice(48, 72), 'lg', 'pack')}
+              </>
+            )}
+          </>
+        ) : null}
+
+        {activeTab === 'eddie' ? (
+          <>
+            <Text style={[styles.sectionLabel, { color: palette.muted }]}>Quick prompts</Text>
+            <View style={styles.eddieChipRow}>
+              {(
+                [
+                  'What should I say next?',
+                  'Give me 2 short reply options',
+                  'Summarize what we were discussing',
+                ] as const
+              ).map((preset) => (
+                <Pressable
+                  key={preset}
+                  onPress={() => {
+                    setEddieQuestion(preset);
+                    setEddieErr(null);
+                  }}
+                  style={({ pressed }) => [
+                    styles.eddieChip,
+                    { borderColor: palette.border, backgroundColor: palette.surface },
+                    pressed && { opacity: 0.78 },
+                  ]}
+                >
+                  <Text style={[styles.eddieChipText, { color: palette.text }]} numberOfLines={2}>
+                    {preset}
+                  </Text>
+                </Pressable>
+              ))}
+            </View>
+            {eddieErr ? (
+              <Text style={[styles.eddieErr, { color: '#b91c1c' }]}>{eddieErr}</Text>
+            ) : null}
+            {eddieAnswer.trim().length > 0 ? (
+              <>
+                <Text style={[styles.sectionLabel, { color: palette.muted, marginTop: 12 }]}>Eddie</Text>
+                <ScrollView
+                  nestedScrollEnabled
+                  style={[
+                    styles.eddieAnswerScroll,
+                    { borderColor: palette.border, backgroundColor: palette.surface },
+                  ]}
+                  keyboardShouldPersistTaps="handled"
+                >
+                  <Text style={[styles.eddieAnswerText, { color: palette.text }]} selectable>
+                    {eddieAnswer}
+                  </Text>
+                </ScrollView>
+                <View style={styles.eddieAnswerActions}>
+                  <Pressable
+                    onPress={() => {
+                      const t = eddieAnswer.trim();
+                      if (!t) return;
+                      onPickChar(t.endsWith(' ') ? t : `${t} `);
+                    }}
+                    style={({ pressed }) => [
+                      styles.eddieInsertBtn,
+                      { borderColor: palette.border, backgroundColor: palette.pillBg },
+                      pressed && { opacity: 0.78 },
+                    ]}
+                  >
+                    <Text style={[styles.eddieInsertBtnText, { color: palette.text }]}>Insert into message</Text>
+                  </Pressable>
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="Clear Eddie reply"
+                    onPress={() => setEddieAnswer('')}
+                    style={({ pressed }) => [
+                      styles.eddieClearBtn,
+                      { borderColor: palette.border },
+                      pressed && { opacity: 0.78 },
+                    ]}
+                  >
+                    <Text style={[styles.eddieClearBtnText, { color: palette.muted }]}>Clear</Text>
+                  </Pressable>
+                </View>
+              </>
+            ) : null}
+          </>
+        ) : null}
+      </ScrollView>
+
+      {activeTab === 'eddie' ? (
+        <View style={[styles.eddieFooter, { borderTopColor: palette.border, backgroundColor: palette.surface }]}>
+          <View style={styles.eddieFooterInputWrap}>
+            <TextInput
+              ref={eddieInputRef}
+              value={eddieQuestion}
+              onChangeText={(t) => {
+                setEddieQuestion(t);
+                setEddieErr(null);
+              }}
+              placeholder={
+                onEddieCoachAsk
+                  ? 'Message Eddie… (Enter to send)'
+                  : 'Eddie coach is not available here.'
+              }
+              placeholderTextColor={palette.muted}
+              editable={Boolean(onEddieCoachAsk) && connected && !eddieBusy}
+              multiline={false}
+              maxLength={1200}
+              returnKeyType="send"
+              blurOnSubmit={false}
+              onSubmitEditing={() => void runEddieCoach()}
+              onKeyPress={
+                Platform.OS === 'web'
+                  ? (e) => {
+                      if (e.nativeEvent.key !== 'Enter') return;
+                      const ne = e.nativeEvent as { shiftKey?: boolean };
+                      if (ne.shiftKey) return;
+                      void runEddieCoach();
+                    }
+                  : undefined
+              }
+              style={[
+                styles.eddieFooterInput,
+                {
+                  color: palette.text,
+                  borderColor: palette.border,
+                  backgroundColor: palette.searchBg,
+                },
+              ]}
+            />
+          </View>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Send to Eddie"
+            onPress={() => void runEddieCoach()}
+            disabled={!onEddieCoachAsk || !connected || eddieBusy || !eddieQuestion.trim()}
+            style={({ pressed }) => [
+              styles.eddieSendBtn,
+              (!onEddieCoachAsk || !connected || !eddieQuestion.trim()) && styles.eddieSendBtnDisabled,
+              pressed && onEddieCoachAsk && connected && eddieQuestion.trim() && styles.eddieSendBtnPressed,
+            ]}
+          >
+            {eddieBusy ? (
+              <ActivityIndicator color="#ffffff" size="small" />
+            ) : (
+              <Send color="#ffffff" size={20} strokeWidth={2.2} />
+            )}
+          </Pressable>
+        </View>
+      ) : (
+        <View style={[styles.bottomNav, { borderTopColor: palette.border, backgroundColor: palette.surface }]}>
+          {bottomNavItems.map((item) => {
+            const active = item.tab != null && activeTab === item.tab;
+            const Icon = item.Icon;
+            return (
+              <Pressable
+                key={item.key}
+                accessibilityRole="button"
+                accessibilityLabel={item.label}
+                accessibilityState={{ selected: active }}
+                onPress={() => {
+                  if (item.key === 'search') {
+                    onTabChange('emoji');
+                    requestAnimationFrame(() => searchInputRef.current?.focus());
+                    return;
+                  }
+                  if (item.key === 'done') {
+                    onClose();
+                    return;
+                  }
+                  if (item.tab) onTabChange(item.tab);
+                }}
+                style={({ pressed }) => [
+                  styles.bottomNavCell,
+                  active && { backgroundColor: palette.pillBg },
+                  pressed && { opacity: 0.75 },
+                ]}
+              >
+                <Icon size={17} color={active ? palette.text : palette.muted} strokeWidth={2.2} />
+                <Text
+                  style={[styles.bottomNavLabel, { color: active ? palette.text : palette.tabInactive }]}
+                  numberOfLines={1}
+                >
+                  {item.label}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
+      )}
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  /** Sits between the composer pill and the OS keyboard (Telegram-style). */
+  wrap: {
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderBottomLeftRadius: 14,
+    borderBottomRightRadius: 14,
+    overflow: 'hidden',
+    flexDirection: 'column',
+  },
+  headerBlock: {
+    paddingHorizontal: 12,
+    paddingTop: 8,
+    paddingBottom: 8,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    minHeight: HEADER_H,
+    justifyContent: 'center',
+  },
+  headerBlockEddie: {
+    minHeight: EDDIE_HEADER_H,
+    paddingTop: 6,
+    paddingBottom: 6,
+    justifyContent: 'center',
+  },
+  eddieHeaderRow: {
+    minHeight: 40,
+    justifyContent: 'center',
+    alignItems: 'center',
+    position: 'relative',
+  },
+  headerTitleEddieCenter: {
+    fontSize: 17,
+    fontWeight: '800',
+    letterSpacing: -0.3,
+    textAlign: 'center',
+    paddingHorizontal: 44,
+  },
+  eddieBackBtnAbs: {
+    position: 'absolute',
+    left: -6,
+    top: 0,
+    bottom: 0,
+    width: 44,
+    alignItems: 'center',
+    justifyContent: 'center',
+    zIndex: 1,
+  },
+  headerTitle: {
+    fontSize: 17,
+    fontWeight: '800',
+    letterSpacing: -0.3,
+    marginBottom: 8,
+  },
+  packStrip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingRight: 12,
+  },
+  packChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 20,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  packChipLabel: {
+    fontSize: 12,
+    fontWeight: '700',
+    maxWidth: 160,
+  },
+  searchRowSpacer: {
+    height: 8,
+  },
+  searchRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginHorizontal: 10,
+    marginTop: 6,
+    marginBottom: 4,
+    borderRadius: 12,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    minHeight: SEARCH_ROW_H - 8,
+  },
+  searchInput: {
+    flex: 1,
+    fontSize: 15,
+    paddingVertical: 0,
+    minHeight: 22,
+  },
+  clearTxt: {
+    fontSize: 13,
+    fontWeight: '600',
+  },
+  scrollFlex: {
+    flexGrow: 0,
+    flexShrink: 1,
+  },
+  bottomNav: {
+    flexDirection: 'row',
+    alignItems: 'stretch',
+    borderTopWidth: StyleSheet.hairlineWidth,
+    minHeight: BOTTOM_NAV_H,
+    paddingBottom: 2,
+  },
+  bottomNavCell: {
+    flex: 1,
+    minWidth: 0,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 6,
+    gap: 3,
+    borderRadius: 10,
+    marginHorizontal: 1,
+  },
+  bottomNavLabel: {
+    fontSize: 9,
+    fontWeight: '700',
+    letterSpacing: -0.2,
+  },
+  scrollContent: {
+    paddingHorizontal: 8,
+    paddingBottom: 10,
+  },
+  sectionLabel: {
+    fontSize: 12,
+    fontWeight: '700',
+    marginBottom: 6,
+    marginLeft: 4,
+  },
+  hint: {
+    fontSize: 11,
+    fontWeight: '500',
+    marginLeft: 4,
+    marginBottom: 8,
+    lineHeight: 15,
+  },
+  emojiGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'flex-start',
+  },
+  emojiCell: {
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  eddieChipRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+    marginBottom: 10,
+    marginLeft: 2,
+  },
+  eddieChip: {
+    borderRadius: 12,
+    borderWidth: StyleSheet.hairlineWidth,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    maxWidth: 280,
+  },
+  eddieChipText: {
+    fontSize: 11,
+    fontWeight: '700',
+    maxWidth: 200,
+  },
+  eddieFooter: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 12,
+    paddingTop: 6,
+    paddingBottom: 6,
+    minHeight: EDDIE_FOOTER_H,
+    borderTopWidth: StyleSheet.hairlineWidth,
+  },
+  eddieFooterInputWrap: {
+    flex: 1,
+    minWidth: 0,
+    maxWidth: '76%',
+  },
+  eddieFooterInput: {
+    width: '100%',
+    minHeight: 36,
+    maxHeight: 40,
+    borderRadius: 18,
+    borderWidth: StyleSheet.hairlineWidth,
+    paddingHorizontal: 12,
+    paddingVertical: Platform.OS === 'ios' ? 9 : 7,
+    fontSize: 14,
+    fontWeight: '500',
+  },
+  eddieAnswerActions: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: 8,
+    marginBottom: 8,
+  },
+  eddieClearBtn: {
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderRadius: 12,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  eddieClearBtnText: {
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  eddieSendBtn: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    backgroundColor: '#0369a1',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 1,
+  },
+  eddieSendBtnDisabled: {
+    backgroundColor: '#94a3b8',
+    opacity: 0.85,
+  },
+  eddieSendBtnPressed: {
+    opacity: 0.88,
+    transform: [{ scale: 0.96 }],
+  },
+  eddieErr: {
+    fontSize: 12,
+    fontWeight: '600',
+    marginBottom: 8,
+  },
+  eddieAnswerScroll: {
+    maxHeight: 220,
+    borderRadius: 12,
+    borderWidth: StyleSheet.hairlineWidth,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    marginBottom: 10,
+  },
+  eddieAnswerText: {
+    fontSize: 13,
+    fontWeight: '500',
+    lineHeight: 19,
+  },
+  eddieInsertBtn: {
+    borderRadius: 12,
+    borderWidth: StyleSheet.hairlineWidth,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    marginBottom: 6,
+  },
+  eddieInsertBtnText: {
+    fontSize: 12,
+    fontWeight: '800',
+  },
+});

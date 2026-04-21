@@ -13,9 +13,18 @@
     "scheme": "circle",
     "web": {
       "bundler": "metro",
-      "output": "single"
+      "output": "single",
+      "name": "Circle",
+      "shortName": "Circle",
+      "description": "Circle messaging and voice app",
+      "themeColor": "#0f172a",
+      "backgroundColor": "#0f172a",
+      "display": "standalone",
+      "startUrl": "/"
     },
     "plugins": [
+      "expo-notifications",
+      "expo-localization",
       "expo-asset",
       [
         "expo-av",
@@ -28,6 +37,22 @@
         {
           "photosPermission": "Allow Circle to choose photos to send in chat.",
           "cameraPermission": "Allow Circle to take photos to send in chat."
+        }
+      ],
+      [
+        "expo-media-library",
+        {
+          "photosPermission": "Allow Circle to show recent photos and videos when you attach media.",
+          "savePhotosPermission": "Allow Circle to save media you create.",
+          "isAccessMediaLocationEnabled": true
+        }
+      ],
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "Allow Circle to preview and capture photos when you attach media.",
+          "microphonePermission": "Allow Circle to use the microphone for voice and video calls.",
+          "recordAudioAndroid": true
         }
       ],
       [
@@ -46,9 +71,18 @@
       "softwareKeyboardLayoutMode": "resize",
       "permissions": [
         "android.permission.RECORD_AUDIO",
-        "android.permission.MODIFY_AUDIO_SETTINGS"
+        "android.permission.MODIFY_AUDIO_SETTINGS",
+        "android.permission.CAMERA",
+        "android.permission.POST_NOTIFICATIONS"
       ],
       "package": "com.anonymous.circle"
+    },
+    "ios": {
+      "bundleIdentifier": "com.anonymous.circle",
+      "infoPlist": {
+        "NSMicrophoneUsageDescription": "Circle uses the microphone for voice and video calls.",
+        "NSCameraUsageDescription": "Circle uses the camera for video calls."
+      }
     }
   }
 }

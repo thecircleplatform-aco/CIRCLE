@@ -1,6 +1,7 @@
 import { sessionHeaders } from './circleSession';
+import { apiErrorOrHttpFallback } from './apiUserFacingError';
 import { readJsonObjectSafe } from './httpJson';
-import { circleApiBaseUrl } from './voiceSend';
+import { circleApiBaseUrl } from './circleApiEnv';
 import { normalizeUserGender, type UserGender } from './userGender';
 
 export type AudienceValue = 'everyone' | 'followers' | 'nobody';
@@ -15,6 +16,17 @@ export type AccountCenterSnapshot = {
     avatarUrl: string | null;
     bio: string;
     gender: UserGender;
+    profileBannerUrl?: string | null;
+    profileAccent?: string | null;
+    profileLocation?: string;
+    profileLanguages?: string;
+    profileInterests?: string;
+    profilePurpose?: string;
+    profileOccupation?: string;
+    profileRelationship?: string;
+    profileWebsite?: string;
+    profilePrivacy?: Record<string, string>;
+    preferredLanguage?: string;
   };
   privacy: {
     whoCanMessage: AudienceValue;
@@ -45,7 +57,10 @@ export async function fetchAccountCenter(userId: string): Promise<AccountCenterS
     headers: sessionHeaders(userId),
   });
   const data = await readJsonObjectSafe(res, 'account_center');
-  if (!res.ok) throw new Error(typeof data.error === 'string' ? data.error : `account HTTP ${res.status}`);
+  if (!res.ok)
+    throw new Error(
+      apiErrorOrHttpFallback(typeof data.error === 'string' ? data.error : undefined, `account HTTP ${res.status}`)
+    );
   const user = (data.user as Record<string, unknown> | undefined) ?? {};
   const privacy = (data.privacy as Record<string, unknown> | undefined) ?? {};
   const notifications = (data.notifications as Record<string, unknown> | undefined) ?? {};
@@ -59,6 +74,20 @@ export async function fetchAccountCenter(userId: string): Promise<AccountCenterS
       avatarUrl: user.avatarUrl != null ? String(user.avatarUrl) : null,
       bio: String(user.bio ?? ''),
       gender: normalizeUserGender(user.gender),
+      profileBannerUrl: user.profileBannerUrl != null ? String(user.profileBannerUrl) : null,
+      profileAccent: user.profileAccent != null ? String(user.profileAccent) : null,
+      profileLocation: String(user.profileLocation ?? ''),
+      profileLanguages: String(user.profileLanguages ?? ''),
+      profileInterests: String(user.profileInterests ?? ''),
+      profilePurpose: String(user.profilePurpose ?? ''),
+      profileOccupation: String(user.profileOccupation ?? ''),
+      profileRelationship: String(user.profileRelationship ?? ''),
+      profileWebsite: String(user.profileWebsite ?? ''),
+      profilePrivacy:
+        user.profilePrivacy && typeof user.profilePrivacy === 'object' && !Array.isArray(user.profilePrivacy)
+          ? (user.profilePrivacy as Record<string, string>)
+          : {},
+      preferredLanguage: String(user.preferredLanguage ?? 'en').slice(0, 12),
     },
     privacy: {
       whoCanMessage: toAudience(privacy.whoCanMessage),
@@ -77,10 +106,27 @@ export async function fetchAccountCenter(userId: string): Promise<AccountCenterS
   };
 }
 
+export type UpdateAccountProfileBody = {
+  displayName: string;
+  bio: string;
+  avatarUrl?: string | null;
+  gender?: UserGender;
+  profileBannerUrl?: string | null;
+  profileAccent?: string | null;
+  profileLocation?: string;
+  profileLanguages?: string;
+  profileInterests?: string;
+  profilePurpose?: string;
+  profileOccupation?: string;
+  profileRelationship?: string;
+  profileWebsite?: string;
+  profilePrivacy?: Record<string, string>;
+};
+
 export async function updateAccountProfile(
   userId: string,
-  body: { displayName: string; bio: string; avatarUrl?: string | null }
-): Promise<{ displayName: string; bio: string; avatarUrl: string | null }> {
+  body: UpdateAccountProfileBody
+): Promise<UpdateAccountProfileBody & { avatarUrl: string | null; gender: UserGender }> {
   const api = circleApiBaseUrl();
   const res = await fetch(`${api}/api/auth/account-center/profile`, {
     method: 'PUT',
@@ -88,11 +134,28 @@ export async function updateAccountProfile(
     body: JSON.stringify(body),
   });
   const data = await readJsonObjectSafe(res, 'update_profile');
-  if (!res.ok) throw new Error(typeof data.error === 'string' ? data.error : `profile HTTP ${res.status}`);
+  if (!res.ok)
+    throw new Error(
+      apiErrorOrHttpFallback(typeof data.error === 'string' ? data.error : undefined, `profile HTTP ${res.status}`)
+    );
   return {
     displayName: String(data.displayName ?? body.displayName),
     bio: String(data.bio ?? body.bio ?? ''),
     avatarUrl: data.avatarUrl != null ? String(data.avatarUrl) : null,
+    gender: normalizeUserGender(data.gender ?? body.gender),
+    profileBannerUrl: data.profileBannerUrl != null ? String(data.profileBannerUrl) : body.profileBannerUrl ?? null,
+    profileAccent: data.profileAccent != null ? String(data.profileAccent) : body.profileAccent ?? null,
+    profileLocation: String(data.profileLocation ?? body.profileLocation ?? ''),
+    profileLanguages: String(data.profileLanguages ?? body.profileLanguages ?? ''),
+    profileInterests: String(data.profileInterests ?? body.profileInterests ?? ''),
+    profilePurpose: String(data.profilePurpose ?? body.profilePurpose ?? ''),
+    profileOccupation: String(data.profileOccupation ?? body.profileOccupation ?? ''),
+    profileRelationship: String(data.profileRelationship ?? body.profileRelationship ?? ''),
+    profileWebsite: String(data.profileWebsite ?? body.profileWebsite ?? ''),
+    profilePrivacy:
+      data.profilePrivacy && typeof data.profilePrivacy === 'object' && !Array.isArray(data.profilePrivacy)
+        ? (data.profilePrivacy as Record<string, string>)
+        : body.profilePrivacy ?? {},
   };
 }
 
@@ -111,7 +174,10 @@ export async function fetchSavedDrops(userId: string): Promise<
     headers: sessionHeaders(userId),
   });
   const data = await readJsonObjectSafe(res, 'saved_drops');
-  if (!res.ok) throw new Error(typeof data.error === 'string' ? data.error : `saved HTTP ${res.status}`);
+  if (!res.ok)
+    throw new Error(
+      apiErrorOrHttpFallback(typeof data.error === 'string' ? data.error : undefined, `saved HTTP ${res.status}`)
+    );
   const rows = Array.isArray(data.items) ? data.items : [];
   return rows.map((row) => {
     const item = row as Record<string, unknown>;
@@ -137,7 +203,10 @@ export async function updatePrivacySettings(
     body: JSON.stringify(body),
   });
   const data = await readJsonObjectSafe(res, 'privacy');
-  if (!res.ok) throw new Error(typeof data.error === 'string' ? data.error : `privacy HTTP ${res.status}`);
+  if (!res.ok)
+    throw new Error(
+      apiErrorOrHttpFallback(typeof data.error === 'string' ? data.error : undefined, `privacy HTTP ${res.status}`)
+    );
   return {
     whoCanMessage: toAudience(data.whoCanMessage),
     whoCanInvite: toAudience(data.whoCanInvite),
@@ -158,7 +227,10 @@ export async function updateNotificationSettings(
     body: JSON.stringify(body),
   });
   const data = await readJsonObjectSafe(res, 'notifications');
-  if (!res.ok) throw new Error(typeof data.error === 'string' ? data.error : `notify HTTP ${res.status}`);
+  if (!res.ok)
+    throw new Error(
+      apiErrorOrHttpFallback(typeof data.error === 'string' ? data.error : undefined, `notify HTTP ${res.status}`)
+    );
   return {
     messages: Boolean(data.messages),
     circleActivity: Boolean(data.circleActivity),
@@ -176,7 +248,10 @@ export async function updateAccountEmail(userId: string, email: string): Promise
     body: JSON.stringify({ email }),
   });
   const data = await readJsonObjectSafe(res, 'change_email');
-  if (!res.ok) throw new Error(typeof data.error === 'string' ? data.error : `email HTTP ${res.status}`);
+  if (!res.ok)
+    throw new Error(
+      apiErrorOrHttpFallback(typeof data.error === 'string' ? data.error : undefined, `email HTTP ${res.status}`)
+    );
 }
 
 export async function updateAccountPassword(
@@ -191,7 +266,10 @@ export async function updateAccountPassword(
     body: JSON.stringify({ currentPassword, nextPassword }),
   });
   const data = await readJsonObjectSafe(res, 'change_password');
-  if (!res.ok) throw new Error(typeof data.error === 'string' ? data.error : `password HTTP ${res.status}`);
+  if (!res.ok)
+    throw new Error(
+      apiErrorOrHttpFallback(typeof data.error === 'string' ? data.error : undefined, `password HTTP ${res.status}`)
+    );
 }
 
 export async function fetchActiveSessions(
@@ -202,7 +280,10 @@ export async function fetchActiveSessions(
     headers: sessionHeaders(userId),
   });
   const data = await readJsonObjectSafe(res, 'sessions');
-  if (!res.ok) throw new Error(typeof data.error === 'string' ? data.error : `sessions HTTP ${res.status}`);
+  if (!res.ok)
+    throw new Error(
+      apiErrorOrHttpFallback(typeof data.error === 'string' ? data.error : undefined, `sessions HTTP ${res.status}`)
+    );
   const rows = Array.isArray(data.sessions) ? data.sessions : [];
   return rows.map((row) => {
     const item = row as Record<string, unknown>;
@@ -222,7 +303,10 @@ export async function logoutAllDevices(userId: string): Promise<void> {
     body: '{}',
   });
   const data = await readJsonObjectSafe(res, 'logout_all');
-  if (!res.ok) throw new Error(typeof data.error === 'string' ? data.error : `logout-all HTTP ${res.status}`);
+  if (!res.ok)
+    throw new Error(
+      apiErrorOrHttpFallback(typeof data.error === 'string' ? data.error : undefined, `logout-all HTTP ${res.status}`)
+    );
 }
 
 export async function deleteAccountApi(userId: string): Promise<void> {
@@ -233,5 +317,8 @@ export async function deleteAccountApi(userId: string): Promise<void> {
     body: JSON.stringify({ confirm: 'DELETE' }),
   });
   const data = await readJsonObjectSafe(res, 'delete_account');
-  if (!res.ok) throw new Error(typeof data.error === 'string' ? data.error : `delete HTTP ${res.status}`);
+  if (!res.ok)
+    throw new Error(
+      apiErrorOrHttpFallback(typeof data.error === 'string' ? data.error : undefined, `delete HTTP ${res.status}`)
+    );
 }

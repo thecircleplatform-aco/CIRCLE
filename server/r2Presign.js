@@ -2,12 +2,13 @@ const crypto = require('crypto');
 const { S3Client, PutObjectCommand, DeleteObjectCommand } = require('@aws-sdk/client-s3');
 const { getSignedUrl } = require('@aws-sdk/s3-request-presigner');
 const proxyTokens = require('./r2ProxyTokens');
+const { getServerEnv } = require('./envConfig');
 
 /**
  * Fixes common .env mistakes: missing scheme, `https//`, doubled hostnames, pasted junk.
  */
 function getNormalizedR2PublicBase() {
-  const raw = process.env.R2_PUBLIC_BASE_URL?.trim() || '';
+  const raw = getServerEnv().r2.publicBaseUrl || '';
   if (!raw) {
     return '';
   }
@@ -37,9 +38,10 @@ function getNormalizedR2PublicBase() {
 }
 
 function createR2Client() {
-  const accountId = process.env.R2_ACCOUNT_ID?.trim();
-  const accessKeyId = process.env.R2_ACCESS_KEY_ID?.trim();
-  const secretAccessKey = process.env.R2_SECRET_ACCESS_KEY?.trim();
+  const r2 = getServerEnv().r2;
+  const accountId = r2.accountId;
+  const accessKeyId = r2.accessKeyId;
+  const secretAccessKey = r2.secretAccessKey;
   if (!accountId || !accessKeyId || !secretAccessKey) return null;
   return new S3Client({
     region: 'auto',
@@ -49,11 +51,7 @@ function createR2Client() {
 }
 
 function isR2Configured() {
-  return Boolean(
-    createR2Client() &&
-      process.env.R2_BUCKET_NAME?.trim() &&
-      getNormalizedR2PublicBase()
-  );
+  return Boolean(createR2Client() && getServerEnv().r2.bucketName && getNormalizedR2PublicBase());
 }
 
 function parseAllowedPublicHost() {
@@ -95,7 +93,7 @@ function safeContentType(raw, fallback) {
 }
 
 function publicApiBase(req) {
-  const env = process.env.PUBLIC_API_URL?.trim();
+  const env = getServerEnv().publicApiUrl;
   if (env) {
     return env.replace(/\/$/, '');
   }
@@ -103,13 +101,13 @@ function publicApiBase(req) {
   const host =
     req.get('x-forwarded-host')?.split(',')[0]?.trim() ||
     req.get('host') ||
-    `localhost:${Number(process.env.PORT) || 3004}`;
+    `localhost:${getServerEnv().port}`;
   return `${proto}://${host}`;
 }
 
 async function uploadObjectBytes({ key, contentType, body }) {
   const s3 = createR2Client();
-  const bucket = process.env.R2_BUCKET_NAME?.trim();
+  const bucket = getServerEnv().r2.bucketName;
   if (!s3 || !bucket) {
     throw new Error('R2 not configured');
   }
@@ -146,7 +144,7 @@ function keyFromPublicUrl(url) {
 
 async function deleteObjectByKey(key) {
   const s3 = createR2Client();
-  const bucket = process.env.R2_BUCKET_NAME?.trim();
+  const bucket = getServerEnv().r2.bucketName;
   if (!s3 || !bucket || !key) return false;
   await s3.send(
     new DeleteObjectCommand({
@@ -169,7 +167,7 @@ async function deleteObjectByPublicUrl(url) {
  */
 async function handlePresignRequest(req, res) {
   const s3 = createR2Client();
-  const bucket = process.env.R2_BUCKET_NAME?.trim();
+  const bucket = getServerEnv().r2.bucketName;
   const publicBase = getNormalizedR2PublicBase();
   if (!s3 || !bucket || !publicBase) {
     return res.status(503).json({
@@ -238,6 +236,20 @@ async function handlePresignRequest(req, res) {
   }
 }
 
+function warnPublicBaseIfMisconfigured() {
+  const env = getServerEnv();
+  const r = env.r2;
+  const hasAll =
+    Boolean(r.accountId && r.accessKeyId && r.secretAccessKey && r.bucketName && r.publicBaseUrl);
+  if (!hasAll) return;
+  const normalized = getNormalizedR2PublicBase();
+  if (!normalized) {
+    console.warn(
+      '[r2] All R2_* variables are set but R2_PUBLIC_BASE_URL could not be parsed to an https origin. Presign stays disabled until the URL is fixed (e.g. https://pub-xxxx.r2.dev with no junk).'
+    );
+  }
+}
+
 module.exports = {
   createR2Client,
   isR2Configured,
@@ -249,4 +261,5 @@ module.exports = {
   keyFromPublicUrl,
   deleteObjectByKey,
   deleteObjectByPublicUrl,
+  warnPublicBaseIfMisconfigured,
 };

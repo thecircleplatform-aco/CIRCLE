@@ -1,5 +1,6 @@
 import { sessionHeaders } from './circleSession';
-import { circleApiBaseUrl } from './voiceSend';
+import { apiErrorOrHttpFallback } from './apiUserFacingError';
+import { circleApiBaseUrl } from './circleApiEnv';
 
 export type TranslationPrefs = {
   targetLang: string;
@@ -13,7 +14,9 @@ export async function fetchTranslationPrefs(userId: string): Promise<Translation
   });
   const data = (await res.json()) as Record<string, unknown>;
   if (!res.ok) {
-    throw new Error(typeof data.error === 'string' ? data.error : `prefs HTTP ${res.status}`);
+    throw new Error(
+      apiErrorOrHttpFallback(typeof data.error === 'string' ? data.error : undefined, `prefs HTTP ${res.status}`)
+    );
   }
   return {
     targetLang: String(data.targetLang ?? 'en'),
@@ -33,7 +36,9 @@ export async function saveTranslationPrefs(
   });
   const data = (await res.json()) as Record<string, unknown>;
   if (!res.ok) {
-    throw new Error(typeof data.error === 'string' ? data.error : `prefs HTTP ${res.status}`);
+    throw new Error(
+      apiErrorOrHttpFallback(typeof data.error === 'string' ? data.error : undefined, `prefs HTTP ${res.status}`)
+    );
   }
   return {
     targetLang: String(data.targetLang ?? body.targetLang),

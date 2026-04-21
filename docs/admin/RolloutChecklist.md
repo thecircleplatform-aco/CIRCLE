@@ -7,11 +7,9 @@
   - `cd server`
   - `npm run admin:seed-superadmin -- admin@email.com`
 
-## 2) Deploy admin web app (stage)
-- `cd apps/admin`
-- `npm install`
-- `npm run build`
-- Deploy static bundle to your preferred host.
+## 2) Admin API access (stage)
+- The standalone admin web app (`apps/admin`) is no longer in this repo.
+- Exercise `/api/admin/*` with an admin session (curl, Postman, or your own tooling).
 
 ## 3) Verification checklist
 - Non-admin login cannot access `/api/admin/me` (`403`).

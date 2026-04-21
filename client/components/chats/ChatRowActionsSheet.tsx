@@ -1,6 +1,6 @@
 import React from 'react';
 import { Modal, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
-import { Bell, BellOff, LogOut, Pin, PinOff } from 'lucide-react-native';
+import { Bell, BellOff, Info, LogOut, Pin, PinOff } from 'lucide-react-native';
 
 import { useShellTheme } from '../../contexts/ShellThemeContext';
 import type { ChatRowKind } from '../../hooks/useChatListPreferencesStore';
@@ -16,6 +16,8 @@ type Props = {
   onToggleMute: () => void;
   /** Leave circle (server). */
   onCircleLeave?: () => void;
+  /** Circle profile, link, QR, storage (community rows only). */
+  onCircleInfo?: () => void;
   /** Hide private chat locally. */
   onPrivateRemove?: () => void;
 };
@@ -30,6 +32,7 @@ export default function ChatRowActionsSheet({
   onTogglePin,
   onToggleMute,
   onCircleLeave,
+  onCircleInfo,
   onPrivateRemove,
 }: Props) {
   const { theme } = useShellTheme();
@@ -45,6 +48,19 @@ export default function ChatRowActionsSheet({
         </Text>
         {Platform.OS === 'web' ? (
           <Text style={[styles.hint, { color: theme.textMuted }]}>Right-click a chat for this menu</Text>
+        ) : null}
+
+        {kind === 'circle' && onCircleInfo ? (
+          <Pressable
+            style={[styles.rowBtn, { backgroundColor: theme.inputBg, borderColor: theme.inputBorder }]}
+            onPress={() => {
+              onCircleInfo();
+              onClose();
+            }}
+          >
+            <Info size={20} color={theme.icon} strokeWidth={2.2} />
+            <Text style={[styles.rowLabel, { color: theme.text }]}>Circle info</Text>
+          </Pressable>
         ) : null}
 
         <Pressable

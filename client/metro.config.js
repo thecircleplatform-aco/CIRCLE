@@ -1,9 +1,25 @@
 // @ts-check
+const path = require('path');
 const { getDefaultConfig } = require('expo/metro-config');
+const { resolve: metroResolve } = require('metro-resolver');
 const { wrapWithReanimatedMetroConfig } = require('react-native-reanimated/metro-config');
 
 /** @type {import('expo/metro-config').MetroConfig} */
 const config = wrapWithReanimatedMetroConfig(getDefaultConfig(__dirname));
+
+const upstreamResolveRequest = config.resolver.resolveRequest;
+config.resolver.resolveRequest = (context, moduleName, platform) => {
+  if (platform === 'web' && moduleName === 'expo-av') {
+    return {
+      type: 'sourceFile',
+      filePath: path.resolve(__dirname, 'shims/expo-av.web.js'),
+    };
+  }
+  if (typeof upstreamResolveRequest === 'function') {
+    return upstreamResolveRequest(context, moduleName, platform);
+  }
+  return metroResolve(context, moduleName, platform);
+};
 
 /** Stop browsers (esp. embedded / aggressive cache) from serving stale web bundles in dev */
 const upstreamEnhance = config.server?.enhanceMiddleware;

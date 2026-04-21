@@ -1,0 +1,22 @@
+# Circle API — public URL: https://status.thecircleplatform.org (custom domain on Fly)
+# Deploy: cd server && fly deploy
+#
+# DM auto-delete purge runs in-process (setInterval every 15m in server.js). Keep at least one
+# machine running in production so scheduled work and WebSockets stay reliable.
+app = "silent-frost-6804"
+primary_region = "sin"
+
+[build]
+  dockerfile = "Dockerfile"
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  auto_stop_machines = "off"
+  auto_start_machines = true
+  min_machines_running = 1
+
+  [http_service.concurrency]
+    type = "requests"
+    soft_limit = 200
+    hard_limit = 250

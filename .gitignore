@@ -6,6 +6,7 @@ server/.env
 server/data/
 
 node_modules/
+client/dist/
 client/node_modules/
 server/node_modules/
 

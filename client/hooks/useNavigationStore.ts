@@ -2,20 +2,40 @@ import { useSyncExternalStore } from 'react';
 
 export type NavTabId = 'drops' | 'explore' | 'chats' | 'rooms' | 'you';
 
+export type IncomingDmVoiceInvite = {
+  meetingId: string;
+  callerUserId: string;
+  callerDisplayName: string;
+};
+
 type NavigationState = {
   activeTab: NavTabId;
   badges: {
     roomsLive: boolean;
     youDot: boolean;
   };
+  /** Profile “Voice” → true 1:1 RealtimeKit meeting; Rooms tab consumes when active. */
+  dmDirectCallSeq: number;
+  dmDirectCallPeerUserId: string;
+  dmDirectCallPeerName: string;
+  /** Callee: join this meeting when Rooms tab handles the next seq tick. */
+  dmCalleeJoinSeq: number;
+  dmCalleeJoinMeetingId: string;
+  incomingDmVoiceInvite: IncomingDmVoiceInvite | null;
 };
 
 let state: NavigationState = {
-  activeTab: 'drops',
+  activeTab: 'chats',
   badges: {
     roomsLive: true,
     youDot: false,
   },
+  dmDirectCallSeq: 0,
+  dmDirectCallPeerUserId: '',
+  dmDirectCallPeerName: '',
+  dmCalleeJoinSeq: 0,
+  dmCalleeJoinMeetingId: '',
+  incomingDmVoiceInvite: null,
 };
 
 const listeners = new Set<() => void>();
@@ -45,6 +65,40 @@ export function setBadges(next: Partial<NavigationState['badges']>) {
     badges: { ...state.badges, ...next },
   };
   emit();
+}
+
+/** Start a 1:1 Cloudflare RealtimeKit call to `peerUserId` (worker + ring). */
+export function requestDmDirectVoiceCall(ctx: { peerUserId: string; displayName: string }) {
+  const id = String(ctx.peerUserId || '').trim();
+  const name = String(ctx.displayName || 'Circle member').trim().slice(0, 80) || 'Circle member';
+  if (id.length < 8) return;
+  state = {
+    ...state,
+    dmDirectCallSeq: state.dmDirectCallSeq + 1,
+    dmDirectCallPeerUserId: id,
+    dmDirectCallPeerName: name,
+  };
+  emit();
+}
+
+export function requestDmCalleeJoinMeeting(meetingId: string) {
+  const mid = String(meetingId || '').trim();
+  if (!mid) return;
+  state = {
+    ...state,
+    dmCalleeJoinSeq: state.dmCalleeJoinSeq + 1,
+    dmCalleeJoinMeetingId: mid,
+  };
+  emit();
+}
+
+export function setIncomingDmVoiceInvite(inv: IncomingDmVoiceInvite | null) {
+  state = { ...state, incomingDmVoiceInvite: inv };
+  emit();
+}
+
+export function clearIncomingDmVoiceInvite() {
+  setIncomingDmVoiceInvite(null);
 }
 
 export function useNavigationStore() {

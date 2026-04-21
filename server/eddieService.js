@@ -9,6 +9,9 @@ const EDDIE_NAME = 'Eddie';
 const GHOST_NAME = 'Ghost';
 const MAX_QUERY_CHARS = 2000;
 const MAX_RECENT_MESSAGES = 8;
+const MAX_COACH_MESSAGES = 100;
+const MAX_COACH_QUERY_CHARS = 1200;
+const MAX_COACH_LINE_CHARS = 360;
 function shouldRenderChart(query) {
   const q = String(query || '').toLowerCase();
   return q.includes('chart') || q.includes('graph') || q.includes('stats') || q.includes('analytics');
@@ -35,7 +38,7 @@ function buildCircleChartBlock(snapshot, opts = {}) {
   })}[/CHART_JSON]`;
 }
 
-const UPSTREAM_TIMEOUT_MS = Number(process.env.DEEPSEEK_TIMEOUT_MS || 20000);
+const { getServerEnv } = require('./envConfig');
 
 function sanitizeDeepSeekApiKey(raw) {
   if (raw == null) return '';
@@ -75,6 +78,45 @@ async function ensureAgentIdentity(chatId, senderId, senderName) {
     );
   }
   await messageService.addMember(chatId, senderId);
+}
+
+function coachLineFromPayload(m) {
+  const sid = typeof m.senderId === 'string' ? m.senderId : '';
+  if (sid === EDDIE_USER_ID || sid === GHOST_USER_ID) return null;
+  const author = String(m.senderDisplayName || 'Member').trim() || 'Member';
+  if (m.kind === 'text') {
+    if (m.ghostContentHidden) return `${author}: [security note — hidden for privacy]`;
+    const t = String(m.text || '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, MAX_COACH_LINE_CHARS);
+    if (!t) return null;
+    return `${author}: ${t}`;
+  }
+  if (m.kind === 'poll') {
+    const q = String(m.poll?.question || 'Poll').trim().slice(0, 160);
+    return `${author}: [poll] ${q}`;
+  }
+  if (m.kind === 'voice') {
+    const tr = typeof m.voiceTranscript === 'string' ? m.voiceTranscript.trim() : '';
+    return `${author}: ${tr ? `[voice] ${tr.slice(0, MAX_COACH_LINE_CHARS)}` : '[voice message]'}`;
+  }
+  if (m.kind === 'image') return `${author}: [photo]`;
+  if (m.kind === 'video') return `${author}: [video]`;
+  return null;
+}
+
+async function fetchCoachTranscriptLines(chatId, viewerUserId) {
+  const payloads = await messageService.listMessages(chatId, {
+    limit: MAX_COACH_MESSAGES,
+    viewerUserId,
+  });
+  const lines = [];
+  for (const m of payloads) {
+    const line = coachLineFromPayload(m);
+    if (line) lines.push(line);
+  }
+  return lines;
 }
 
 async function fetchCircleSnapshot(chatId) {
@@ -216,13 +258,116 @@ async function maybeCreateGhostReport({ requesterUserId, chatId, query }) {
   }
 }
 
-async function requestAgentModel({ command, query, requesterName, snapshot }) {
-  const key = sanitizeDeepSeekApiKey(process.env.DEEPSEEK_API_KEY);
+function normalizeCoachModelText(raw) {
+  if (typeof raw !== 'string') return '';
+  let s = raw.replace(/\r\n/g, '\n').trim();
+  s = s.split('\n').map((line) => line.replace(/[ \t]{2,}/g, ' ').trimEnd()).join('\n');
+  // Drop broken trailing markdown so the UI does not end on "**…"
+  s = s.replace(/\*\*+\s*$/, '').replace(/\*+\s*$/, '');
+  if (s.length > 4500) s = `${s.slice(0, 4497)}…`;
+  return s.trim();
+}
+
+async function requestEddieCoachModel({ query, requesterName, snapshot, transcriptLines }) {
+  const ds = getServerEnv().deepseek;
+  const key = sanitizeDeepSeekApiKey(ds.apiKey);
   if (!key) return null;
 
-  const model = process.env.DEEPSEEK_COMPANION_MODEL?.trim() || 'deepseek-chat';
+  const model = ds.companionModel;
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), UPSTREAM_TIMEOUT_MS);
+  const timer = setTimeout(() => controller.abort(), ds.timeoutMs);
+  const promptQuery = query.slice(0, MAX_COACH_QUERY_CHARS);
+  const transcriptBlock = transcriptLines.length
+    ? transcriptLines.join('\n')
+    : '(no recent messages in this excerpt)';
+  try {
+    const systemPrompt =
+      'You are Eddie, a private writing and social coach for ONE person in a live chat. You only see a chronological transcript excerpt plus light metadata. Be direct and easy to scan.\n' +
+      'Rules: Use plain text only (no markdown **headings**, no # titles). You may use short numbered lists (1. 2. 3.) and line breaks. Start with one clear sentence that answers the user, then add detail if needed. ' +
+      'Never invent facts or names not in the transcript. If the transcript is empty or too thin, say so and suggest one simple opener. ' +
+      'Always finish complete sentences and list items — never stop mid-word or with an open "**". ' +
+      'If minors or safety are involved, prioritise age-appropriate, cautious advice. ' +
+      'Do not emit CHART_JSON. Keep total reply under about 220 words unless they explicitly ask for depth.';
+    const userPrompt = JSON.stringify(
+      {
+        mode: 'coach',
+        requesterName,
+        userQuestion: promptQuery,
+        circle: snapshot.circle
+          ? {
+              id: snapshot.circle.id,
+              slug: snapshot.circle.slug,
+              title: snapshot.circle.title,
+              memberCount: snapshot.memberCount,
+            }
+          : null,
+        isPrivateDm: snapshot.isPrivateDm,
+        activeVoiceRooms: snapshot.activeVoice,
+        transcript: transcriptBlock,
+        outputRules: [
+          'First line = clearest possible takeaway for the user',
+          'Then 2–6 short lines or a numbered list for options / steps',
+          'When suggesting wording, put exact reply text in double quotes on its own line',
+          'Refuse unsafe requests briefly and redirect to healthy communication',
+        ],
+      },
+      null,
+      2
+    );
+    const res = await fetch('https://api.deepseek.com/v1/chat/completions', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${key}`,
+      },
+      signal: controller.signal,
+      body: JSON.stringify({
+        model,
+        temperature: 0.4,
+        max_tokens: 900,
+        messages: [
+          { role: 'system', content: systemPrompt },
+          { role: 'user', content: userPrompt },
+        ],
+      }),
+    });
+    if (!res.ok) {
+      return null;
+    }
+    const data = await res.json();
+    const out = data?.choices?.[0]?.message?.content;
+    if (typeof out !== 'string') return null;
+    const clean = normalizeCoachModelText(out);
+    return clean || null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function fallbackCoachResponse({ query, requesterName, snapshot, transcriptLines }) {
+  const scope = snapshot.isPrivateDm
+    ? 'this private chat'
+    : snapshot.circle?.title || 'this circle';
+  const tail = transcriptLines.slice(-4).join(' ');
+  if (!transcriptLines.length) {
+    return `Hey ${requesterName} — I don’t have enough recent messages in ${scope} yet to coach from. Try sending a hello, or ask me again after a few exchanges.`;
+  }
+  if (!query) {
+    return `${requesterName}, I’m here in ${scope}. Ask me what to say next, for a quick recap, or how to reply to the latest message.`;
+  }
+  return `I’m running without live AI right now, ${requesterName}, but from the latest lines in ${scope} (“${tail.slice(0, 220)}${tail.length > 220 ? '…' : ''}”), try acknowledging what they said and asking one short follow-up that moves the topic forward.`;
+}
+
+async function requestAgentModel({ command, query, requesterName, snapshot }) {
+  const ds = getServerEnv().deepseek;
+  const key = sanitizeDeepSeekApiKey(ds.apiKey);
+  if (!key) return null;
+
+  const model = ds.companionModel;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), ds.timeoutMs);
   const promptQuery = (
     query || (command === '/eddie' ? 'Give me a useful live update and greeting.' : 'Give me security status.')
   ).slice(0, MAX_QUERY_CHARS);
@@ -292,6 +437,37 @@ async function requestAgentModel({ command, query, requesterName, snapshot }) {
   }
 }
 
+async function coachEddieInChat({ chatId, requesterUserId, query }) {
+  const q = typeof query === 'string' ? query.trim() : '';
+  if (!q) {
+    return { text: '' };
+  }
+  if (q.length > MAX_COACH_QUERY_CHARS) {
+    return { text: 'Your question is too long. Please shorten it and try again.' };
+  }
+  const requester = await one('SELECT display_name FROM users WHERE id = ? LIMIT 1', [requesterUserId]);
+  const requesterName = String(requester?.display_name || 'friend').trim() || 'friend';
+  const [snapshot, transcriptLines] = await Promise.all([
+    fetchCircleSnapshot(chatId),
+    fetchCoachTranscriptLines(chatId, requesterUserId),
+  ]);
+  const aiText = await requestEddieCoachModel({
+    query: q,
+    requesterName,
+    snapshot,
+    transcriptLines,
+  });
+  const text =
+    aiText ||
+    fallbackCoachResponse({
+      query: q,
+      requesterName,
+      snapshot,
+      transcriptLines,
+    });
+  return { text };
+}
+
 async function buildAndCreateReply({ chatId, requesterUserId, commandText, replyToMessageId }) {
   const parsed = parseAgentCommand(commandText);
   if (parsed == null) return null;
@@ -338,6 +514,7 @@ async function buildAndCreateReply({ chatId, requesterUserId, commandText, reply
       text,
       clientUploadId: `${isGhost ? 'ghost' : 'eddie'}-${crypto.randomUUID()}`,
       ...(replyToMessageId ? { replyToMessageId } : {}),
+      ...(isGhost ? { ghostRequesterId: requesterUserId } : {}),
     },
   });
 }
@@ -348,4 +525,5 @@ module.exports = {
   isAgentCommand,
   parseAgentCommand,
   buildAndCreateReply,
+  coachEddieInChat,
 };

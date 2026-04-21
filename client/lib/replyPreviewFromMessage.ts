@@ -1,5 +1,9 @@
+import { parseAgentChartPayload } from './agentMessagePayload';
 import type { ChatListMessage } from './circleMessagesApi';
 import type { MessageReplyTo, ReplyMessageKind, ReplyTarget } from './replyTypes';
+
+const GHOST_AGENT_ID = 'ghost-agent';
+const EDDIE_AGENT_ID = 'eddie-agent';
 
 /** Bubble header / image viewer: prefers `senderDisplayName`, then “You”, then id. */
 export function chatMessageAuthorLabel(
@@ -13,6 +17,8 @@ function senderLabel(msg: ChatListMessage, currentUserId: string | null): string
   if (msg.kind === 'image_pending' || msg.kind === 'video_pending') return 'You';
   const sid = 'senderId' in msg ? msg.senderId : undefined;
   if (sid && currentUserId && sid === currentUserId) return 'You';
+  if (sid === GHOST_AGENT_ID) return 'Ghost Security';
+  if (sid === EDDIE_AGENT_ID) return 'Eddie Companion';
   const dn =
     'senderDisplayName' in msg &&
     typeof (msg as { senderDisplayName?: string }).senderDisplayName === 'string'
@@ -61,6 +67,8 @@ function serverSenderDisplay(msg: ChatListMessage): string | undefined {
 /** Display name for the author of the quoted message (bubble + composer). */
 export function replyAuthorLabel(reply: MessageReplyTo, currentUserId: string | null): string {
   if (reply.senderId && currentUserId && reply.senderId === currentUserId) return 'You';
+  if (reply.senderId === GHOST_AGENT_ID) return 'Ghost Security';
+  if (reply.senderId === EDDIE_AGENT_ID) return 'Eddie Companion';
   const dn =
     typeof reply.senderDisplayName === 'string' ? reply.senderDisplayName.trim() : '';
   if (dn.length > 0) {
@@ -180,6 +188,11 @@ export function buildReplyTargetFromMessage(
   }
 
   const text = 'text' in msg && typeof msg.text === 'string' ? msg.text : '';
+  const agentSid = 'senderId' in msg && typeof msg.senderId === 'string' ? msg.senderId : '';
+  const isAgentText =
+    msg.kind === 'text' && (agentSid === GHOST_AGENT_ID || agentSid === EDDIE_AGENT_ID);
+  const previewSource =
+    isAgentText && text ? parseAgentChartPayload(text).plainText || text : text;
   const kind: ReplyMessageKind = 'text';
   return {
     messageId,
@@ -187,6 +200,6 @@ export function buildReplyTargetFromMessage(
     senderId,
     ...nameFields,
     kind,
-    previewText: text ? truncate(text, 120) : 'Message',
+    previewText: previewSource ? truncate(previewSource, 120) : 'Message',
   };
 }

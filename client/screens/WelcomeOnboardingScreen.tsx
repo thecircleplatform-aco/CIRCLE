@@ -4,6 +4,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 
 import { completeOnboarding } from '../lib/authApi';
+import { useAppUiLocale } from '../contexts/AppUiLocaleContext';
 import { useAuthStore, setAuthSession } from '../hooks/useAuthStore';
 import { loadStoredAuth, saveAuthBundle } from '../lib/circleSession';
 
@@ -13,6 +14,7 @@ type Props = {
 
 export default function WelcomeOnboardingScreen({ onDone }: Props) {
   const { session } = useAuthStore();
+  const { t } = useAppUiLocale();
   const [busy, setBusy] = useState(false);
 
   const finish = useCallback(async () => {
@@ -47,10 +49,10 @@ export default function WelcomeOnboardingScreen({ onDone }: Props) {
     <SafeAreaView style={styles.safe}>
       <StatusBar style="light" />
       <View style={styles.wrap}>
-        <Text style={styles.title}>Welcome to Circle</Text>
-        <Text style={styles.sub}>Discover communities, connect instantly, and start your first drop.</Text>
+        <Text style={styles.title}>{t('onboarding.welcomeTitle')}</Text>
+        <Text style={styles.sub}>{t('onboarding.welcomeSub')}</Text>
         <Pressable style={styles.btn} onPress={() => void finish()} disabled={busy}>
-          <Text style={styles.btnText}>{busy ? 'Finishing...' : 'Continue to Circle'}</Text>
+          <Text style={styles.btnText}>{busy ? t('onboarding.finishing') : t('onboarding.continue')}</Text>
         </Pressable>
       </View>
     </SafeAreaView>

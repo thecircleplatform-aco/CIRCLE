@@ -1,0 +1,19 @@
+# Fly archives the build context with pattern rules that need explicit ** globs
+# (see flyctl + .dockerignore — plain `node_modules` can still upload deps).
+**/node_modules
+**/node_modules/**
+
+# Not used for static web export
+android
+ios
+
+# Generated / local
+dist
+dist-web-verify*
+.expo
+.expo-web-export-test
+**/.DS_Store
+*.log
+npm-debug.log*
+
+.git

@@ -1,4 +1,4 @@
-import { Mic, Plus, Send } from 'lucide-react-native';
+import { ImagePlus, Keyboard as KeyboardIcon, Mic, Send, Smile } from 'lucide-react-native';
 import React, {
   forwardRef,
   useCallback,
@@ -9,20 +9,26 @@ import React, {
   useState,
 } from 'react';
 import {
-  Keyboard,
+  ActivityIndicator,
+  Image,
   NativeSyntheticEvent,
   Platform,
   Pressable,
+  ScrollView,
   Text,
   type PointerEvent,
   StyleSheet,
   TextInput,
   type TextInputContentSizeChangeEventData,
   type TextInputKeyPressEventData,
+  type TextInputSelectionChangeEventData,
   View,
 } from 'react-native';
 
+import { discoverUsersForDmApi, type DiscoverableDmUser } from '../lib/circleSpacesApi';
+import { getActiveMention, mentionDisplayToken, type MentionRange } from '../lib/chatMentionUtils';
 import type { ReplyTarget } from '../lib/replyTypes';
+import { avatarStyleForGender } from '../lib/userGender';
 import { ReplyPreviewComposer } from './quickReply/ReplyPreviewComposer';
 
 const MIN_INPUT_H = 44;
@@ -39,7 +45,7 @@ const SLASH_COMMANDS = [
     key: 'eddie',
     command: '/eddie',
     title: 'Eddie Companion',
-    description: 'Live circle updates, analytics, and chart-style summaries',
+    description: 'Open the smiley panel → Eddie for chat-aware coaching; /eddie for live circle metrics',
     tint: '#0369a1',
   },
   {
@@ -51,18 +57,13 @@ const SLASH_COMMANDS = [
   },
 ] as const;
 
-const pillShadowWeb = {
-  boxShadow:
-    '0 8px 28px rgba(15, 23, 42, 0.08), 0 2px 10px rgba(15, 23, 42, 0.06), 0 0 0 1px rgba(15, 23, 42, 0.06) inset',
-} as const;
-
-const pillShadowNative = {
-  shadowColor: '#0f172a',
-  shadowOffset: { width: 0, height: 4 },
-  shadowOpacity: 0.08,
-  shadowRadius: 12,
-  elevation: 4,
-} as const;
+function mentionTokenForMessage(u: DiscoverableDmUser): string {
+  const sid = String(u.circleId || '').trim();
+  const name = mentionDisplayToken(u.displayName);
+  if (name.length > 0) return name;
+  if (sid.length > 0) return sid;
+  return String(u.peerUserId || '').slice(0, 12);
+}
 
 export type ChatComposerRef = {
   focusInput: () => void;
@@ -78,16 +79,23 @@ export type ChatComposerProps = {
   darkMode?: boolean;
   replyTarget?: ReplyTarget | null;
   onClearReply?: () => void;
-  onOpenTools?: () => void;
-  onStickerPress?: () => void;
+  /** Opens the in-app emoji / GIF / sticker panel (Telegram-style). */
+  onOpenSmileyPanel?: () => void;
+  /** Opens photo/video picker (gallery + camera preview). */
+  onOpenMediaPicker?: () => void;
+  /** Shown when the accessory panel is open; returns user to the OS keyboard. */
+  accessoryOpen?: boolean;
+  onCollapseAccessory?: () => void;
+  /** Fires when the text field gains focus (e.g. close custom keyboard panel). */
+  onInputFocus?: () => void;
   onVoicePressIn?: () => void;
   onVoicePressOut?: () => void;
   isRecordingVoice?: boolean;
   maxLength?: number;
   /** @deprecated Unused in slim bar */
   onOpenVoiceRooms?: () => void;
-  /** Long-press the + button */
-  onCommunityContextPress?: () => void;
+  /** When set, typing `@` opens people suggestions (search by name or Circle ID). */
+  mentionSessionUserId?: string | null;
 };
 
 export const ChatComposer = forwardRef<ChatComposerRef, ChatComposerProps>(
@@ -101,21 +109,35 @@ export const ChatComposer = forwardRef<ChatComposerRef, ChatComposerProps>(
       darkMode = false,
       replyTarget,
       onClearReply,
-      onOpenTools,
-      onStickerPress,
+      onOpenSmileyPanel,
+      onOpenMediaPicker,
+      accessoryOpen = false,
+      onCollapseAccessory,
+      onInputFocus,
       onVoicePressIn,
       onVoicePressOut,
       isRecordingVoice = false,
       maxLength: maxMessageLength = 2000,
       onOpenVoiceRooms: _onOpenVoiceRooms,
-      onCommunityContextPress,
+      mentionSessionUserId = null,
     },
     ref
   ) {
     const inputRef = useRef<TextInput>(null);
     const [inputHeight, setInputHeight] = useState(MIN_INPUT_H);
     const [commandMenuOpen, setCommandMenuOpen] = useState(false);
+    const [textSelection, setTextSelection] = useState<{ start: number; end: number }>({
+      start: 0,
+      end: 0,
+    });
+    const [mentionRows, setMentionRows] = useState<DiscoverableDmUser[]>([]);
+    const [mentionBusy, setMentionBusy] = useState(false);
+    const [mentionErr, setMentionErr] = useState<string | null>(null);
+    const mentionReqId = useRef(0);
+    const activeMentionRef = useRef<MentionRange | null>(null);
     const hasTyped = value.trim().length > 0;
+    /** Inline "/" is only for empty field; hide once user types (including a typed `/`). */
+    const showInlineSlashButton = value.length === 0;
     const canSend = connected && hasTyped;
     const leadingValue = value.trimStart();
     const commandHead = leadingValue.split(/\s+/)[0]?.toLowerCase() || '';
@@ -125,6 +147,115 @@ export const ChatComposer = forwardRef<ChatComposerRef, ChatComposerProps>(
       if (!commandMode) return SLASH_COMMANDS;
       return SLASH_COMMANDS.filter((item) => item.command.startsWith(commandHead));
     }, [commandMode, commandHead]);
+
+    const cursorForMention = useMemo(() => {
+      const s = textSelection.start;
+      if (Number.isFinite(s) && s >= 0 && s <= value.length) return s;
+      return value.length;
+    }, [textSelection.start, value.length]);
+
+    const activeMention = useMemo(
+      () => getActiveMention(value, cursorForMention),
+      [value, cursorForMention]
+    );
+    activeMentionRef.current = activeMention;
+
+    const showMentionMenu = Boolean(
+      connected &&
+        mentionSessionUserId &&
+        mentionSessionUserId.trim().length > 0 &&
+        !showSlashMenu &&
+        activeMention
+    );
+
+    useEffect(() => {
+      const uid = mentionSessionUserId?.trim();
+      const can = connected && Boolean(uid) && !showSlashMenu;
+      if (!can) {
+        setMentionRows([]);
+        setMentionBusy(false);
+        setMentionErr(null);
+        return;
+      }
+      const m = getActiveMention(value, cursorForMention);
+      if (!m) {
+        setMentionRows([]);
+        setMentionBusy(false);
+        setMentionErr(null);
+        return;
+      }
+      let cancelled = false;
+      const q = m.query;
+      const t = setTimeout(() => {
+        const run = async () => {
+          const myId = ++mentionReqId.current;
+          setMentionBusy(true);
+          setMentionErr(null);
+          try {
+            const rows = await discoverUsersForDmApi(uid!, { limit: 24, search: q });
+            if (cancelled || myId !== mentionReqId.current) return;
+            setMentionRows(rows);
+          } catch (e) {
+            if (cancelled || myId !== mentionReqId.current) return;
+            setMentionErr(e instanceof Error ? e.message : String(e));
+            setMentionRows([]);
+          } finally {
+            if (!cancelled && myId === mentionReqId.current) {
+              setMentionBusy(false);
+            }
+          }
+        };
+        void run();
+      }, 200);
+      return () => {
+        cancelled = true;
+        clearTimeout(t);
+      };
+    }, [connected, mentionSessionUserId, showSlashMenu, value, cursorForMention]);
+
+    useEffect(() => {
+      setTextSelection((sel) => ({
+        start: Math.min(sel.start, value.length),
+        end: Math.min(sel.end, value.length),
+      }));
+    }, [value.length]);
+
+    const onTextSelectionChange = useCallback(
+      (e: NativeSyntheticEvent<TextInputSelectionChangeEventData>) => {
+        const s = e.nativeEvent.selection;
+        setTextSelection({ start: s.start, end: s.end });
+      },
+      []
+    );
+
+    const placeCursorAfterInsert = useCallback((pos: number) => {
+      setTextSelection({ start: pos, end: pos });
+      requestAnimationFrame(() => {
+        try {
+          const node = inputRef.current as unknown as {
+            setNativeProps?: (p: { selection: { start: number; end: number } }) => void;
+          } | null;
+          node?.setNativeProps?.({ selection: { start: pos, end: pos } });
+        } catch {
+          /* ignore */
+        }
+      });
+    }, []);
+
+    const insertMentionUser = useCallback(
+      (u: DiscoverableDmUser) => {
+        const m = activeMentionRef.current;
+        if (!m) return;
+        const insert = `@${mentionTokenForMessage(u)} `;
+        const newText = value.slice(0, m.start) + insert + value.slice(m.end);
+        const newPos = m.start + insert.length;
+        onChangeText(newText);
+        placeCursorAfterInsert(newPos);
+        setMentionRows([]);
+        setMentionErr(null);
+      },
+      [value, onChangeText, placeCursorAfterInsert]
+    );
 
     useImperativeHandle(
       ref,
@@ -173,16 +304,6 @@ export const ChatComposer = forwardRef<ChatComposerRef, ChatComposerProps>(
       [canSend, trySend]
     );
 
-    const openTools = useCallback(() => {
-      onOpenTools?.();
-    }, [onOpenTools]);
-
-    const openCommunityFromPlus = useCallback(() => {
-      Keyboard.dismiss();
-      inputRef.current?.blur();
-      onCommunityContextPress?.();
-    }, [onCommunityContextPress]);
-
     const insertCommand = useCallback(
       (command: string) => {
         onChangeText(`${command} `);
@@ -213,7 +334,14 @@ export const ChatComposer = forwardRef<ChatComposerRef, ChatComposerProps>(
     const inputWeb = useMemo(
       () =>
         Platform.OS === 'web'
-          ? ({ minHeight: 20 } as const)
+          ? ({
+              minHeight: 20,
+              borderWidth: 0,
+              outlineStyle: 'none',
+              outlineWidth: 0,
+              outlineColor: 'transparent',
+              boxShadow: 'none',
+            } as const)
           : undefined,
       []
     );
@@ -265,11 +393,102 @@ export const ChatComposer = forwardRef<ChatComposerRef, ChatComposerProps>(
             onPressOut: onVoicePressOut,
           };
 
-    const plusColor = !connected ? '#94a3b8' : darkMode ? '#94a3b8' : ICON_MUTED;
-    const emojiColor = !connected ? '#94a3b8' : darkMode ? '#94a3b8' : ICON_MUTED;
+    const smileyColor = !connected ? '#94a3b8' : darkMode ? '#94a3b8' : ICON_MUTED;
+
+    const openSmiley = useCallback(() => {
+      if (!connected) return;
+      onOpenSmileyPanel?.();
+    }, [connected, onOpenSmileyPanel]);
+
+    const openMediaPicker = useCallback(() => {
+      if (!connected) return;
+      onOpenMediaPicker?.();
+    }, [connected, onOpenMediaPicker]);
+
+    const collapseAccessory = useCallback(() => {
+      if (!connected) return;
+      onCollapseAccessory?.();
+    }, [connected, onCollapseAccessory]);
 
     return (
       <View style={styles.footer} pointerEvents="box-none">
+        {showMentionMenu ? (
+          <View
+            style={[
+              styles.mentionMenu,
+              darkMode ? styles.mentionMenuDark : styles.mentionMenuLight,
+            ]}
+          >
+            {mentionBusy && mentionRows.length === 0 ? (
+              <View style={styles.mentionLoadingRow}>
+                <ActivityIndicator size="small" color={darkMode ? '#94a3b8' : '#64748b'} />
+                <Text style={[styles.mentionMeta, darkMode && styles.mentionMetaDark]}>Searching…</Text>
+              </View>
+            ) : null}
+            {mentionErr ? (
+              <View style={styles.mentionEmptyPad}>
+                <Text style={[styles.mentionErr, darkMode && styles.mentionErrDark]}>{mentionErr}</Text>
+              </View>
+            ) : null}
+            <ScrollView
+              keyboardShouldPersistTaps="handled"
+              nestedScrollEnabled
+              style={styles.mentionScroll}
+              contentContainerStyle={styles.mentionScrollContent}
+            >
+              {mentionRows.map((u) => {
+                const token = mentionTokenForMessage(u);
+                const av = u.avatarUrl?.trim();
+                const fallbackAvatar = avatarStyleForGender(u.gender);
+                return (
+                  <Pressable
+                    key={u.peerUserId}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Mention ${u.displayName}`}
+                    onPress={() => insertMentionUser(u)}
+                    style={({ pressed }) => [
+                      styles.mentionRow,
+                      darkMode ? styles.mentionRowDark : styles.mentionRowLight,
+                      pressed && (darkMode ? styles.mentionRowPressedDark : styles.mentionRowPressedLight),
+                    ]}
+                  >
+                    {av ? (
+                      <Image source={{ uri: av }} style={styles.mentionAvatarImg} />
+                    ) : (
+                      <View style={[styles.mentionAvatarPh, { backgroundColor: fallbackAvatar.bg }]}>
+                        <Text style={[styles.mentionAvatarPhText, { color: fallbackAvatar.fg }]}>
+                          {(u.displayName.trim().slice(0, 1) || '?').toUpperCase()}
+                        </Text>
+                      </View>
+                    )}
+                    <View style={styles.mentionTextCol}>
+                      <Text
+                        style={[styles.mentionTitle, darkMode && styles.mentionTitleDark]}
+                        numberOfLines={1}
+                      >
+                        {u.displayName}
+                      </Text>
+                      <Text
+                        style={[styles.mentionSub, darkMode && styles.mentionSubDark]}
+                        numberOfLines={1}
+                      >
+                        @{token}
+                        {u.circleId ? ` · ${u.circleId}` : ''}
+                      </Text>
+                    </View>
+                  </Pressable>
+                );
+              })}
+            </ScrollView>
+            {!mentionBusy && mentionRows.length === 0 && !mentionErr ? (
+              <View style={styles.mentionEmptyPad}>
+                <Text style={[styles.mentionMeta, darkMode && styles.mentionMetaDark]}>
+                  No matches. Try another name or Circle ID.
+                </Text>
+              </View>
+            ) : null}
+          </View>
+        ) : null}
         {showSlashMenu ? (
           <View style={styles.commandMenu}>
             {filteredCommands.length > 0 ? (
@@ -310,31 +529,51 @@ export const ChatComposer = forwardRef<ChatComposerRef, ChatComposerProps>(
         <View
           style={[
             styles.pill,
-            darkMode ? styles.pillSolidDark : styles.pillSolid,
-            Platform.OS === 'web' ? pillShadowWeb : pillShadowNative,
+            darkMode ? styles.pillDark : styles.pillLight,
+            Platform.OS === 'web' ? styles.pillShadowWeb : styles.pillShadowNative,
           ]}
         >
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Attachments"
-            accessibilityHint={
-              onCommunityContextPress
-                ? 'Opens attachments. Long press for community dashboard.'
-                : 'Opens attachments'
-            }
-            onPress={openTools}
-            onLongPress={onCommunityContextPress ? openCommunityFromPlus : undefined}
-            delayLongPress={400}
-            disabled={!connected}
-            hitSlop={6}
-            style={({ pressed }) => [
-              styles.plusBtn,
-              !connected && styles.hitDisabled,
-              pressed && connected && styles.hitPressed,
-            ]}
-          >
-            <Plus color={plusColor} size={26} strokeWidth={2.2} />
-          </Pressable>
+          {onOpenSmileyPanel ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={
+                accessoryOpen
+                  ? 'Show text keyboard'
+                  : 'Open emoji, GIF, and sticker picker'
+              }
+              onPress={accessoryOpen ? collapseAccessory : openSmiley}
+              disabled={!connected}
+              hitSlop={6}
+              style={({ pressed }) => [
+                styles.smileyBtn,
+                !connected && styles.hitDisabled,
+                pressed && connected && styles.hitPressed,
+              ]}
+            >
+              {accessoryOpen ? (
+                <KeyboardIcon color={smileyColor} size={24} strokeWidth={2.2} />
+              ) : (
+                <Smile color={smileyColor} size={24} strokeWidth={2.2} />
+              )}
+            </Pressable>
+          ) : null}
+
+          {onOpenMediaPicker ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Add photo or video"
+              onPress={openMediaPicker}
+              disabled={!connected}
+              hitSlop={6}
+              style={({ pressed }) => [
+                styles.smileyBtn,
+                !connected && styles.hitDisabled,
+                pressed && connected && styles.hitPressed,
+              ]}
+            >
+              <ImagePlus color={smileyColor} size={24} strokeWidth={2.2} />
+            </Pressable>
+          ) : null}
 
           <View
             style={[
@@ -351,12 +590,15 @@ export const ChatComposer = forwardRef<ChatComposerRef, ChatComposerProps>(
               ref={inputRef}
               style={[
                 styles.textInput,
-                { paddingRight: COMMAND_INSET },
+                { paddingRight: showInlineSlashButton ? COMMAND_INSET : 16 },
                 inputWeb,
                 darkMode && styles.textInputDark,
               ]}
+              underlineColorAndroid="transparent"
               value={value}
               onChangeText={onChangeText}
+              onSelectionChange={onTextSelectionChange}
+              onFocus={onInputFocus}
               placeholder="Message..."
               placeholderTextColor={darkMode ? '#64748b' : PLACEHOLDER}
               selectionColor={TELEGRAM_BLUE}
@@ -372,28 +614,30 @@ export const ChatComposer = forwardRef<ChatComposerRef, ChatComposerProps>(
               onKeyPress={onWebKeyPress}
               textAlignVertical="top"
             />
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Slash command menu"
-              onPress={onSlashPress}
-              disabled={!connected}
-              style={({ pressed }) => [
-                styles.commandInside,
-                commandMode && styles.commandInsideActive,
-                !connected && styles.hitDisabled,
-                pressed && connected && styles.hitPressed,
-              ]}
-            >
-              <Text
-                style={[
-                  styles.commandSlashText,
-                  commandMode && styles.commandSlashTextActive,
-                  !connected && styles.commandSlashTextDisabled,
+            {showInlineSlashButton ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Slash command menu"
+                onPress={onSlashPress}
+                disabled={!connected}
+                style={({ pressed }) => [
+                  styles.commandInside,
+                  commandMode && styles.commandInsideActive,
+                  !connected && styles.hitDisabled,
+                  pressed && connected && styles.hitPressed,
                 ]}
               >
-                /
-              </Text>
-            </Pressable>
+                <Text
+                  style={[
+                    styles.commandSlashText,
+                    commandMode && styles.commandSlashTextActive,
+                    !connected && styles.commandSlashTextDisabled,
+                  ]}
+                >
+                  /
+                </Text>
+              </Pressable>
+            ) : null}
           </View>
 
           <View style={styles.rightSlot}>
@@ -438,8 +682,8 @@ export const ChatComposer = forwardRef<ChatComposerRef, ChatComposerProps>(
 const styles = StyleSheet.create({
   footer: {
     paddingHorizontal: 0,
-    paddingTop: 0,
-    paddingBottom: 0,
+    paddingTop: 6,
+    paddingBottom: 2,
     backgroundColor: 'transparent',
   },
   replyPad: {
@@ -503,32 +747,149 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: '600',
   },
-  pill: {
-    marginHorizontal: 10,
-    marginTop: 0,
+  mentionMenu: {
+    marginHorizontal: 12,
+    marginBottom: 6,
+    borderRadius: 14,
+    overflow: 'hidden',
+    borderWidth: StyleSheet.hairlineWidth,
+    maxHeight: 240,
+  },
+  mentionMenuLight: {
+    borderColor: 'rgba(148, 163, 184, 0.5)',
+    backgroundColor: '#f8fafc',
+  },
+  mentionMenuDark: {
+    borderColor: 'rgba(148, 163, 184, 0.35)',
+    backgroundColor: 'rgba(30, 41, 59, 0.96)',
+  },
+  mentionScroll: {
+    maxHeight: 200,
+  },
+  mentionScrollContent: {
+    paddingBottom: 4,
+  },
+  mentionLoadingRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
-    borderRadius: 24,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+  },
+  mentionRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: 'rgba(148, 163, 184, 0.35)',
+  },
+  mentionRowLight: {},
+  mentionRowDark: {
+    borderBottomColor: 'rgba(148, 163, 184, 0.22)',
+  },
+  mentionRowPressedLight: {
+    backgroundColor: 'rgba(226, 232, 240, 0.7)',
+  },
+  mentionRowPressedDark: {
+    backgroundColor: 'rgba(51, 65, 85, 0.55)',
+  },
+  mentionAvatarImg: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+  },
+  mentionAvatarPh: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  mentionAvatarPhText: {
+    fontSize: 15,
+    fontWeight: '800',
+  },
+  mentionTextCol: {
+    flex: 1,
+    minWidth: 0,
+  },
+  mentionTitle: {
+    color: '#0f172a',
+    fontSize: 14,
+    fontWeight: '700',
+  },
+  mentionTitleDark: {
+    color: '#f1f5f9',
+  },
+  mentionSub: {
+    color: '#64748b',
+    fontSize: 11,
+    fontWeight: '600',
+    marginTop: 2,
+  },
+  mentionSubDark: {
+    color: '#94a3b8',
+  },
+  mentionMeta: {
+    color: '#64748b',
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  mentionMetaDark: {
+    color: '#94a3b8',
+  },
+  mentionErr: {
+    color: '#b91c1c',
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  mentionErrDark: {
+    color: '#fca5a5',
+  },
+  mentionEmptyPad: {
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+  },
+  pill: {
+    marginHorizontal: 12,
+    marginTop: 0,
+    marginBottom: 6,
+    flexDirection: 'row',
+    alignItems: 'flex-end',
+    gap: 4,
     paddingLeft: 6,
     paddingRight: 6,
-    paddingVertical: 6,
+    paddingVertical: 5,
+    borderRadius: 28,
     borderWidth: StyleSheet.hairlineWidth,
-    borderColor: '#e8ecf0',
   },
-  pillSolid: {
-    backgroundColor: '#ffffff',
+  pillLight: {
+    backgroundColor: 'rgba(255, 255, 255, 0.94)',
+    borderColor: 'rgba(15, 23, 42, 0.1)',
   },
-  pillSolidDark: {
-    backgroundColor: '#2c2c2e',
-    borderColor: 'rgba(255, 255, 255, 0.1)',
+  pillDark: {
+    backgroundColor: 'rgba(36, 36, 38, 0.94)',
+    borderColor: 'rgba(255, 255, 255, 0.12)',
   },
-  plusBtn: {
-    width: 44,
+  pillShadowWeb: {
+    boxShadow: '0 10px 36px rgba(15, 23, 42, 0.16), 0 2px 10px rgba(15, 23, 42, 0.08)',
+  },
+  pillShadowNative: {
+    shadowColor: '#0f172a',
+    shadowOffset: { width: 0, height: 8 },
+    shadowOpacity: 0.16,
+    shadowRadius: 20,
+    elevation: 14,
+  },
+  smileyBtn: {
+    width: 40,
     height: 44,
     alignItems: 'center',
     justifyContent: 'center',
-    marginBottom: 0,
+    marginLeft: 0,
+    marginBottom: 2,
   },
   hitDisabled: {
     opacity: 0.55,
@@ -541,14 +902,14 @@ const styles = StyleSheet.create({
     minWidth: 0,
     position: 'relative',
     justifyContent: 'center',
-    borderRadius: 20,
-    backgroundColor: 'rgba(248, 250, 252, 0.95)',
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: 'rgba(148, 163, 184, 0.25)',
+    borderRadius: 22,
+    backgroundColor: 'transparent',
+    borderWidth: 0,
+    overflow: 'hidden',
   },
   inputShellDark: {
-    backgroundColor: 'rgba(30, 41, 59, 0.65)',
-    borderColor: 'rgba(148, 163, 184, 0.2)',
+    backgroundColor: 'transparent',
+    borderWidth: 0,
   },
   textInput: {
     flex: 1,
@@ -557,7 +918,7 @@ const styles = StyleSheet.create({
     color: ICON,
     paddingTop: INPUT_PAD_V,
     paddingBottom: INPUT_PAD_V,
-    paddingLeft: 16,
+    paddingLeft: 18,
     margin: 0,
     backgroundColor: 'transparent',
     minHeight: MIN_INPUT_H - 2,
@@ -567,13 +928,13 @@ const styles = StyleSheet.create({
   },
   commandInside: {
     position: 'absolute',
-    right: 4,
+    right: 8,
     top: 0,
     bottom: 0,
-    width: COMMAND_INSET,
+    width: 40,
     alignItems: 'center',
     justifyContent: 'center',
-    borderRadius: 14,
+    borderRadius: 20,
   },
   commandInsideActive: {
     backgroundColor: 'rgba(51, 144, 236, 0.14)',
@@ -596,7 +957,7 @@ const styles = StyleSheet.create({
     height: 44,
     alignItems: 'center',
     justifyContent: 'center',
-    marginBottom: 0,
+    marginBottom: 2,
   },
   micCircle: {
     width: 40,

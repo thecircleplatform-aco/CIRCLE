@@ -1,4 +1,4 @@
-import { circleApiBaseUrl } from './voiceSend';
+import { circleApiBaseUrl } from './circleApiEnv';
 import { readJsonObjectSafe } from './httpJson';
 
 export type PublicHomepageLink = {

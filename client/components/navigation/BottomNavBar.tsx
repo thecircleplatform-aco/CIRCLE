@@ -1,9 +1,10 @@
 import React from 'react';
 import { Platform, StyleSheet, View } from 'react-native';
-import { BlurView } from 'expo-blur';
+import { BlurChrome } from '../ui/BlurChrome';
 import { Compass, House, MessageCircle, Radio, UserRound } from 'lucide-react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { useAppUiLocale } from '../../contexts/AppUiLocaleContext';
 import { useShellTheme } from '../../contexts/ShellThemeContext';
 import type { NavTabId } from '../../hooks/useNavigationStore';
 import { selectTotalUnreadCount, useNotificationStore } from '../../hooks/useNotificationStore';
@@ -22,28 +23,28 @@ type Props = {
 export default function BottomNavBar({ activeTab, onSelectTab, badges, variant = 'bottom' }: Props) {
   const chatsUnreadTotal = useNotificationStore(selectTotalUnreadCount);
   const { theme } = useShellTheme();
+  const { t } = useAppUiLocale();
   const insets = useSafeAreaInsets();
   const isSidebar = variant === 'sidebar';
-  const isWeb = Platform.OS === 'web';
   const accent = theme.accent;
   const muted = theme.navIconMuted;
 
   const body = (
     <View style={[styles.inner, isSidebar && styles.innerSidebar]}>
       <NavTabItem
-        label="Drops"
+        label={t('nav.drops')}
         isActive={activeTab === 'drops'}
         onPress={() => onSelectTab('drops')}
         icon={<House color={activeTab === 'drops' ? accent : muted} size={22} strokeWidth={2.2} />}
       />
       <NavTabItem
-        label="Explore"
+        label={t('nav.explore')}
         isActive={activeTab === 'explore'}
         onPress={() => onSelectTab('explore')}
         icon={<Compass color={activeTab === 'explore' ? accent : muted} size={22} strokeWidth={2.2} />}
       />
       <NavTabItem
-        label="Chats"
+        label={t('nav.chats')}
         isActive={activeTab === 'chats'}
         onPress={() => onSelectTab('chats')}
         badgeCount={chatsUnreadTotal}
@@ -52,14 +53,14 @@ export default function BottomNavBar({ activeTab, onSelectTab, badges, variant =
         }
       />
       <NavTabItem
-        label="Rooms"
+        label={t('nav.rooms')}
         isActive={activeTab === 'rooms'}
         onPress={() => onSelectTab('rooms')}
         dot={badges.roomsLive}
         icon={<Radio color={activeTab === 'rooms' ? accent : muted} size={22} strokeWidth={2.2} />}
       />
       <NavTabItem
-        label="You"
+        label={t('nav.you')}
         isActive={activeTab === 'you'}
         onPress={() => onSelectTab('you')}
         dot={badges.youDot}
@@ -78,14 +79,10 @@ export default function BottomNavBar({ activeTab, onSelectTab, badges, variant =
     },
   ];
 
-  if (isWeb) {
-    return <View style={containerStyle}>{body}</View>;
-  }
-
   return (
-    <BlurView intensity={theme.navBlurIntensity} tint={theme.navTint} style={containerStyle}>
+    <BlurChrome intensity={theme.navBlurIntensity} tint={theme.navTint} style={containerStyle}>
       {body}
-    </BlurView>
+    </BlurChrome>
   );
 }
 

@@ -1,4 +1,5 @@
 const { Pool } = require('pg');
+const { getServerEnv } = require('./envConfig');
 
 let pool;
 
@@ -142,12 +143,19 @@ async function runMigrations() {
   await q(
     `CREATE INDEX IF NOT EXISTS idx_messages_chat_created ON messages (chat_id, created_at DESC)`
   );
+  await q(
+    `CREATE INDEX IF NOT EXISTS idx_messages_sender_created ON messages (sender_id, created_at DESC)`
+  );
   await q(`
     CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_client_upload
       ON messages (chat_id, client_upload_id)
       WHERE client_upload_id IS NOT NULL
   `);
   await q(`ALTER TABLE messages ADD COLUMN IF NOT EXISTS voice_transcript TEXT`);
+  await q(`ALTER TABLE messages ADD COLUMN IF NOT EXISTS ghost_requester_id TEXT`);
+  await q(
+    `ALTER TABLE messages ADD COLUMN IF NOT EXISTS ghost_public SMALLINT NOT NULL DEFAULT 0`
+  );
 
   await q(`
     CREATE TABLE IF NOT EXISTS chat_polls (
@@ -316,6 +324,22 @@ async function runMigrations() {
   );
 
   await q(`
+    CREATE TABLE IF NOT EXISTS push_device_tokens (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      expo_push_token TEXT NOT NULL,
+      platform TEXT,
+      updated_at BIGINT NOT NULL
+    )
+  `);
+  await q(
+    `CREATE UNIQUE INDEX IF NOT EXISTS idx_push_device_tokens_expo ON push_device_tokens (expo_push_token)`
+  );
+  await q(
+    `CREATE INDEX IF NOT EXISTS idx_push_device_tokens_user ON push_device_tokens (user_id, updated_at DESC)`
+  );
+
+  await q(`
     CREATE TABLE IF NOT EXISTS moderation_reports (
       id TEXT PRIMARY KEY,
       reporter_user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -381,6 +405,117 @@ async function runMigrations() {
   await q(`CREATE INDEX IF NOT EXISTS idx_posts_circle_created ON posts (circle_id, created_at DESC)`);
   await q(`CREATE INDEX IF NOT EXISTS idx_posts_author_created ON posts (author_user_id, created_at DESC)`);
   await q(`ALTER TABLE posts ADD COLUMN IF NOT EXISTS video_url TEXT`);
+  await q(`ALTER TABLE posts ADD COLUMN IF NOT EXISTS post_type TEXT NOT NULL DEFAULT 'text'`);
+  await q(`ALTER TABLE posts ADD COLUMN IF NOT EXISTS payload_json TEXT NOT NULL DEFAULT '{}'`);
+  await q(`ALTER TABLE posts ADD COLUMN IF NOT EXISTS detected_topics_json TEXT NOT NULL DEFAULT '[]'`);
+  await q(`ALTER TABLE posts ADD COLUMN IF NOT EXISTS reach_state TEXT NOT NULL DEFAULT 'normal'`);
+  await q(`ALTER TABLE posts ADD COLUMN IF NOT EXISTS view_count BIGINT NOT NULL DEFAULT 0`);
+  await q(`ALTER TABLE posts ADD COLUMN IF NOT EXISTS ai_risk_score DOUBLE PRECISION NOT NULL DEFAULT 0`);
+  await q(`ALTER TABLE posts ADD COLUMN IF NOT EXISTS video_duration_ms INTEGER`);
+  await q(`ALTER TABLE posts ADD COLUMN IF NOT EXISTS updated_at BIGINT`);
+  await q(`ALTER TABLE users ADD COLUMN IF NOT EXISTS posting_muted_until BIGINT NOT NULL DEFAULT 0`);
+  await q(`ALTER TABLE users ADD COLUMN IF NOT EXISTS creator_verified SMALLINT NOT NULL DEFAULT 0`);
+  await q(`ALTER TABLE users ADD COLUMN IF NOT EXISTS profile_banner_url TEXT`);
+  await q(`ALTER TABLE users ADD COLUMN IF NOT EXISTS profile_accent TEXT`);
+  await q(`ALTER TABLE users ADD COLUMN IF NOT EXISTS profile_location TEXT`);
+  await q(`ALTER TABLE users ADD COLUMN IF NOT EXISTS profile_languages TEXT`);
+  await q(`ALTER TABLE users ADD COLUMN IF NOT EXISTS profile_interests TEXT`);
+  await q(`ALTER TABLE users ADD COLUMN IF NOT EXISTS profile_purpose TEXT`);
+  await q(`ALTER TABLE users ADD COLUMN IF NOT EXISTS profile_occupation TEXT`);
+  await q(`ALTER TABLE users ADD COLUMN IF NOT EXISTS profile_relationship TEXT`);
+  await q(`ALTER TABLE users ADD COLUMN IF NOT EXISTS profile_website TEXT`);
+  await q(`ALTER TABLE users ADD COLUMN IF NOT EXISTS country TEXT`);
+  await q(
+    `ALTER TABLE users ADD COLUMN IF NOT EXISTS profile_privacy_json TEXT NOT NULL DEFAULT '{}'`
+  );
+  await q(`ALTER TABLE users ADD COLUMN IF NOT EXISTS last_profile_active_at BIGINT NOT NULL DEFAULT 0`);
+  await q(`ALTER TABLE moderation_reports ADD COLUMN IF NOT EXISTS reason_code TEXT`);
+
+  await q(`
+    CREATE TABLE IF NOT EXISTS dm_chat_member_prefs (
+      chat_id TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      auto_delete_sec INTEGER NOT NULL DEFAULT 0,
+      disable_sharing SMALLINT NOT NULL DEFAULT 0,
+      updated_at BIGINT NOT NULL,
+      PRIMARY KEY (chat_id, user_id)
+    )
+  `);
+  await q(
+    `CREATE INDEX IF NOT EXISTS idx_dm_chat_member_prefs_user ON dm_chat_member_prefs (user_id)`
+  );
+
+  await q(`ALTER TABLE private_chats ADD COLUMN IF NOT EXISTS is_secret SMALLINT NOT NULL DEFAULT 0`);
+  await q(`ALTER TABLE messages ADD COLUMN IF NOT EXISTS no_forward SMALLINT NOT NULL DEFAULT 0`);
+
+  await q(`
+    CREATE TABLE IF NOT EXISTS dm_gifts (
+      id TEXT PRIMARY KEY,
+      chat_id TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+      from_user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      to_user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      emoji TEXT NOT NULL DEFAULT '🎁',
+      note TEXT,
+      created_at BIGINT NOT NULL
+    )
+  `);
+  await q(`CREATE INDEX IF NOT EXISTS idx_dm_gifts_chat_created ON dm_gifts (chat_id, created_at DESC)`);
+
+  await q(`
+    CREATE TABLE IF NOT EXISTS drop_poll_votes (
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      post_id TEXT NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
+      option_id TEXT NOT NULL,
+      created_at BIGINT NOT NULL,
+      PRIMARY KEY (user_id, post_id)
+    )
+  `);
+  await q(`CREATE INDEX IF NOT EXISTS idx_drop_poll_votes_post ON drop_poll_votes (post_id)`);
+
+  await q(`
+    CREATE TABLE IF NOT EXISTS drop_views (
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      post_id TEXT NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
+      seen_at BIGINT NOT NULL,
+      PRIMARY KEY (user_id, post_id)
+    )
+  `);
+  await q(`CREATE INDEX IF NOT EXISTS idx_drop_views_post ON drop_views (post_id)`);
+
+  await q(`
+    CREATE TABLE IF NOT EXISTS user_warnings (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      actor_user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+      message TEXT NOT NULL,
+      created_at BIGINT NOT NULL
+    )
+  `);
+  await q(`CREATE INDEX IF NOT EXISTS idx_user_warnings_user ON user_warnings (user_id, created_at DESC)`);
+
+  await q(`
+    CREATE TABLE IF NOT EXISTS drops_ai_review_queue (
+      id TEXT PRIMARY KEY,
+      post_id TEXT NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
+      kind TEXT NOT NULL,
+      score DOUBLE PRECISION NOT NULL DEFAULT 0,
+      payload_json TEXT,
+      status TEXT NOT NULL DEFAULT 'pending',
+      created_at BIGINT NOT NULL
+    )
+  `);
+  await q(
+    `CREATE INDEX IF NOT EXISTS idx_drops_ai_review_status ON drops_ai_review_queue (status, created_at DESC)`
+  );
+
+  await q(`
+    CREATE TABLE IF NOT EXISTS trending_overrides (
+      post_id TEXT PRIMARY KEY REFERENCES posts(id) ON DELETE CASCADE,
+      action TEXT NOT NULL CHECK (action IN ('blocked', 'featured')),
+      updated_by TEXT REFERENCES users(id) ON DELETE SET NULL,
+      updated_at BIGINT NOT NULL
+    )
+  `);
 
   await q(`
     CREATE TABLE IF NOT EXISTS likes (
@@ -495,10 +630,33 @@ async function runMigrations() {
     VALUES ('ops.featureFlags', '{}', NULL, ?)
     ON CONFLICT (key) DO NOTHING
   `, [Date.now()]);
+
+  await q(
+    `
+    INSERT INTO app_config (key, value_json, updated_by, updated_at)
+    VALUES (
+      'drops.limits',
+      '{"maxVideoSec":60,"maxImagesPerPost":8,"postCooldownSec":5,"trendingWindowHours":24,"moderationSensitivity":0.5}',
+      NULL,
+      ?
+    )
+    ON CONFLICT (key) DO NOTHING
+  `,
+    [Date.now()]
+  );
+
+  await q(
+    `
+    INSERT INTO app_config (key, value_json, updated_by, updated_at)
+    VALUES ('drops.trendingBlocklist', '[]', NULL, ?)
+    ON CONFLICT (key) DO NOTHING
+  `,
+    [Date.now()]
+  );
 }
 
 async function initDb() {
-  const url = process.env.DATABASE_URL;
+  const url = getServerEnv().databaseUrl;
   if (!url || typeof url !== 'string' || url.trim().length < 8) {
     throw new Error(
       'DATABASE_URL is required (PostgreSQL connection string, e.g. Neon). Set it in server/.env'

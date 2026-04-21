@@ -1,4 +1,4 @@
-import { Audio as ExpoAudio } from 'expo-av';
+import { Audio as ExpoAudio } from '../lib/expoAv';
 import * as LegacyFileSystem from 'expo-file-system/legacy';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Platform } from 'react-native';

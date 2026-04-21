@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   FlatList,
@@ -12,10 +12,12 @@ import {
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { Heart } from 'lucide-react-native';
+import { Heart, X } from 'lucide-react-native';
 import { Image } from 'expo-image';
 import type { DropReply } from '../../lib/dropsApi';
 import { fetchDropReplies, replyDropApi } from '../../lib/dropsApi';
+import { composeDropReplyBody } from '../../lib/dropReplyCompose';
+import { useShellTheme } from '../../contexts/ShellThemeContext';
 
 const QUICK_EMOJIS = ['❤️', '👏', '🔥', '😂', '😮', '👍', '🙌'];
 
@@ -54,11 +56,14 @@ export default function DropCommentsSheet({
   onReplied,
 }: Props) {
   const insets = useSafeAreaInsets();
+  const { theme } = useShellTheme();
   const [loading, setLoading] = useState(true);
   const [items, setItems] = useState<DropReply[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
+  const [replyTo, setReplyTo] = useState<DropReply | null>(null);
+  const inputRef = useRef<TextInput>(null);
 
   const load = useCallback(async () => {
     if (!postId || !userId) return;
@@ -77,6 +82,7 @@ export default function DropCommentsSheet({
   useEffect(() => {
     if (visible) {
       setDraft('');
+      setReplyTo(null);
       void load();
     }
   }, [visible, load]);
@@ -87,12 +93,14 @@ export default function DropCommentsSheet({
   );
 
   const send = async () => {
-    const body = draft.trim();
-    if (!body || !userId || sending) return;
+    const bodyRaw = draft.trim();
+    if (!bodyRaw || !userId || sending) return;
+    const body = replyTo ? composeDropReplyBody(replyTo, bodyRaw) : bodyRaw;
     setSending(true);
     try {
       await replyDropApi(userId, postId, body);
       setDraft('');
+      setReplyTo(null);
       onReplied();
       await load();
     } catch (e) {
@@ -114,16 +122,16 @@ export default function DropCommentsSheet({
         keyboardVerticalOffset={Platform.OS === 'ios' ? 8 : 0}
       >
         <Pressable style={styles.backdrop} onPress={onClose} />
-        <View style={[styles.sheet, { paddingBottom: Math.max(insets.bottom, 10) }]}>
-          <View style={styles.grab} />
-          <Text style={styles.headerTitle}>Comments</Text>
+        <View style={[styles.sheet, { backgroundColor: theme.surface, paddingBottom: Math.max(insets.bottom, 10) }]}>
+          <View style={[styles.grab, { backgroundColor: theme.border }]} />
+          <Text style={[styles.headerTitle, { color: theme.text }]}>Comments</Text>
 
           {loading ? (
             <View style={styles.centerPad}>
               <ActivityIndicator color="#64748b" />
             </View>
           ) : error ? (
-            <Text style={styles.errorText}>{error}</Text>
+            <Text style={[styles.errorText, { color: theme.errorText }]}>{error}</Text>
           ) : (
             <FlatList
               data={items}
@@ -132,39 +140,72 @@ export default function DropCommentsSheet({
               contentContainerStyle={styles.listContent}
               nestedScrollEnabled
               keyboardShouldPersistTaps="handled"
-              ListEmptyComponent={<Text style={styles.empty}>No comments yet.</Text>}
+              ListEmptyComponent={<Text style={[styles.empty, { color: theme.textMuted }]}>No comments yet.</Text>}
               renderItem={({ item }) => (
-                <View style={styles.row}>
+                <View style={[styles.row, { borderBottomColor: theme.borderSubtle }]}>
                   <View style={styles.avatarWrap}>
                     {item.authorAvatarUrl ? (
                       <Image source={{ uri: item.authorAvatarUrl }} style={styles.avatarImg} />
                     ) : (
-                      <View style={styles.avatarFallback}>
-                        <Text style={styles.avatarLetter}>{initials(item.authorName)}</Text>
+                      <View style={[styles.avatarFallback, { backgroundColor: theme.avatarFallbackBg }]}>
+                        <Text style={[styles.avatarLetter, { color: theme.avatarFallbackText }]}>{initials(item.authorName)}</Text>
                       </View>
                     )}
                   </View>
                   <View style={styles.rowBody}>
                     <Text style={styles.userLine}>
-                      <Text style={styles.userName}>{item.authorName}</Text>
+                      <Text style={[styles.userName, { color: theme.text }]}>{item.authorName}</Text>
                       <Text style={styles.dot}> </Text>
-                      <Text style={styles.time}>{timeAgoShort(item.createdAt)}</Text>
+                      <Text style={[styles.time, { color: theme.textMuted }]}>{timeAgoShort(item.createdAt)}</Text>
                     </Text>
-                    <Text style={styles.commentBody}>{item.body}</Text>
-                    <Pressable hitSlop={8}>
-                      <Text style={styles.replyLink}>Reply</Text>
+                    <Text style={[styles.commentBody, { color: theme.textSecondary }]}>{item.body}</Text>
+                    <Pressable
+                      hitSlop={8}
+                      onPress={() => {
+                        setReplyTo(item);
+                        requestAnimationFrame(() => inputRef.current?.focus());
+                      }}
+                    >
+                      <Text style={[styles.replyLink, { color: theme.accent }]}>Reply</Text>
                     </Pressable>
                   </View>
                   <View style={styles.likeCol}>
-                    <Heart size={16} color="#94a3b8" strokeWidth={2} />
-                    <Text style={styles.likeNum}> </Text>
+                    <Heart size={16} color={theme.textMuted} strokeWidth={2} />
+                    <Text style={[styles.likeNum, { color: theme.textMuted }]}> </Text>
                   </View>
                 </View>
               )}
             />
           )}
 
-          <View style={styles.emojiRow}>
+          {replyTo ? (
+            <View
+              style={[
+                styles.replyStrip,
+                { borderTopColor: theme.borderSubtle, backgroundColor: theme.inputBg },
+              ]}
+            >
+              <View style={styles.replyStripMain}>
+                <Text style={[styles.replyStripLabel, { color: theme.textMuted }]} numberOfLines={1}>
+                  Replying to {replyTo.authorName}
+                </Text>
+                <Text style={[styles.replyStripSnippet, { color: theme.textSecondary }]} numberOfLines={2}>
+                  {replyTo.body}
+                </Text>
+              </View>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Cancel reply-to comment"
+                onPress={() => setReplyTo(null)}
+                hitSlop={10}
+                style={({ pressed }) => [styles.replyStripClose, pressed && { opacity: 0.55 }]}
+              >
+                <X size={20} color={theme.textMuted} strokeWidth={2.2} />
+              </Pressable>
+            </View>
+          ) : null}
+
+          <View style={[styles.emojiRow, { borderTopColor: theme.border }]}>
             {QUICK_EMOJIS.map((em) => (
               <Pressable key={em} style={styles.emojiHit} onPress={() => appendEmoji(em)}>
                 <Text style={styles.emoji}>{em}</Text>
@@ -176,17 +217,23 @@ export default function DropCommentsSheet({
             {viewerAvatarUrl ? (
               <Image source={{ uri: viewerAvatarUrl }} style={styles.meAvatar} />
             ) : (
-              <View style={styles.meAvatarFallback}>
-                <Text style={styles.meAvatarLetter}>{initials(viewerDisplayName)}</Text>
+              <View style={[styles.meAvatarFallback, { backgroundColor: theme.avatarFallbackBg }]}>
+                <Text style={[styles.meAvatarLetter, { color: theme.avatarFallbackText }]}>{initials(viewerDisplayName)}</Text>
               </View>
             )}
-            <View style={styles.inputShell}>
+            <View
+              style={[
+                styles.inputShell,
+                { borderColor: theme.inputBorder, backgroundColor: theme.inputBg },
+              ]}
+            >
               <TextInput
+                ref={inputRef}
                 value={draft}
                 onChangeText={setDraft}
                 placeholder={placeholder}
-                placeholderTextColor="#94a3b8"
-                style={styles.input}
+                placeholderTextColor={theme.placeholder}
+                style={[styles.input, { color: theme.text }]}
                 multiline
                 maxLength={240}
               />
@@ -196,14 +243,18 @@ export default function DropCommentsSheet({
                   /* reserved — short clips ship as R2 video URLs on the drop */
                 }}
               >
-                <Text style={styles.gifLabel}>GIF</Text>
+                <Text style={[styles.gifLabel, { color: theme.textMuted }]}>GIF</Text>
               </Pressable>
               <Pressable
-                style={[styles.inlinePost, (!draft.trim() || sending) && styles.inlinePostOff]}
+                style={[
+                  styles.inlinePost,
+                  { backgroundColor: theme.accent },
+                  (!draft.trim() || sending) && styles.inlinePostOff,
+                ]}
                 disabled={!draft.trim() || sending}
                 onPress={() => void send()}
               >
-                <Text style={styles.inlinePostText}>{sending ? '…' : 'Post'}</Text>
+                <Text style={[styles.inlinePostText, { color: theme.accentFg }]}>{sending ? '…' : 'Post'}</Text>
               </Pressable>
             </View>
           </View>
@@ -217,7 +268,6 @@ const styles = StyleSheet.create({
   flex: { flex: 1, justifyContent: 'flex-end' },
   backdrop: { ...StyleSheet.absoluteFillObject, backgroundColor: 'rgba(0,0,0,0.45)' },
   sheet: {
-    backgroundColor: '#ffffff',
     borderTopLeftRadius: 16,
     borderTopRightRadius: 16,
     maxHeight: '88%',
@@ -235,20 +285,18 @@ const styles = StyleSheet.create({
     textAlign: 'center',
     fontSize: 16,
     fontWeight: '700',
-    color: '#0f172a',
     marginBottom: 8,
   },
   centerPad: { paddingVertical: 32 },
-  errorText: { color: '#b91c1c', paddingHorizontal: 16, marginBottom: 8 },
+  errorText: { paddingHorizontal: 16, marginBottom: 8 },
   list: { maxHeight: 340 },
   listContent: { paddingHorizontal: 14, paddingBottom: 8 },
-  empty: { color: '#64748b', textAlign: 'center', paddingVertical: 24 },
+  empty: { textAlign: 'center', paddingVertical: 24 },
   row: {
     flexDirection: 'row',
     alignItems: 'flex-start',
     paddingVertical: 10,
     borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: '#f1f5f9',
   },
   avatarWrap: { marginRight: 10 },
   avatarImg: { width: 36, height: 36, borderRadius: 18 },
@@ -256,27 +304,37 @@ const styles = StyleSheet.create({
     width: 36,
     height: 36,
     borderRadius: 18,
-    backgroundColor: '#e2e8f0',
     alignItems: 'center',
     justifyContent: 'center',
   },
-  avatarLetter: { fontWeight: '800', color: '#475569' },
+  avatarLetter: { fontWeight: '800' },
   rowBody: { flex: 1, minWidth: 0 },
   userLine: { flexWrap: 'wrap' },
-  userName: { fontWeight: '700', fontSize: 14, color: '#0f172a' },
+  userName: { fontWeight: '700', fontSize: 14 },
   dot: { fontSize: 14 },
-  time: { fontWeight: '500', fontSize: 13, color: '#94a3b8' },
-  commentBody: { fontSize: 14, color: '#1e293b', marginTop: 4, lineHeight: 20 },
-  replyLink: { marginTop: 6, fontSize: 13, fontWeight: '600', color: '#94a3b8' },
+  time: { fontWeight: '500', fontSize: 13 },
+  commentBody: { fontSize: 14, marginTop: 4, lineHeight: 20 },
+  replyLink: { marginTop: 6, fontSize: 13, fontWeight: '700' },
+  replyStrip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderTopWidth: StyleSheet.hairlineWidth,
+  },
+  replyStripMain: { flex: 1, minWidth: 0 },
+  replyStripLabel: { fontSize: 12, fontWeight: '700', letterSpacing: 0.2 },
+  replyStripSnippet: { marginTop: 4, fontSize: 13, lineHeight: 18, fontWeight: '500' },
+  replyStripClose: { padding: 6 },
   likeCol: { alignItems: 'center', paddingLeft: 6, width: 28 },
-  likeNum: { fontSize: 11, color: '#94a3b8', marginTop: 2 },
+  likeNum: { fontSize: 11, marginTop: 2 },
   emojiRow: {
     flexDirection: 'row',
     paddingHorizontal: 10,
     paddingVertical: 6,
     gap: 4,
     borderTopWidth: StyleSheet.hairlineWidth,
-    borderTopColor: '#e2e8f0',
   },
   emojiHit: { paddingHorizontal: 6, paddingVertical: 4 },
   emoji: { fontSize: 22 },
@@ -292,19 +350,16 @@ const styles = StyleSheet.create({
     width: 36,
     height: 36,
     borderRadius: 18,
-    backgroundColor: '#e2e8f0',
     alignItems: 'center',
     justifyContent: 'center',
   },
-  meAvatarLetter: { fontWeight: '800', color: '#475569' },
+  meAvatarLetter: { fontWeight: '800' },
   inputShell: {
     flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
     borderRadius: 22,
     borderWidth: StyleSheet.hairlineWidth,
-    borderColor: '#e2e8f0',
-    backgroundColor: '#f8fafc',
     paddingLeft: 14,
     paddingRight: 6,
     minHeight: 44,
@@ -314,17 +369,15 @@ const styles = StyleSheet.create({
     maxHeight: 88,
     paddingVertical: 10,
     fontSize: 15,
-    color: '#0f172a',
   },
   gifBtn: { paddingHorizontal: 4, paddingVertical: 6 },
-  gifLabel: { fontWeight: '800', fontSize: 12, color: '#64748b' },
+  gifLabel: { fontWeight: '800', fontSize: 12 },
   inlinePost: {
     paddingHorizontal: 10,
     paddingVertical: 6,
     borderRadius: 8,
-    backgroundColor: '#6366f1',
     marginRight: 4,
   },
   inlinePostOff: { opacity: 0.35 },
-  inlinePostText: { color: '#fff', fontWeight: '800', fontSize: 12 },
+  inlinePostText: { fontWeight: '800', fontSize: 12 },
 });

@@ -110,6 +110,7 @@ export function WebMediaViewer(props: MediaViewerProps) {
     thumbnailUrl,
     createdAt,
     messageId,
+    imageIndex,
     galleryItems,
     onClose,
     onGoToMessage,
@@ -153,13 +154,18 @@ export function WebMediaViewer(props: MediaViewerProps) {
 
   useEffect(() => {
     if (!visible) return;
-    setCarouselIndex(0);
+    const total = items.length > 0 ? items.length : 1;
+    const zeroBased =
+      typeof imageIndex === 'number' && imageIndex >= 1 && total > 0
+        ? Math.min(imageIndex - 1, total - 1)
+        : 0;
+    setCarouselIndex(zeroBased);
     setLoadErr(false);
     setReactionsOpen(false);
     setScale(1);
     setTx(0);
     setTy(0);
-  }, [visible]);
+  }, [visible, imageIndex, items.length]);
 
   useEffect(() => {
     setCarouselIndex((i) => clamp(i, 0, Math.max(0, items.length - 1)));

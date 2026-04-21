@@ -1,7 +1,7 @@
 import { io, type Socket } from 'socket.io-client';
 
 import { getMemoryAccessToken } from './circleSession';
-import { circleApiBaseUrl } from './voiceSend';
+import { circleApiBaseUrl } from './circleApiEnv';
 
 function authPayload(userId: string, accessToken: string | null | undefined) {
   const token = (accessToken ?? getMemoryAccessToken() ?? '').trim();

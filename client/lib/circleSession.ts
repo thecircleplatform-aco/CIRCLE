@@ -1,7 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Crypto from 'expo-crypto';
 
-import { circleApiBaseUrl } from './voiceSend';
+import { circleApiBaseUrl } from './circleApiEnv';
 
 const STORAGE_USER = 'circle_user_id_v1';
 const STORAGE_NAME = 'circle_display_name_v1';

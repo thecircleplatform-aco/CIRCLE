@@ -1,6 +1,7 @@
 const crypto = require('crypto');
 const { one, many, q } = require('./db');
 const messageService = require('./messageService');
+const dmPrefsService = require('./dmPrefsService');
 
 async function seedCircles() {
   await messageService.ensureDefaultChat();
@@ -224,12 +225,15 @@ async function openOrCreateDm(userId, peerUserIdRaw) {
       ? peerRow.display_name.trim().slice(0, 64)
       : 'Circle user';
   if (existing) {
+    const dmPrefs = await dmPrefsService.getSummaryForViewer(existing.chat_id, userId);
     return {
       chatId: existing.chat_id,
       peerUserId: peer,
       peerDisplayName: name,
-        peerAvatarUrl: peerRow.avatar_url || null,
-        peerGender: String(peerRow.gender || 'other').trim().toLowerCase(),
+      peerAvatarUrl: peerRow.avatar_url || null,
+      peerGender: String(peerRow.gender || 'other').trim().toLowerCase(),
+      isSecret: dmPrefs.isSecret,
+      dmPrefs,
     };
   }
   const chatId = `dm-${crypto.randomUUID()}`;
@@ -245,12 +249,15 @@ async function openOrCreateDm(userId, peerUserIdRaw) {
       const again = await one('SELECT chat_id FROM private_chats WHERE user1_id = ? AND user2_id = ?', [a, b]);
       if (again) {
         await q('DELETE FROM chats WHERE id = ?', [chatId]).catch(() => {});
+        const dmPrefsA = await dmPrefsService.getSummaryForViewer(again.chat_id, userId);
         return {
           chatId: again.chat_id,
           peerUserId: peer,
           peerDisplayName: name,
           peerAvatarUrl: peerRow.avatar_url || null,
           peerGender: String(peerRow.gender || 'other').trim().toLowerCase(),
+          isSecret: dmPrefsA.isSecret,
+          dmPrefs: dmPrefsA,
         };
       }
     }
@@ -259,12 +266,15 @@ async function openOrCreateDm(userId, peerUserIdRaw) {
   }
   await messageService.addMember(chatId, a);
   await messageService.addMember(chatId, b);
+  const dmPrefsN = await dmPrefsService.getSummaryForViewer(chatId, userId);
   return {
     chatId,
     peerUserId: peer,
     peerDisplayName: name,
     peerAvatarUrl: peerRow.avatar_url || null,
     peerGender: String(peerRow.gender || 'other').trim().toLowerCase(),
+    isSecret: dmPrefsN.isSecret,
+    dmPrefs: dmPrefsN,
   };
 }
 
@@ -352,6 +362,341 @@ async function listDiscoverableUsersForDm(currentUserId, { limit = 30, search = 
     avatarUrl: r.avatar_url ? String(r.avatar_url) : null,
     gender: String(r.gender || 'other').trim().toLowerCase(),
   }));
+}
+
+function parseProfilePrivacyJson(raw) {
+  try {
+    const o = JSON.parse(String(raw || '{}'));
+    return o && typeof o === 'object' && !Array.isArray(o) ? o : {};
+  } catch {
+    return {};
+  }
+}
+
+const FIELD_PRIV_LEVELS = new Set(['public', 'circles', 'connections', 'private']);
+
+function fieldPriv(privObj, key, def = 'public') {
+  const v = String(privObj[key] || def).toLowerCase();
+  return FIELD_PRIV_LEVELS.has(v) ? v : def;
+}
+
+async function sharesAnyCircleWith(userA, userB) {
+  const r = await one(
+    `SELECT 1 AS ok
+       FROM chat_members cm1
+       JOIN chat_members cm2 ON cm1.chat_id = cm2.chat_id
+       JOIN circles c ON c.chat_id = cm1.chat_id
+      WHERE cm1.user_id = ? AND cm2.user_id = ?
+      LIMIT 1`,
+    [userA, userB]
+  );
+  return Boolean(r);
+}
+
+async function isMutualFollowers(a, b) {
+  const r = await one(
+    `SELECT 1 AS ok
+       FROM follows f1
+       JOIN follows f2
+         ON f1.follower_user_id = ? AND f1.target_user_id = ?
+        AND f2.follower_user_id = ? AND f2.target_user_id = ?
+      LIMIT 1`,
+    [a, b, b, a]
+  );
+  return Boolean(r);
+}
+
+async function blockedEitherWay(a, b) {
+  const r = await one(
+    `SELECT 1 FROM blocked_users
+      WHERE (blocker_user_id = ? AND blocked_user_id = ?)
+         OR (blocker_user_id = ? AND blocked_user_id = ?)
+      LIMIT 1`,
+    [a, b, b, a]
+  );
+  return Boolean(r);
+}
+
+function canShowFieldLevel(level, { isSelf, sharedCircle, mutual }) {
+  if (isSelf) return true;
+  if (level === 'private') return false;
+  if (level === 'public') return true;
+  if (level === 'circles') return Boolean(sharedCircle);
+  if (level === 'connections') return Boolean(mutual);
+  return true;
+}
+
+/**
+ * Public profile card for another member (or self). Respects profile_visibility; never returns email.
+ */
+async function getUserPublicProfile(viewerUserId, targetUserId) {
+  const tid = String(targetUserId || '').trim();
+  if (!tid) {
+    const err = new Error('BAD_REQUEST');
+    err.code = 'BAD_REQUEST';
+    throw err;
+  }
+  const row = await one(
+    `SELECT
+        id,
+        display_name,
+        avatar_url,
+        circle_id,
+        gender,
+        bio,
+        created_at,
+        account_status,
+        COALESCE(profile_visibility, 'everyone') AS profile_visibility,
+        profile_banner_url,
+        profile_accent,
+        profile_location,
+        profile_languages,
+        profile_interests,
+        profile_purpose,
+        profile_occupation,
+        profile_relationship,
+        profile_website,
+        COALESCE(profile_privacy_json, '{}') AS profile_privacy_json,
+        last_profile_active_at,
+        translation_lang
+       FROM users
+      WHERE id = ?`,
+    [tid]
+  );
+  if (!row) {
+    const err = new Error('NOT_FOUND');
+    err.code = 'NOT_FOUND';
+    throw err;
+  }
+  const status = String(row.account_status || 'active').toLowerCase();
+  if (status === 'suspended' && tid !== viewerUserId) {
+    const err = new Error('NOT_FOUND');
+    err.code = 'NOT_FOUND';
+    throw err;
+  }
+  const isSelf = tid === viewerUserId;
+  if (!isSelf && (await blockedEitherWay(viewerUserId, tid))) {
+    const err = new Error('NOT_FOUND');
+    err.code = 'NOT_FOUND';
+    throw err;
+  }
+  if (!isSelf) {
+    const vis = String(row.profile_visibility || 'everyone').toLowerCase();
+    if (vis === 'nobody') {
+      const err = new Error('NOT_FOUND');
+      err.code = 'NOT_FOUND';
+      throw err;
+    }
+    if (vis === 'followers') {
+      const ok = await one(
+        `SELECT 1 AS ok
+           FROM follows
+          WHERE follower_user_id = ?
+            AND target_user_id = ?
+          LIMIT 1`,
+        [viewerUserId, tid]
+      );
+      if (!ok) {
+        const err = new Error('NOT_FOUND');
+        err.code = 'NOT_FOUND';
+        throw err;
+      }
+    }
+  }
+  const displayName =
+    typeof row.display_name === 'string' && row.display_name.trim()
+      ? row.display_name.trim().slice(0, 64)
+      : 'Circle user';
+  let bio = typeof row.bio === 'string' ? row.bio.trim() : '';
+  if (bio.length > 480) bio = `${bio.slice(0, 479)}…`;
+
+  const privObj = parseProfilePrivacyJson(row.profile_privacy_json);
+  const sharedCircle = isSelf ? true : await sharesAnyCircleWith(viewerUserId, tid);
+  const mutual = isSelf ? true : await isMutualFollowers(viewerUserId, tid);
+  const ctx = { isSelf, sharedCircle, mutual };
+
+  const pickAbout = (col, key, defPriv) => {
+    const raw = typeof row[col] === 'string' ? row[col].trim() : '';
+    if (!raw) return null;
+    if (!canShowFieldLevel(fieldPriv(privObj, key, defPriv), ctx)) return null;
+    return raw;
+  };
+
+  const followersRow = await one(`SELECT COUNT(*)::bigint AS c FROM follows WHERE target_user_id = ?`, [tid]);
+  const followersCount = Number(followersRow?.c || 0);
+  const followingRow = await one(`SELECT COUNT(*)::bigint AS c FROM follows WHERE follower_user_id = ?`, [tid]);
+  const followingCount = Number(followingRow?.c || 0);
+  const followingMe = await one(
+    `SELECT 1 FROM follows WHERE follower_user_id = ? AND target_user_id = ? LIMIT 1`,
+    [viewerUserId, tid]
+  );
+  const isFollowing = Boolean(followingMe);
+
+  const statsAllowed = canShowFieldLevel(fieldPriv(privObj, 'stats', 'public'), ctx);
+  let stats = null;
+  if (statsAllowed) {
+    const cj = await one(
+      `SELECT COUNT(DISTINCT c.id)::bigint AS c
+         FROM chat_members cm
+         JOIN circles c ON c.chat_id = cm.chat_id
+        WHERE cm.user_id = ?`,
+      [tid]
+    );
+    const dj = await one(
+      `SELECT COUNT(*)::bigint AS c FROM posts WHERE author_user_id = ? AND moderation_state <> 'blocked'`,
+      [tid]
+    );
+    const rh = await one(`SELECT COUNT(*)::bigint AS c FROM voice_rooms WHERE host_user_id = ?`, [tid]);
+    const rj = await one(
+      `SELECT COUNT(DISTINCT room_id)::bigint AS c FROM voice_room_participants WHERE user_id = ?`,
+      [tid]
+    );
+    stats = {
+      circlesJoined: Number(cj?.c || 0),
+      dropsPosted: Number(dj?.c || 0),
+      roomsHosted: Number(rh?.c || 0),
+      roomsJoined: Number(rj?.c || 0),
+      followersCount,
+      followingCount,
+    };
+  }
+
+  let circlesPreview = [];
+  if (canShowFieldLevel(fieldPriv(privObj, 'circles', 'public'), ctx)) {
+    circlesPreview = await many(
+      `SELECT c.slug, c.title, c.icon_url, cm.joined_at
+         FROM chat_members cm
+         JOIN circles c ON c.chat_id = cm.chat_id
+        WHERE cm.user_id = ?
+        ORDER BY cm.joined_at ASC
+        LIMIT 16`,
+      [tid]
+    );
+  }
+
+  let voicePresence = null;
+  let voiceHostedRecent = [];
+  if (canShowFieldLevel(fieldPriv(privObj, 'voice', 'public'), ctx)) {
+    voicePresence = await one(
+      `SELECT vr.id, vr.title, c.slug AS circle_slug, c.title AS circle_title
+         FROM voice_room_participants p
+         JOIN voice_rooms vr ON vr.id = p.room_id AND vr.ended_at IS NULL
+         JOIN circles c ON c.id = vr.circle_id
+        WHERE p.user_id = ? AND p.left_at IS NULL
+        LIMIT 1`,
+      [tid]
+    );
+    voiceHostedRecent = await many(
+      `SELECT vr.title, c.slug AS circle_slug, vr.started_at
+         FROM voice_rooms vr
+         JOIN circles c ON c.id = vr.circle_id
+        WHERE vr.host_user_id = ?
+        ORDER BY vr.started_at DESC
+        LIMIT 5`,
+      [tid]
+    );
+  }
+
+  let activity = null;
+  if (canShowFieldLevel(fieldPriv(privObj, 'activity', 'public'), ctx)) {
+    const la = await one(
+      `SELECT MAX(created_at)::bigint AS t FROM posts WHERE author_user_id = ? AND moderation_state <> 'blocked'`,
+      [tid]
+    );
+    const lastPostAt = Number(la?.t || 0);
+    const lm = await one(
+      `SELECT MAX(created_at)::bigint AS t
+         FROM messages
+        WHERE sender_id = ?
+          AND (deleted_at IS NULL OR deleted_at = 0)`,
+      [tid]
+    );
+    const lastMessageAt = Number(lm?.t || 0);
+    const lastActiveAt = Math.max(
+      Number(row.last_profile_active_at || 0),
+      lastPostAt,
+      lastMessageAt
+    );
+    const dayMs = 86400000;
+    const activeToday = lastActiveAt > 0 && Date.now() - lastActiveAt < dayMs;
+    activity = {
+      lastActiveAt,
+      activeToday,
+      weeklyBars: [0, 0, 0, 0, 0, 0, 0],
+    };
+  }
+
+  const bannerUrl =
+    row.profile_banner_url && String(row.profile_banner_url).trim()
+      ? String(row.profile_banner_url).trim()
+      : null;
+  const accent =
+    row.profile_accent && /^#[0-9A-Fa-f]{6}$/.test(String(row.profile_accent).trim())
+      ? String(row.profile_accent).trim().toLowerCase()
+      : null;
+
+  return {
+    peerUserId: String(row.id),
+    displayName,
+    circleId: String(row.circle_id || '').trim(),
+    avatarUrl: row.avatar_url ? String(row.avatar_url) : null,
+    bannerUrl: bannerUrl && canShowFieldLevel(fieldPriv(privObj, 'banner', 'public'), ctx) ? bannerUrl : null,
+    accentColor: accent && canShowFieldLevel(fieldPriv(privObj, 'banner', 'public'), ctx) ? accent : null,
+    gender: String(row.gender || 'other').trim().toLowerCase(),
+    bio: bio || null,
+    joinedAt: Number(row.created_at || 0),
+    isSelf,
+    isFollowing,
+    preferredLanguage: String(row.translation_lang || 'en').slice(0, 12),
+    about: {
+      location: pickAbout('profile_location', 'location', 'public'),
+      languages: pickAbout('profile_languages', 'languages', 'public'),
+      interests: pickAbout('profile_interests', 'interests', 'public'),
+      purpose: pickAbout('profile_purpose', 'purpose', 'public'),
+      occupation: pickAbout('profile_occupation', 'occupation', 'public'),
+      relationship: pickAbout('profile_relationship', 'relationship', 'connections'),
+      website: pickAbout('profile_website', 'website', 'public'),
+    },
+    stats,
+    circles: circlesPreview.map((r) => ({
+      slug: String(r.slug || ''),
+      title: String(r.title || ''),
+      iconUrl: r.icon_url ? String(r.icon_url) : null,
+      joinedAt: Number(r.joined_at || 0),
+    })),
+    voice: {
+      inRoom: voicePresence
+        ? {
+            roomId: String(voicePresence.id),
+            title: String(voicePresence.title || 'Voice room'),
+            circleSlug: String(voicePresence.circle_slug || ''),
+            circleTitle: String(voicePresence.circle_title || ''),
+          }
+        : null,
+      hostedRecent: voiceHostedRecent.map((r) => ({
+        title: String(r.title || ''),
+        circleSlug: String(r.circle_slug || ''),
+        startedAt: Number(r.started_at || 0),
+      })),
+    },
+    activity,
+  };
+}
+
+async function blockUser(viewerUserId, targetUserId) {
+  const tid = String(targetUserId || '').trim();
+  const vid = String(viewerUserId || '').trim();
+  if (!tid || tid === vid) {
+    const err = new Error('BAD_REQUEST');
+    err.code = 'BAD_REQUEST';
+    throw err;
+  }
+  await q(
+    `INSERT INTO blocked_users (blocker_user_id, blocked_user_id, created_at) VALUES (?, ?, ?)
+     ON CONFLICT (blocker_user_id, blocked_user_id) DO NOTHING`,
+    [vid, tid, Date.now()]
+  );
+  return { ok: true };
 }
 
 async function openPrivateChatByCircleId(currentUserId, circleIdRaw) {
@@ -769,5 +1114,7 @@ module.exports = {
   listDmChats,
   listDiscoverableUsersForDm,
   lookupUserByCircleId,
+  getUserPublicProfile,
+  blockUser,
   openPrivateChatByCircleId,
 };

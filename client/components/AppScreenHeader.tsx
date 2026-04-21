@@ -1,0 +1,107 @@
+import React from 'react';
+import { StyleSheet, Text, View, type StyleProp, type ViewStyle } from 'react-native';
+import { useShellTheme } from '../contexts/ShellThemeContext';
+
+export type AppScreenHeaderProps = {
+  title: string;
+  subtitle?: string;
+  /** When set, passed to `Text` `numberOfLines` for the subtitle. Omit for no limit (e.g. Rooms explainer). */
+  subtitleNumberOfLines?: number;
+  /**
+   * `segmentTabs`: matches Chats header when `topRowEnd` is set — centered row, compact title width.
+   * `default`: title + optional icon actions on the right.
+   */
+  layout?: 'default' | 'segmentTabs';
+  end?: React.ReactNode;
+  /** Inserted after the title row (e.g. extra controls) and before `footer`. */
+  afterTitle?: React.ReactNode;
+  /** Inserted at the bottom of the padded shell (e.g. search field). */
+  footer?: React.ReactNode;
+  style?: StyleProp<ViewStyle>;
+};
+
+/**
+ * Shared top-of-screen chrome: title, optional subtitle, optional end slot, optional footer.
+ * Used by tab screens and composed by `SearchHeader` so Chats/Explore stay visually aligned.
+ */
+export function AppScreenHeader({
+  title,
+  subtitle,
+  subtitleNumberOfLines,
+  layout = 'default',
+  end,
+  afterTitle,
+  footer,
+  style,
+}: AppScreenHeaderProps) {
+  const { theme } = useShellTheme();
+  const segmentTabs = layout === 'segmentTabs';
+  const hasEnd = Boolean(end);
+
+  return (
+    <View style={[styles.wrap, { backgroundColor: theme.bg }, style]}>
+      <View style={[styles.topRow, segmentTabs && hasEnd ? styles.topRowWithEnd : null]}>
+        <View style={[styles.titleBlock, segmentTabs && hasEnd ? styles.titleBlockWhenEnd : null]}>
+          <Text
+            style={[styles.title, { color: theme.text }]}
+            numberOfLines={segmentTabs && hasEnd ? 1 : undefined}
+          >
+            {title}
+          </Text>
+          {subtitle ? (
+            <Text
+              style={[styles.subtitle, { color: theme.textMuted }]}
+              {...(subtitleNumberOfLines !== undefined ? { numberOfLines: subtitleNumberOfLines } : {})}
+            >
+              {subtitle}
+            </Text>
+          ) : null}
+        </View>
+        {hasEnd ? (
+          segmentTabs ? (
+            <View style={styles.topRowEnd}>{end}</View>
+          ) : (
+            <View style={styles.topActions}>{end}</View>
+          )
+        ) : null}
+      </View>
+      {afterTitle ? <View style={styles.afterTitle}>{afterTitle}</View> : null}
+      {footer}
+    </View>
+  );
+}
+
+/** Layout tokens shared with `SearchHeader` for the search row. */
+export const appScreenHeaderChrome = {
+  wrapPaddingH: 16,
+  wrapPaddingTop: 8,
+  wrapPaddingBottom: 10,
+} as const;
+
+const styles = StyleSheet.create({
+  wrap: {
+    paddingHorizontal: appScreenHeaderChrome.wrapPaddingH,
+    paddingTop: appScreenHeaderChrome.wrapPaddingTop,
+    paddingBottom: appScreenHeaderChrome.wrapPaddingBottom,
+  },
+  topRow: { flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'space-between' },
+  topRowWithEnd: { alignItems: 'center' },
+  topRowEnd: { flex: 1, minWidth: 0, marginLeft: 8, justifyContent: 'center' },
+  topActions: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  titleBlock: { flex: 1, paddingRight: 8, minWidth: 0 },
+  titleBlockWhenEnd: {
+    flex: 0,
+    flexGrow: 0,
+    flexShrink: 0,
+    minWidth: 96,
+    paddingRight: 8,
+  },
+  title: { fontSize: 29, fontWeight: '800', letterSpacing: -0.4 },
+  subtitle: {
+    marginTop: 4,
+    fontSize: 14,
+    fontWeight: '500',
+    lineHeight: 20,
+  },
+  afterTitle: { marginTop: 8 },
+});

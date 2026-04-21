@@ -1,0 +1,32 @@
+# Circle mobile app — WEB BUILD ONLY (Expo static export + nginx). Same product as iOS/Android, browser bundle.
+# This is NOT the Node API (see ../server/fly.toml) and NOT the admin dashboard (separate repo).
+# Always deploy from this `client/` folder so the build context is only the Expo app: `npm run deploy:fly` or `cd client && fly deploy`
+# From repo root (optional): npm run deploy:fly:web
+# After first deploy, add this site origin to the API Fly secret CORS_ORIGINS (comma-separated).
+app = "circle-expo-web"
+primary_region = "sin"
+
+[build]
+  dockerfile = "Dockerfile.web"
+
+[build.args]
+  EXPO_PUBLIC_CIRCLE_API_URL = "https://status.thecircleplatform.org"
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  auto_stop_machines = "off"
+  auto_start_machines = true
+  min_machines_running = 0
+
+  [http_service.concurrency]
+    type = "requests"
+    soft_limit = 200
+    hard_limit = 250
+
+[[http_service.checks]]
+  interval = "30s"
+  timeout = "5s"
+  grace_period = "30s"
+  method = "GET"
+  path = "/health"

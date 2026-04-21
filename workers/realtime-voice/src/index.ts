@@ -8,7 +8,15 @@
  */
 import { verifyCircleAccessToken, readBearer } from './auth';
 import { rtkAddParticipant, rtkCreateMeeting } from './cfRealtime';
-import { createNeon, decrementOrEnd, insertSessionStart, bumpJoinCount, markSessionEnded } from './neon';
+import {
+  createNeon,
+  decrementOrEnd,
+  insertSessionStart,
+  bumpJoinCount,
+  markSessionEnded,
+  getActiveMeetingByCircle,
+  getActiveSessionByMeeting,
+} from './neon';
 import { corsPreflight, json } from './http';
 import { readBearer as readAdminBearer, signAdminJwt, verifyAdminJwt } from './adminJwt';
 
@@ -198,6 +206,7 @@ export default {
           title,
           circleId,
           hostUserId: user.userId,
+          callKind: 'circle',
         });
 
         return json({
@@ -209,19 +218,103 @@ export default {
         });
       }
 
+      if (path === '/createDirectCall' && request.method === 'POST') {
+        const user = await requireUser(request, env);
+        if (!user) return json({ ok: false, error: 'unauthorized' }, 401);
+        const body = (await request.json().catch(() => ({}))) as { peerUserId?: string; title?: string };
+        const peerUserId = typeof body.peerUserId === 'string' ? body.peerUserId.trim() : '';
+        if (!peerUserId || peerUserId.length < 8) {
+          return json({ ok: false, error: 'peerUserId_required' }, 400);
+        }
+        if (peerUserId === user.userId) {
+          return json({ ok: false, error: 'cannot_call_self' }, 400);
+        }
+        const title =
+          typeof body.title === 'string' && body.title.trim()
+            ? body.title.trim().slice(0, 120)
+            : 'Direct call';
+
+        let recordingConfig: Record<string, unknown> | undefined;
+        if (env.RTK_RECORDING_CONFIG_JSON) {
+          try {
+            recordingConfig = JSON.parse(env.RTK_RECORDING_CONFIG_JSON) as Record<string, unknown>;
+          } catch {
+            return json({ ok: false, error: 'invalid_RTK_RECORDING_CONFIG_JSON' }, 400);
+          }
+        }
+
+        const meeting = await rtkCreateMeeting({
+          accountId,
+          appId,
+          apiToken: cfTok,
+          title,
+          recordOnStart: false,
+          recordingConfig,
+        });
+
+        const participant = await rtkAddParticipant({
+          accountId,
+          appId,
+          apiToken: cfTok,
+          meetingId: meeting.id,
+          customParticipantId: user.userId,
+          presetName: preset,
+          name: user.userId,
+        });
+
+        await insertSessionStart(sql, {
+          meetingId: meeting.id,
+          title,
+          circleId: null,
+          hostUserId: user.userId,
+          peerUserId,
+          callKind: 'direct',
+        });
+
+        return json({
+          ok: true,
+          meetingId: meeting.id,
+          authToken: participant.token,
+          participantId: participant.id,
+        });
+      }
+
       if (path === '/joinRoom' && request.method === 'POST') {
         const user = await requireUser(request, env);
         if (!user) return json({ ok: false, error: 'unauthorized' }, 401);
-        const body = (await request.json().catch(() => ({}))) as { meetingId?: string };
-        const meetingId = typeof body.meetingId === 'string' ? body.meetingId.trim() : '';
-        if (!meetingId) return json({ ok: false, error: 'meetingId_required' }, 400);
+        const body = (await request.json().catch(() => ({}))) as { meetingId?: string; circleId?: string };
+        let meetingId = typeof body.meetingId === 'string' ? body.meetingId.trim() : '';
+        const circleId = typeof body.circleId === 'string' ? body.circleId.trim() : '';
+
+        if (!meetingId && !circleId) {
+          return json({ ok: false, error: 'meetingId_or_circleId_required' }, 400);
+        }
+
+        if (!meetingId && circleId) {
+          const active = await getActiveMeetingByCircle(sql, circleId);
+          if (!active?.meetingId) return json({ ok: false, error: 'active_meeting_not_found' }, 404);
+          if (active.participantCount >= 5) return json({ ok: false, error: 'room_full' }, 409);
+          meetingId = active.meetingId;
+        } else {
+          const active = await getActiveSessionByMeeting(sql, meetingId);
+          if (!active) return json({ ok: false, error: 'meeting_not_found' }, 404);
+          if (active.callKind === 'direct') {
+            const allowed =
+              user.userId === active.hostUserId ||
+              (active.peerUserId != null && user.userId === active.peerUserId);
+            if (!allowed) return json({ ok: false, error: 'forbidden' }, 403);
+          }
+          if (active.participantCount >= active.maxParticipants) {
+            return json({ ok: false, error: 'room_full' }, 409);
+          }
+        }
 
         const participant = await rtkAddParticipant({
           accountId,
           appId,
           apiToken: cfTok,
           meetingId,
-          customParticipantId: crypto.randomUUID(),
+          customParticipantId: user.userId,
           presetName: preset,
           name: user.userId,
         });
@@ -253,7 +346,11 @@ export default {
       }
 
       if (path === '/health' && request.method === 'GET') {
-        return json({ ok: true, service: 'circle-realtime-voice', routes: ['admin/login', 'admin/users/lookup'] });
+        return json({
+          ok: true,
+          service: 'circle-realtime-voice',
+          routes: ['admin/login', 'admin/users/lookup', 'createRoom', 'createDirectCall', 'joinRoom', 'leaveRoom'],
+        });
       }
 
       return json({ ok: false, error: 'not_found' }, 404);

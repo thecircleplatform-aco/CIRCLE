@@ -1,49 +1,83 @@
 const crypto = require('crypto');
+const { getServerEnv } = require('./envConfig');
 
 const TTL_MS = 15 * 60 * 1000;
-/** @type {Map<string, { key: string; contentType: string; expiresAt: number }>} */
-const map = new Map();
 
-function sweep() {
-  const now = Date.now();
-  for (const [k, v] of map) {
-    if (v.expiresAt < now) {
-      map.delete(k);
-    }
-  }
+/** Prefer a dedicated secret so upload tokens are stable even if JWT rotates. */
+function signingSecret() {
+  const e = getServerEnv();
+  const fromEnv = String(process.env.R2_UPLOAD_TOKEN_SECRET || '').trim();
+  const s = fromEnv || e.jwtSecret || e.jwtRefreshSecret || e.r2.secretAccessKey;
+  return typeof s === 'string' && s.length >= 16 ? s : null;
+}
+
+function buildPayload(key, contentType, exp) {
+  return JSON.stringify({ k: key, c: contentType, e: exp });
 }
 
 /**
- * One-time upload slot for browser → Circle → R2 (avoids R2 S3 endpoint CORS).
+ * Stateless signed upload slot (any app instance can verify).
+ * Replaces the old in-memory Map, which broke on multi-machine deploys (presign on machine A,
+ * POST to machine B → invalid_or_expired_token) and after cold starts.
  */
 function issue({ key, contentType }) {
-  sweep();
-  const token = crypto.randomUUID();
-  map.set(token, {
-    key,
-    contentType,
-    expiresAt: Date.now() + TTL_MS,
-  });
-  return token;
+  const secret = signingSecret();
+  if (!secret) {
+    throw new Error('No secret for R2 proxy upload (set JWT_SECRET, R2_UPLOAD_TOKEN_SECRET, or R2_SECRET_ACCESS_KEY)');
+  }
+  const exp = Date.now() + TTL_MS;
+  const payload = buildPayload(key, contentType, exp);
+  const sigHex = crypto.createHmac('sha256', secret).update(payload).digest('hex');
+  const body64 = Buffer.from(payload, 'utf8').toString('base64url');
+  return `v1.${body64}.${sigHex}`;
 }
 
 /**
  * @returns {{ key: string; contentType: string } | null}
  */
 function take(token) {
-  sweep();
-  if (typeof token !== 'string' || token.length < 32) {
+  const secret = signingSecret();
+  if (!secret || typeof token !== 'string' || token.length < 16) {
     return null;
   }
-  const v = map.get(token);
-  if (!v) {
+  const parts = token.split('.');
+  if (parts.length !== 3 || parts[0] !== 'v1') {
     return null;
   }
-  map.delete(token);
-  if (v.expiresAt < Date.now()) {
+  const [, body64, sigHex] = parts;
+  if (!body64 || !sigHex || sigHex.length < 32) {
     return null;
   }
-  return { key: v.key, contentType: v.contentType };
+  let parsed;
+  try {
+    parsed = JSON.parse(Buffer.from(body64, 'base64url').toString('utf8'));
+  } catch {
+    return null;
+  }
+  if (
+    !parsed ||
+    typeof parsed.k !== 'string' ||
+    typeof parsed.c !== 'string' ||
+    typeof parsed.e !== 'number'
+  ) {
+    return null;
+  }
+  if (parsed.e < Date.now()) {
+    return null;
+  }
+  const canonical = buildPayload(parsed.k, parsed.c, parsed.e);
+  const expectedHex = crypto.createHmac('sha256', secret).update(canonical).digest('hex');
+  if (expectedHex.length !== sigHex.length) {
+    return null;
+  }
+  try {
+    if (!crypto.timingSafeEqual(Buffer.from(expectedHex, 'hex'), Buffer.from(sigHex, 'hex'))) {
+      return null;
+    }
+  } catch {
+    return null;
+  }
+  return { key: parsed.k, contentType: parsed.c };
 }
 
 module.exports = { issue, take };

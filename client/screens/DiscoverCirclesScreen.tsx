@@ -21,6 +21,7 @@ import { ensureSession } from '../lib/circleSession';
 type Props = {
   darkMode?: boolean;
   onOpenCircle: (circleId: string) => void;
+  onOpenCircleInfo?: (circleSlug: string) => void;
 };
 
 const FETCH_LIMIT = 50;
@@ -44,10 +45,19 @@ function DiscoverSkeletonCard({ darkMode }: { darkMode: boolean }) {
   );
 }
 
-export default function DiscoverCirclesScreen({ darkMode = false, onOpenCircle }: Props) {
+export default function DiscoverCirclesScreen({
+  darkMode = false,
+  onOpenCircle,
+  onOpenCircleInfo,
+}: Props) {
   const { width } = useWindowDimensions();
-  const numColumns = 2;
-  const listMaxWidth = Math.min(960, width);
+  /** Mobile: one card per row; wider viewports step up to 2 then 3 columns. */
+  const numColumns = useMemo(() => {
+    if (width < 520) return 1;
+    if (width < 900) return 2;
+    return 3;
+  }, [width]);
+  const listMaxWidth = Math.min(numColumns >= 3 ? 1100 : 960, width);
 
   const [userId, setUserId] = useState<string | null>(null);
   const [items, setItems] = useState<DiscoverCircle[]>([]);
@@ -137,26 +147,29 @@ export default function DiscoverCirclesScreen({ darkMode = false, onOpenCircle }
 
   const listPadding = useMemo(
     () => ({
-      paddingHorizontal: numColumns === 2 ? 10 : 16,
+      paddingHorizontal: 16,
       paddingBottom: 120,
       maxWidth: listMaxWidth,
       alignSelf: 'center' as const,
       width: '100%' as const,
     }),
-    [listMaxWidth, numColumns]
+    [listMaxWidth]
   );
 
   const renderItem = useCallback(
     ({ item }: { item: DiscoverCircle }) => (
-      <View style={numColumns === 2 ? styles.cellHalf : styles.cellFull}>
+      <View style={numColumns === 1 ? styles.cellFull : styles.cellGridItem}>
         <CircleCard
           item={item}
           joining={joiningId === item.circleId}
           onOpen={() => void handleJoinOrOpen(item)}
+          onInfoPress={
+            onOpenCircleInfo ? () => onOpenCircleInfo(item.slug || item.circleId) : undefined
+          }
         />
       </View>
     ),
-    [handleJoinOrOpen, joiningId, numColumns]
+    [handleJoinOrOpen, joiningId, numColumns, onOpenCircleInfo]
   );
 
   return (
@@ -165,7 +178,6 @@ export default function DiscoverCirclesScreen({ darkMode = false, onOpenCircle }
       <View style={[styles.headerAnchor, darkMode && styles.headerAnchorDark]}>
         <SearchHeader
           title="Discover"
-          subtitle="Browse communities by activity. Join in one tap."
           value={searchInput}
           onChange={setSearchInput}
           placeholder="Search circles (music, gaming, AI…)"
@@ -199,9 +211,9 @@ export default function DiscoverCirclesScreen({ darkMode = false, onOpenCircle }
           data={items}
           keyExtractor={(item) => item.circleId}
           numColumns={numColumns}
-          key={numColumns === 2 ? 'two' : 'one'}
+          key={`discover-cols-${numColumns}`}
           extraData={joiningId}
-          columnWrapperStyle={numColumns === 2 ? styles.columnWrap : undefined}
+          columnWrapperStyle={numColumns > 1 ? styles.columnWrap : undefined}
           renderItem={renderItem}
           contentContainerStyle={listPadding}
           refreshControl={
@@ -263,8 +275,9 @@ const styles = StyleSheet.create({
   skeletonList: { paddingHorizontal: 16, paddingTop: 8 },
   skeletonCard: {
     position: 'relative',
-    height: 212,
-    borderRadius: 20,
+    width: '100%',
+    aspectRatio: 4 / 5,
+    borderRadius: 16,
     overflow: 'hidden',
     borderWidth: 1,
     borderColor: 'rgba(148, 163, 184, 0.35)',
@@ -300,13 +313,14 @@ const styles = StyleSheet.create({
     gap: 12,
     marginBottom: 0,
   },
-  cellHalf: {
+  cellGridItem: {
     flex: 1,
     minWidth: 0,
-    paddingHorizontal: 4,
+    paddingHorizontal: 6,
   },
   cellFull: {
     width: '100%',
+    paddingHorizontal: 0,
   },
   centerBox: { alignItems: 'center', paddingVertical: 36, paddingHorizontal: 20 },
   empty: { color: '#64748b', fontWeight: '600', fontSize: 15, textAlign: 'center' },

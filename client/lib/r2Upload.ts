@@ -1,5 +1,3 @@
-import { Platform } from 'react-native';
-
 export type PresignPayload = {
   uploadUrl: string;
   publicUrl: string;
@@ -7,7 +5,8 @@ export type PresignPayload = {
 };
 
 /**
- * Web: POST bytes to Circle proxy (same CORS policy as API). Native: presigned PUT to R2.
+ * Prefer Circle’s POST proxy when the server provides it (avoids R2 CORS / flaky direct PUT on web
+ * and some native networking stacks). Falls back to presigned PUT.
  */
 export async function uploadBytesAfterPresign(
   presign: PresignPayload,
@@ -15,9 +14,8 @@ export async function uploadBytesAfterPresign(
   body: ArrayBuffer | Blob
 ): Promise<{ publicUrl: string }> {
   const proxyUrl = presign.proxyUploadUrl?.trim();
-  const useProxy = Platform.OS === 'web' && Boolean(proxyUrl);
 
-  if (useProxy && proxyUrl) {
+  if (proxyUrl) {
     const res = await fetch(proxyUrl, {
       method: 'POST',
       headers: { 'Content-Type': contentType },

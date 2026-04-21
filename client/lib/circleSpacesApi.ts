@@ -1,5 +1,6 @@
 import { sessionHeaders } from './circleSession';
-import { circleApiBaseUrl, localCircleApiFallbackCandidates } from './voiceSend';
+import { circleApiBaseUrl, localCircleApiFallbackCandidates } from './circleApiEnv';
+import { apiErrorOrHttpFallback } from './apiUserFacingError';
 import { readJsonObjectSafe } from './httpJson';
 
 export type CircleContext = {
@@ -25,7 +26,9 @@ export async function fetchCircleContext(
   );
   const data = await readJsonObjectSafe(res, 'circle_context');
   if (!res.ok) {
-    throw new Error(typeof data.error === 'string' ? data.error : `context HTTP ${res.status}`);
+    throw new Error(
+      apiErrorOrHttpFallback(typeof data.error === 'string' ? data.error : undefined, `context HTTP ${res.status}`)
+    );
   }
   return {
     circleId: String(data.circleId ?? ''),
@@ -49,7 +52,7 @@ export async function joinCircleApi(userId: string, circleId: string): Promise<v
   });
   const data = (await readJsonObjectSafe(res, 'circle_join')) as { error?: string };
   if (!res.ok) {
-    throw new Error(data.error || `join HTTP ${res.status}`);
+    throw new Error(apiErrorOrHttpFallback(typeof data.error === 'string' ? data.error : undefined, `join HTTP ${res.status}`));
   }
 }
 
@@ -62,9 +65,17 @@ export async function leaveCircleApi(userId: string, circleId: string): Promise<
   });
   const data = (await readJsonObjectSafe(res, 'circle_leave')) as { error?: string };
   if (!res.ok) {
-    throw new Error(data.error || `leave HTTP ${res.status}`);
+    throw new Error(apiErrorOrHttpFallback(typeof data.error === 'string' ? data.error : undefined, `leave HTTP ${res.status}`));
   }
 }
+
+export type DmPrefsSummary = {
+  effectiveAutoDeleteSec: number;
+  effectiveDisableSharing: boolean;
+  myAutoDeleteSec: number;
+  myDisableSharing: boolean;
+  isSecret: boolean;
+};
 
 export type OpenDmResult = {
   chatId: string;
@@ -72,6 +83,8 @@ export type OpenDmResult = {
   peerDisplayName: string;
   peerAvatarUrl?: string | null;
   peerGender?: string;
+  isSecret?: boolean;
+  dmPrefs?: DmPrefsSummary | null;
 };
 
 export type PrivateDmChat = {
@@ -128,7 +141,9 @@ export async function discoverCirclesApi(
   });
   const data = await readJsonObjectSafe(res, 'circles_discover');
   if (!res.ok) {
-    throw new Error(typeof data.error === 'string' ? data.error : `discover HTTP ${res.status}`);
+    throw new Error(
+      apiErrorOrHttpFallback(typeof data.error === 'string' ? data.error : undefined, `discover HTTP ${res.status}`)
+    );
   }
   const rows = Array.isArray(data.circles) ? data.circles : [];
   return rows.map((row) => {
@@ -163,7 +178,9 @@ export async function fetchActiveVoiceRoomsApi(
   });
   const data = await readJsonObjectSafe(res, 'voice_rooms_active');
   if (!res.ok) {
-    throw new Error(typeof data.error === 'string' ? data.error : `voice_rooms HTTP ${res.status}`);
+    throw new Error(
+      apiErrorOrHttpFallback(typeof data.error === 'string' ? data.error : undefined, `voice_rooms HTTP ${res.status}`)
+    );
   }
   const rows = Array.isArray(data.rooms) ? data.rooms : [];
   return rows.map((row) => {
@@ -198,7 +215,9 @@ export async function startVoiceRoomApi(
   });
   const data = await readJsonObjectSafe(res, 'voice_room_start');
   if (!res.ok) {
-    throw new Error(typeof data.error === 'string' ? data.error : `voice_room_start HTTP ${res.status}`);
+    throw new Error(
+      apiErrorOrHttpFallback(typeof data.error === 'string' ? data.error : undefined, `voice_room_start HTTP ${res.status}`)
+    );
   }
   const r = (data.room || {}) as Record<string, unknown>;
   return {
@@ -224,7 +243,9 @@ export async function joinVoiceRoomApi(userId: string, roomId: string): Promise<
   });
   const data = await readJsonObjectSafe(res, 'voice_room_join');
   if (!res.ok) {
-    throw new Error(typeof data.error === 'string' ? data.error : `voice_room_join HTTP ${res.status}`);
+    throw new Error(
+      apiErrorOrHttpFallback(typeof data.error === 'string' ? data.error : undefined, `voice_room_join HTTP ${res.status}`)
+    );
   }
 }
 
@@ -237,7 +258,9 @@ export async function leaveVoiceRoomApi(userId: string, roomId: string): Promise
   });
   const data = await readJsonObjectSafe(res, 'voice_room_leave');
   if (!res.ok) {
-    throw new Error(typeof data.error === 'string' ? data.error : `voice_room_leave HTTP ${res.status}`);
+    throw new Error(
+      apiErrorOrHttpFallback(typeof data.error === 'string' ? data.error : undefined, `voice_room_leave HTTP ${res.status}`)
+    );
   }
 }
 
@@ -256,6 +279,398 @@ export type DiscoverableDmUser = {
   avatarUrl: string | null;
   gender?: string;
 };
+
+export type ProfileAbout = {
+  location: string | null;
+  languages: string | null;
+  interests: string | null;
+  purpose: string | null;
+  occupation: string | null;
+  relationship: string | null;
+  website: string | null;
+};
+
+export type ProfileStats = {
+  circlesJoined: number;
+  dropsPosted: number;
+  roomsHosted: number;
+  roomsJoined: number;
+  followersCount: number;
+  followingCount: number;
+};
+
+export type ProfileCirclePreview = {
+  slug: string;
+  title: string;
+  iconUrl: string | null;
+  joinedAt: number;
+};
+
+export type ProfileVoicePresence = {
+  roomId: string;
+  title: string;
+  circleSlug: string;
+  circleTitle: string;
+};
+
+export type ProfileVoiceHosted = {
+  title: string;
+  circleSlug: string;
+  startedAt: number;
+};
+
+export type ProfileActivity = {
+  lastActiveAt: number;
+  activeToday: boolean;
+  weeklyBars: number[];
+};
+
+export type PublicUserProfile = {
+  peerUserId: string;
+  displayName: string;
+  circleId: string;
+  avatarUrl: string | null;
+  bannerUrl: string | null;
+  accentColor: string | null;
+  gender: string;
+  bio: string | null;
+  joinedAt: number;
+  isSelf: boolean;
+  isFollowing: boolean;
+  preferredLanguage: string;
+  about: ProfileAbout;
+  stats: ProfileStats | null;
+  circles: ProfileCirclePreview[];
+  voice: {
+    inRoom: ProfileVoicePresence | null;
+    hostedRecent: ProfileVoiceHosted[];
+  };
+  activity: ProfileActivity | null;
+};
+
+const PROFILE_HTML_ERR = 'PROFILE_HTML_RESPONSE';
+
+async function readJsonUserProfileBody(res: Response): Promise<Record<string, unknown>> {
+  const text = await res.text();
+  if (!text.trim()) return {};
+  try {
+    return JSON.parse(text) as Record<string, unknown>;
+  } catch {
+    const low = text.trim().toLowerCase();
+    if (low.startsWith('<!') || low.includes('<!doctype') || low.includes('<html')) {
+      throw new Error(PROFILE_HTML_ERR);
+    }
+    const preview = text.slice(0, 80).replace(/\s+/g, ' ');
+    throw new Error(
+      `user_public_profile_non_json_response: status=${res.status} received "${preview}"`
+    );
+  }
+}
+
+function mapAbout(raw: unknown): ProfileAbout {
+  const o = (raw || {}) as Record<string, unknown>;
+  const s = (v: unknown) => (v != null && String(v).trim() ? String(v).trim() : null);
+  return {
+    location: s(o.location),
+    languages: s(o.languages),
+    interests: s(o.interests),
+    purpose: s(o.purpose),
+    occupation: s(o.occupation),
+    relationship: s(o.relationship),
+    website: s(o.website),
+  };
+}
+
+function mapPublicUserProfile(data: Record<string, unknown>): PublicUserProfile {
+  const p = (data.profile || {}) as Record<string, unknown>;
+  const statsRaw = p.stats as Record<string, unknown> | null | undefined;
+  const stats: ProfileStats | null =
+    statsRaw && typeof statsRaw === 'object'
+      ? {
+          circlesJoined: Number(statsRaw.circlesJoined ?? 0),
+          dropsPosted: Number(statsRaw.dropsPosted ?? 0),
+          roomsHosted: Number(statsRaw.roomsHosted ?? 0),
+          roomsJoined: Number(statsRaw.roomsJoined ?? 0),
+          followersCount: Number(statsRaw.followersCount ?? 0),
+          followingCount: Number(statsRaw.followingCount ?? 0),
+        }
+      : null;
+  const circles = Array.isArray(p.circles)
+    ? (p.circles as Record<string, unknown>[]).map((c) => ({
+        slug: String(c.slug ?? ''),
+        title: String(c.title ?? ''),
+        iconUrl: c.iconUrl != null ? String(c.iconUrl) : null,
+        joinedAt: Number(c.joinedAt ?? 0),
+      }))
+    : [];
+  const voiceRaw = (p.voice || {}) as Record<string, unknown>;
+  const inRaw = voiceRaw.inRoom as Record<string, unknown> | null | undefined;
+  const inRoom: ProfileVoicePresence | null =
+    inRaw && typeof inRaw === 'object' && inRaw.roomId
+      ? {
+          roomId: String(inRaw.roomId),
+          title: String(inRaw.title ?? ''),
+          circleSlug: String(inRaw.circleSlug ?? ''),
+          circleTitle: String(inRaw.circleTitle ?? ''),
+        }
+      : null;
+  const hostedRecent = Array.isArray(voiceRaw.hostedRecent)
+    ? (voiceRaw.hostedRecent as Record<string, unknown>[]).map((r) => ({
+        title: String(r.title ?? ''),
+        circleSlug: String(r.circleSlug ?? ''),
+        startedAt: Number(r.startedAt ?? 0),
+      }))
+    : [];
+  const actRaw = p.activity as Record<string, unknown> | null | undefined;
+  const activity: ProfileActivity | null =
+    actRaw && typeof actRaw === 'object'
+      ? {
+          lastActiveAt: Number(actRaw.lastActiveAt ?? 0),
+          activeToday: Boolean(actRaw.activeToday),
+          weeklyBars: Array.isArray(actRaw.weeklyBars)
+            ? (actRaw.weeklyBars as unknown[]).map((n) => Number(n ?? 0))
+            : [0, 0, 0, 0, 0, 0, 0],
+        }
+      : null;
+
+  return {
+    peerUserId: String(p.peerUserId ?? ''),
+    displayName: String(p.displayName ?? 'Circle user'),
+    circleId: String(p.circleId ?? ''),
+    avatarUrl: p.avatarUrl != null ? String(p.avatarUrl) : null,
+    bannerUrl: p.bannerUrl != null && String(p.bannerUrl).trim() ? String(p.bannerUrl).trim() : null,
+    accentColor: p.accentColor != null && String(p.accentColor).trim() ? String(p.accentColor).trim() : null,
+    gender: String(p.gender ?? 'other'),
+    bio: p.bio != null && String(p.bio).trim() ? String(p.bio).trim() : null,
+    joinedAt: Number(p.joinedAt ?? 0),
+    isSelf: Boolean(p.isSelf),
+    isFollowing: Boolean(p.isFollowing),
+    preferredLanguage: String(p.preferredLanguage ?? 'en').slice(0, 12),
+    about: mapAbout(p.about),
+    stats,
+    circles,
+    voice: { inRoom, hostedRecent },
+    activity,
+  };
+}
+
+export async function fetchUserProfileDropsApi(
+  sessionUserId: string,
+  targetUserId: string,
+  limit = 24
+): Promise<unknown[]> {
+  const path = `/api/users/${encodeURIComponent(targetUserId.trim())}/drops?limit=${encodeURIComponent(String(limit))}`;
+  const api = circleApiBaseUrl();
+  const res = await fetch(`${api}${path}`, { headers: sessionHeaders(sessionUserId) });
+  const data = await readJsonUserProfileBody(res);
+  if (!res.ok) {
+    throw new Error(
+      apiErrorOrHttpFallback(typeof data.error === 'string' ? data.error : undefined, `profile drops HTTP ${res.status}`)
+    );
+  }
+  return Array.isArray(data.items) ? data.items : [];
+}
+
+export async function blockUserApi(sessionUserId: string, targetUserId: string): Promise<void> {
+  const api = circleApiBaseUrl();
+  const path = `/api/users/${encodeURIComponent(targetUserId.trim())}/block`;
+  const res = await fetch(`${api}${path}`, {
+    method: 'POST',
+    headers: sessionHeaders(sessionUserId),
+    body: JSON.stringify({}),
+  });
+  const data = await readJsonUserProfileBody(res);
+  if (!res.ok) {
+    throw new Error(
+      apiErrorOrHttpFallback(typeof data.error === 'string' ? data.error : undefined, `block HTTP ${res.status}`)
+    );
+  }
+}
+
+export async function submitModerationReportApi(
+  sessionUserId: string,
+  input: {
+    targetType: 'user' | 'message' | 'post';
+    targetId: string;
+    reason: string;
+    details?: string;
+    reasonCode?: string;
+  }
+): Promise<void> {
+  const api = circleApiBaseUrl();
+  const res = await fetch(`${api}/api/moderation/reports`, {
+    method: 'POST',
+    headers: sessionHeaders(sessionUserId),
+    body: JSON.stringify({
+      targetType: input.targetType,
+      targetId: input.targetId.trim(),
+      reason: input.reason.slice(0, 120),
+      details: input.details?.slice(0, 1200) ?? null,
+      reasonCode: input.reasonCode?.trim().slice(0, 64) || undefined,
+    }),
+  });
+  const data = await readJsonUserProfileBody(res);
+  if (!res.ok) {
+    throw new Error(
+      apiErrorOrHttpFallback(typeof data.error === 'string' ? data.error : undefined, `report HTTP ${res.status}`)
+    );
+  }
+}
+
+export async function reportUserToModerationApi(
+  sessionUserId: string,
+  targetUserId: string,
+  reason: string,
+  details?: string,
+  reasonCode?: string
+): Promise<void> {
+  await submitModerationReportApi(sessionUserId, {
+    targetType: 'user',
+    targetId: targetUserId,
+    reason,
+    details,
+    reasonCode,
+  });
+}
+
+export async function fetchDmPrefsApi(
+  sessionUserId: string,
+  peerUserId: string
+): Promise<OpenDmResult> {
+  const api = circleApiBaseUrl();
+  const params = new URLSearchParams({ peerUserId: peerUserId.trim() });
+  const res = await fetch(`${api}/api/dm/prefs?${params.toString()}`, {
+    headers: sessionHeaders(sessionUserId),
+  });
+  const data = await readJsonObjectSafe(res, 'dm_prefs');
+  if (!res.ok) {
+    throw new Error(
+      apiErrorOrHttpFallback(typeof data.error === 'string' ? data.error : undefined, `dm_prefs HTTP ${res.status}`)
+    );
+  }
+  return {
+    chatId: String(data.chatId ?? ''),
+    peerUserId: String(data.peerUserId ?? peerUserId),
+    peerDisplayName: String(data.peerDisplayName ?? 'User'),
+    peerAvatarUrl: data.peerAvatarUrl != null ? String(data.peerAvatarUrl) : null,
+    peerGender: String(data.peerGender ?? 'other'),
+    isSecret: Boolean(data.isSecret),
+    dmPrefs: (data.dmPrefs as DmPrefsSummary) || null,
+  };
+}
+
+export async function postDmPrefsApi(
+  sessionUserId: string,
+  peerUserId: string,
+  opts: { autoDelete?: 'off' | '1d' | '7d'; disableSharing?: boolean }
+): Promise<DmPrefsSummary> {
+  const api = circleApiBaseUrl();
+  const body: Record<string, unknown> = { peerUserId: peerUserId.trim() };
+  if (opts.autoDelete != null) body.autoDelete = opts.autoDelete;
+  if (opts.disableSharing != null) body.disableSharing = opts.disableSharing;
+  const res = await fetch(`${api}/api/dm/prefs`, {
+    method: 'POST',
+    headers: sessionHeaders(sessionUserId),
+    body: JSON.stringify(body),
+  });
+  const data = await readJsonObjectSafe(res, 'dm_prefs_post');
+  if (!res.ok) {
+    throw new Error(
+      apiErrorOrHttpFallback(typeof data.error === 'string' ? data.error : undefined, `dm_prefs POST HTTP ${res.status}`)
+    );
+  }
+  const p = data.dmPrefs as DmPrefsSummary | undefined;
+  if (!p) {
+    throw new Error(apiErrorOrHttpFallback('dm_prefs_missing', 'Chat preferences missing.'));
+  }
+  return p;
+}
+
+export async function postDmSecretChatApi(sessionUserId: string, peerUserId: string): Promise<void> {
+  const api = circleApiBaseUrl();
+  const res = await fetch(`${api}/api/dm/secret`, {
+    method: 'POST',
+    headers: sessionHeaders(sessionUserId),
+    body: JSON.stringify({ peerUserId: peerUserId.trim() }),
+  });
+  const data = await readJsonObjectSafe(res, 'dm_secret');
+  if (!res.ok) {
+    throw new Error(
+      apiErrorOrHttpFallback(typeof data.error === 'string' ? data.error : undefined, `dm_secret HTTP ${res.status}`)
+    );
+  }
+}
+
+export async function postDmGiftApi(
+  sessionUserId: string,
+  peerUserId: string,
+  opts?: { emoji?: string; note?: string }
+): Promise<void> {
+  const api = circleApiBaseUrl();
+  const res = await fetch(`${api}/api/dm/gift`, {
+    method: 'POST',
+    headers: sessionHeaders(sessionUserId),
+    body: JSON.stringify({
+      peerUserId: peerUserId.trim(),
+      emoji: opts?.emoji,
+      note: opts?.note,
+    }),
+  });
+  const data = await readJsonObjectSafe(res, 'dm_gift');
+  if (!res.ok) {
+    throw new Error(
+      apiErrorOrHttpFallback(typeof data.error === 'string' ? data.error : undefined, `dm_gift HTTP ${res.status}`)
+    );
+  }
+}
+
+export async function fetchUserPublicProfileApi(
+  sessionUserId: string,
+  targetUserId: string
+): Promise<PublicUserProfile> {
+  const path = `/api/users/${encodeURIComponent(targetUserId.trim())}/profile`;
+
+  const requestAtBase = async (baseUrl: string): Promise<PublicUserProfile> => {
+    const res = await fetch(`${baseUrl}${path}`, { headers: sessionHeaders(sessionUserId) });
+    const data = await readJsonUserProfileBody(res);
+    if (res.status === 404) {
+      throw new Error(
+        apiErrorOrHttpFallback(typeof data.error === 'string' ? data.error : undefined, "We couldn't find that profile.")
+      );
+    }
+    if (!res.ok) {
+      throw new Error(
+        apiErrorOrHttpFallback(typeof data.error === 'string' ? data.error : undefined, `profile HTTP ${res.status}`)
+      );
+    }
+    return mapPublicUserProfile(data);
+  };
+
+  const primaryBase = circleApiBaseUrl();
+  try {
+    return await requestAtBase(primaryBase);
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    const retryable =
+      msg === PROFILE_HTML_ERR || msg.includes('user_public_profile_non_json_response');
+    if (!retryable) throw e;
+
+    const fallbackBases = localCircleApiFallbackCandidates(primaryBase);
+    for (const candidate of fallbackBases) {
+      try {
+        return await requestAtBase(candidate);
+      } catch {
+        /* try next */
+      }
+    }
+
+    throw new Error(
+      msg === PROFILE_HTML_ERR
+        ? 'Profile API unavailable: the server returned a web page instead of JSON (often a missing route or wrong host). Deploy the latest Circle server with GET /api/users/:userId/profile, or set EXPO_PUBLIC_CIRCLE_API_URL in client/.env to your Node API base URL.'
+        : 'Profile API returned an unexpected response. Set EXPO_PUBLIC_CIRCLE_API_URL to your Circle API, or run the API locally on port 3004.'
+    );
+  }
+}
 
 export async function discoverUsersForDmApi(
   userId: string,
@@ -287,8 +702,9 @@ export async function discoverUsersForDmApi(
     });
     const data = await readJsonObjectSafe(res, 'users_discover_dm');
     if (!res.ok) {
-      const err = typeof data.error === 'string' ? data.error : `users_discover HTTP ${res.status}`;
-      throw new Error(err);
+      throw new Error(
+        apiErrorOrHttpFallback(typeof data.error === 'string' ? data.error : undefined, `users_discover HTTP ${res.status}`)
+      );
     }
     return parseUsers(data);
   };
@@ -327,8 +743,9 @@ export async function lookupUserByCircleIdApi(
   const data = await readJsonObjectSafe(res, 'user_lookup_circle_id');
   if (res.status === 404) return null;
   if (!res.ok) {
-    const err = typeof data.error === 'string' ? data.error : `lookup HTTP ${res.status}`;
-    throw new Error(err);
+    throw new Error(
+      apiErrorOrHttpFallback(typeof data.error === 'string' ? data.error : undefined, `lookup HTTP ${res.status}`)
+    );
   }
   const u = (data.user || {}) as Record<string, unknown>;
   return {
@@ -352,7 +769,9 @@ export async function openPrivateChatByCircleIdApi(
   });
   const data = await readJsonObjectSafe(res, 'private_chat_by_circle_id');
   if (!res.ok) {
-    throw new Error(typeof data.error === 'string' ? data.error : `private_chat HTTP ${res.status}`);
+    throw new Error(
+      apiErrorOrHttpFallback(typeof data.error === 'string' ? data.error : undefined, `private_chat HTTP ${res.status}`)
+    );
   }
   return {
     chatId: String(data.chatId ?? ''),
@@ -371,7 +790,9 @@ export async function openDmApi(userId: string, peerUserId: string): Promise<Ope
   });
   const data = await readJsonObjectSafe(res, 'dm_open');
   if (!res.ok) {
-    throw new Error(typeof data.error === 'string' ? data.error : `dm HTTP ${res.status}`);
+    throw new Error(
+      apiErrorOrHttpFallback(typeof data.error === 'string' ? data.error : undefined, `dm HTTP ${res.status}`)
+    );
   }
   return {
     chatId: String(data.chatId ?? ''),
@@ -379,6 +800,8 @@ export async function openDmApi(userId: string, peerUserId: string): Promise<Ope
     peerDisplayName: String(data.peerDisplayName ?? 'User'),
     peerAvatarUrl: data.peerAvatarUrl != null ? String(data.peerAvatarUrl) : null,
     peerGender: String(data.peerGender ?? 'other'),
+    isSecret: Boolean(data.isSecret),
+    dmPrefs: (data.dmPrefs as DmPrefsSummary) || null,
   };
 }
 
@@ -396,7 +819,9 @@ export async function listPrivateDmChatsApi(
   });
   const data = await readJsonObjectSafe(res, 'dm_list');
   if (!res.ok) {
-    throw new Error(typeof data.error === 'string' ? data.error : `dm_list HTTP ${res.status}`);
+    throw new Error(
+      apiErrorOrHttpFallback(typeof data.error === 'string' ? data.error : undefined, `dm_list HTTP ${res.status}`)
+    );
   }
   const rows = Array.isArray(data.chats) ? data.chats : [];
   return rows.map((row) => {
@@ -426,6 +851,8 @@ export async function markChatReadApi(userId: string, chatId: string): Promise<v
   }
   const data = await readJsonObjectSafe(res, 'mark_read');
   if (!res.ok) {
-    throw new Error(typeof data.error === 'string' ? data.error : `mark_read HTTP ${res.status}`);
+    throw new Error(
+      apiErrorOrHttpFallback(typeof data.error === 'string' ? data.error : undefined, `mark_read HTTP ${res.status}`)
+    );
   }
 }
