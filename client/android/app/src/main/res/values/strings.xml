@@ -1,4 +1,6 @@
 <resources>
   <string name="app_name">Circle</string>
   <string name="blob_provider_authority">com.anonymous.circle.blob_provider</string>
+  <string name="expo_splash_screen_resize_mode" translatable="false">contain</string>
+  <string name="expo_splash_screen_status_bar_translucent" translatable="false">false</string>
 </resources>

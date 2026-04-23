@@ -1,7 +1,8 @@
 import 'react-native-gesture-handler';
 import '@expo/metro-runtime';
 import { BottomSheetModalProviderGate } from './components/BottomSheetModalProviderGate';
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import * as SplashScreen from 'expo-splash-screen';
 import { Platform, StyleSheet, Text, View, useColorScheme } from 'react-native';
 import {
   chatPathForRoute,
@@ -9,27 +10,53 @@ import {
   parseProfileShareRoute,
   parseProfileUserRoute,
   parseReportUserRoute,
+  parseShellTabPath,
   profilePathForUserId,
   profileSharePathForUserId,
   readInitialChatRoute,
   reportPathForUserId,
+  shellPathForTab,
 } from './lib/chatRoute';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { setAuthSession } from './hooks/useAuthStore';
+import { resolveAbsoluteCircleMediaUrl } from './lib/circleApiEnv';
 import { clearRegisteredPushFromServer, startCirclePushListeners } from './lib/circlePush';
 import { clearAuthBundle, getMemoryAccessToken, loadStoredAuth, setMemoryAccessToken } from './lib/circleSession';
 import { setChatOpenFromPushListener } from './lib/pushNavigationBus';
 import { loadThemePref, saveThemePref } from './lib/themePref';
-import { requestDmDirectVoiceCall, setActiveTab } from './hooks/useNavigationStore';
+import { getNavigationState, requestDmDirectVoiceCall, setActiveTab } from './hooks/useNavigationStore';
 import { AppUiLocaleProvider } from './contexts/AppUiLocaleContext';
 import { ShellThemeProvider } from './contexts/ShellThemeContext';
 import AuthGate from './components/AuthGate';
+import AppBootOverlay from './components/AppBootOverlay';
+
+void SplashScreen.preventAutoHideAsync().catch(() => {});
 
 function pushWebPath(pathname) {
   if (Platform.OS === 'web' && typeof window !== 'undefined' && window.location.pathname !== pathname) {
     window.history.pushState({}, '', pathname);
   }
+}
+
+/** Web: main shell URL matches bottom tab (`/chats`, `/you`, …). */
+function pushShellTabPathFromStore() {
+  if (Platform.OS !== 'web' || typeof window === 'undefined') return;
+  const path = shellPathForTab(getNavigationState().activeTab);
+  if (window.location.pathname !== path) window.history.pushState({}, '', path);
+}
+
+function replaceShellTabPathFromStore() {
+  if (Platform.OS !== 'web' || typeof window === 'undefined') return;
+  window.history.replaceState({}, '', shellPathForTab(getNavigationState().activeTab));
+}
+
+function syncShellTabFromLocationUrl() {
+  if (Platform.OS !== 'web' || typeof window === 'undefined') return false;
+  const tab = parseShellTabPath(window.location.pathname);
+  if (!tab) return false;
+  setActiveTab(tab);
+  return true;
 }
 
 function webAuthPhaseForPath() {
@@ -68,6 +95,7 @@ class RootErrorBoundary extends React.Component {
 }
 
 export default function App() {
+  const [launchOverlayVisible, setLaunchOverlayVisible] = useState(false);
   const [phase, setPhase] = useState(() => webAuthPhaseForPath());
   const [themeMode, setThemeMode] = useState('system');
   const systemColorScheme = useColorScheme();
@@ -178,6 +206,8 @@ export default function App() {
         setPhase('profile');
         return;
       }
+      const shellTabAuth = parseShellTabPath(pathname);
+      if (shellTabAuth) setActiveTab(shellTabAuth);
     }
     setPhase('home');
   }, []);
@@ -198,6 +228,11 @@ export default function App() {
             email: a.email,
             isVerified: a.isVerified,
             accessToken: a.accessToken,
+            requiresCompletion: a.requiresCompletion,
+            needsOnboarding: a.needsOnboarding,
+            avatarUrl: resolveAbsoluteCircleMediaUrl(a.avatarUrl),
+            gender: a.gender,
+            country: a.country,
           });
           const pathnameBoot =
             Platform.OS === 'web' && typeof window !== 'undefined' ? window.location.pathname : '';
@@ -229,6 +264,10 @@ export default function App() {
             setProfileShareUserId(null);
             setProfileUserId(profileId);
             setPhase('profile');
+            return;
+          }
+          if (syncShellTabFromLocationUrl()) {
+            setPhase('home');
             return;
           }
           setPhase(hasExplicitChatRoute ? 'chat' : 'home');
@@ -266,6 +305,10 @@ export default function App() {
             setProfileShareUserId(null);
             setProfileUserId(profileIdBoot);
             setPhase('profile');
+            return;
+          }
+          if (syncShellTabFromLocationUrl()) {
+            setPhase('home');
             return;
           }
           setPhase(hasExplicitChatRoute ? 'chat' : 'home');
@@ -308,16 +351,35 @@ export default function App() {
             setPhase('profile');
             return;
           }
+          if (syncShellTabFromLocationUrl()) {
+            setPhase('home');
+            return;
+          }
           setPhase(hasExplicitChatRoute ? 'chat' : 'home');
           return;
         }
         setPhase(webAuthPhaseForPath());
+      } finally {
+        if (alive && Platform.OS !== 'web') {
+          setLaunchOverlayVisible(true);
+        }
       }
     })();
     return () => {
       alive = false;
     };
   }, [hasExplicitChatRoute]);
+
+  useLayoutEffect(() => {
+    if (Platform.OS === 'web' || !launchOverlayVisible) return;
+    void SplashScreen.hideAsync().catch(() => {});
+  }, [launchOverlayVisible]);
+
+  useEffect(() => {
+    if (Platform.OS === 'web' || !launchOverlayVisible) return;
+    const t = setTimeout(() => setLaunchOverlayVisible(false), 520);
+    return () => clearTimeout(t);
+  }, [launchOverlayVisible]);
 
   useEffect(() => {
     if (Platform.OS === 'web') return undefined;
@@ -332,6 +394,15 @@ export default function App() {
       setChatOpenFromPushListener(null);
     };
   }, []);
+
+  /** Old bookmarks at `/` → explicit tab path so the shell always has a named route. */
+  useEffect(() => {
+    if (Platform.OS !== 'web' || typeof window === 'undefined') return undefined;
+    if (phase !== 'home') return undefined;
+    const p = window.location.pathname.replace(/\/$/, '') || '/';
+    if (p !== '/') return undefined;
+    replaceShellTabPathFromStore();
+  }, [phase]);
 
   useEffect(() => {
     if (Platform.OS !== 'web' || typeof window === 'undefined') return undefined;
@@ -362,6 +433,14 @@ export default function App() {
         return;
       }
       setProfileUserId(null);
+      const shellPop = parseShellTabPath(pathname);
+      if (shellPop) {
+        setActiveTab(shellPop);
+        setHasExplicitChatRoute(false);
+        setChatRoute({ mode: 'circle', targetId: 'main' });
+        setPhase('home');
+        return;
+      }
       const next = parseChatRoute(pathname);
       setHasExplicitChatRoute(next != null);
       setChatRoute(next || { mode: 'circle', targetId: 'main' });
@@ -415,7 +494,9 @@ export default function App() {
             const nextRoute =
               typeof targetId === 'string' && targetId.startsWith('dm:')
                 ? { mode: 'dm', targetId: targetId.slice(3) }
-                : { mode: 'circle', targetId };
+                : typeof targetId === 'string' && targetId.startsWith('group:')
+                  ? { mode: 'group', targetId: targetId.slice(6) }
+                  : { mode: 'circle', targetId };
             setChatRoute(nextRoute);
             if (Platform.OS === 'web' && typeof window !== 'undefined') {
               window.history.pushState({}, '', chatPathForRoute(nextRoute));
@@ -463,7 +544,7 @@ export default function App() {
                 window.history.back();
                 return;
               }
-              window.history.pushState({}, '', '/');
+              pushShellTabPathFromStore();
               setHasExplicitChatRoute(false);
               setChatRoute({ mode: 'circle', targetId: 'main' });
               setPhase('home');
@@ -491,13 +572,13 @@ export default function App() {
             setProfileUserId(null);
           }}
           onInviteVoiceCall={({ peerUserId, displayName }) => {
+            setActiveTab('rooms');
             if (Platform.OS === 'web' && typeof window !== 'undefined') {
-              window.history.pushState({}, '', '/');
+              window.history.pushState({}, '', shellPathForTab('rooms'));
               setHasExplicitChatRoute(false);
             }
             setPhase('home');
             setProfileUserId(null);
-            setActiveTab('rooms');
             requestDmDirectVoiceCall({ peerUserId, displayName });
           }}
           onOpenAccountShare={(uid) => {
@@ -578,7 +659,7 @@ export default function App() {
                 setPhase('profile');
                 return;
               }
-              window.history.pushState({}, '', '/');
+              pushShellTabPathFromStore();
               setPhase('home');
               return;
             }
@@ -616,7 +697,7 @@ export default function App() {
                 setPhase('profile');
                 return;
               }
-              window.history.pushState({}, '', '/');
+              pushShellTabPathFromStore();
               setPhase('home');
               return;
             }
@@ -645,18 +726,19 @@ export default function App() {
           onToggleTheme={toggleTheme}
           onSignOut={handleSignOutFromChat}
           onGoHome={() => {
+            setActiveTab('chats');
             if (Platform.OS === 'web' && typeof window !== 'undefined') {
-              window.history.pushState({}, '', '/');
+              window.history.pushState({}, '', shellPathForTab('chats'));
               setHasExplicitChatRoute(false);
             }
             setPhase('home');
           }}
           onOpenVoiceRooms={() => {
+            setActiveTab('rooms');
             if (Platform.OS === 'web' && typeof window !== 'undefined') {
-              window.history.pushState({}, '', '/');
+              window.history.pushState({}, '', shellPathForTab('rooms'));
               setHasExplicitChatRoute(false);
             }
-            setActiveTab('rooms');
             setPhase('home');
           }}
           onOpenDirectMessage={(peerUserId) => {
@@ -700,6 +782,7 @@ export default function App() {
             <BottomSheetModalProviderGate>{inner}</BottomSheetModalProviderGate>
           </AppUiLocaleProvider>
         </SafeAreaProvider>
+        {launchOverlayVisible ? <AppBootOverlay /> : null}
       </GestureHandlerRootView>
     </RootErrorBoundary>
   );

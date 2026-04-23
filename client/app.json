@@ -2,7 +2,13 @@
   "expo": {
     "name": "Circle",
     "slug": "circle",
-    "version": "1.0.0",
+    "version": "1.5.1",
+    "icon": "./assets/icon.png",
+    "splash": {
+      "image": "./assets/splash-screen.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#0f172a"
+    },
     "orientation": "default",
     "userInterfaceStyle": "light",
     "platforms": [
@@ -67,6 +73,11 @@
       ]
     ],
     "android": {
+      "versionCode": 151,
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/adaptive-icon.png",
+        "backgroundColor": "#0f172a"
+      },
       "newArchEnabled": true,
       "softwareKeyboardLayoutMode": "resize",
       "permissions": [
