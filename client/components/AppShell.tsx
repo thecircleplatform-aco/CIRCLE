@@ -113,6 +113,7 @@ export default function AppShell({ onOpenCircle, onOpenUserProfile, onOpenReport
       explore: <ExploreScreen onOpenCircle={onOpenCircle} onOpenCircleInfo={setCircleInfoSlug} />,
       chats: (
         <ChatsScreen
+          webPathname={Platform.OS === 'web' ? webPathname : undefined}
           onOpenChat={onOpenCircle}
           onOpenCircleInfo={setCircleInfoSlug}
           onOpenUserProfile={onOpenUserProfile}
@@ -123,7 +124,7 @@ export default function AppShell({ onOpenCircle, onOpenUserProfile, onOpenReport
       rooms: <RoomsScreen onOpenCircleChat={onOpenCircle} />,
       you: <ProfileScreen onSignOut={onSignOut} onOpenAdminLiveChat={() => onOpenCircle('dm:support:me')} />,
     }),
-    [onOpenCircle, onOpenReportUser, onOpenUserProfile, onSignOut, openE2eeInfo]
+    [onOpenCircle, onOpenReportUser, onOpenUserProfile, onSignOut, openE2eeInfo, webPathname]
   );
 
   const dropsNewMode = Platform.OS === 'web' && activeTab === 'drops' && isDropsNewPath(webPathname);

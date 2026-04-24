@@ -75,7 +75,6 @@ export default function SavedDropsScreen({
               isMediaActive
               onLike={() => {}}
               onSave={(postId) => void onToggleSave(postId)}
-              onRedrop={() => {}}
               onEdit={() => {}}
               onDelete={() => {}}
               onJoinCircle={() => {}}

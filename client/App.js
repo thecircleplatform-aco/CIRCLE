@@ -39,7 +39,7 @@ function pushWebPath(pathname) {
   }
 }
 
-/** Web: main shell URL matches bottom tab (`/chats`, `/you`, …). */
+/** Web: main shell URL matches bottom tab (`/chats/circles`, `/you`, …). */
 function pushShellTabPathFromStore() {
   if (Platform.OS !== 'web' || typeof window === 'undefined') return;
   const path = shellPathForTab(getNavigationState().activeTab);

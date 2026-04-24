@@ -114,7 +114,7 @@ function mapDropPost(r: Record<string, unknown>): DropPost {
 
 export async function fetchDropsFeed(
   userId: string,
-  opts?: { mode?: DropFeedMode; topic?: string; cursor?: string | null; limit?: number }
+  opts?: { mode?: DropFeedMode; topic?: string; cursor?: string | null; limit?: number; circleId?: string | null }
 ): Promise<{ items: DropPost[]; nextCursor: string | null }> {
   const api = circleApiBaseUrl();
   const params = new URLSearchParams();
@@ -122,6 +122,8 @@ export async function fetchDropsFeed(
   if (opts?.topic) params.set('topic', opts.topic);
   if (opts?.cursor) params.set('cursor', opts.cursor);
   if (opts?.limit) params.set('limit', String(opts.limit));
+  const circle = typeof opts?.circleId === 'string' ? opts.circleId.trim() : '';
+  if (circle) params.set('circleId', circle);
   const qs = params.toString();
   const res = await fetch(`${api}/api/drops/feed${qs ? `?${qs}` : ''}`, {
     headers: sessionHeaders(userId),

@@ -14,6 +14,27 @@ export type ParsedChatRoute = {
 export const DROPS_NEW_PATH = '/drops/new';
 export const SAVED_DROPS_PATH = '/saveddrops';
 
+/** Chats tab list views (web shell). */
+export const CHATS_LIST_PATH_CIRCLES = '/chats/circles';
+export const CHATS_LIST_PATH_PERSONAL = '/chats/personal';
+
+export type ChatsListSegment = 'circles' | 'private';
+
+export function chatsListPath(segment: ChatsListSegment): string {
+  return segment === 'private' ? CHATS_LIST_PATH_PERSONAL : CHATS_LIST_PATH_CIRCLES;
+}
+
+/**
+ * Maps `/chats`, `/chats/circles`, `/chats/personal` to the Chats list segment.
+ * Returns null for other paths (including unknown `/chats/...` subpaths).
+ */
+export function parseChatsListPath(pathname: string): ChatsListSegment | null {
+  const path = (pathname || '').replace(/\/$/, '') || '/';
+  if (path === CHATS_LIST_PATH_PERSONAL) return 'private';
+  if (path === CHATS_LIST_PATH_CIRCLES || path === '/chats') return 'circles';
+  return null;
+}
+
 export function isDropsNewPath(pathname: string): boolean {
   const path = String(pathname || '').replace(/\/$/, '').toLowerCase() || '/';
   return path === DROPS_NEW_PATH;
@@ -25,7 +46,7 @@ export function isDropsNewPath(pathname: string): boolean {
  *   /chat/:userId           — DM (peer user UUID)
  *   /user/:userId, /u/:id   — member profile (handled by App; not a circle slug)
  *   /report/:userId         — report member (handled by App)
- *   /drops /explore /chats /rooms /you — main shell tabs (handled by App)
+ *   /drops /explore /chats/circles /chats/personal /rooms /you — main shell tabs (handled by App)
  *   /                       — Home shell (handled by App; may normalize to a tab path on web)
  */
 export function parseProfileUserRoute(pathname: string): string | null {
@@ -66,12 +87,14 @@ export function parseProfileShareRoute(pathname: string): string | null {
 }
 
 export function shellPathForTab(tab: NavTabId): string {
+  if (tab === 'chats') return CHATS_LIST_PATH_CIRCLES;
   return `/${tab}`;
 }
 
 /** `/chats`, `/you`, … or null if `pathname` is not a shell tab. */
 export function parseShellTabPath(pathname: string): NavTabId | null {
   const path = pathname.replace(/\/$/, '') || '/';
+  if (parseChatsListPath(path) != null) return 'chats';
   if (isDropsNewPath(path)) return 'drops';
   if (path === SAVED_DROPS_PATH) return 'you';
   if (path === '/' || path === '') return null;
@@ -113,6 +136,8 @@ export function parseChatRoute(pathname: string): ParsedChatRoute | null {
     'saveddrops',
     'group',
   ]);
+  /** `/chats/circles` etc. are shell list routes, not circle slugs. */
+  if (parseChatsListPath(path) != null) return null;
   let m = path.match(/^\/chat\/([^/]+)$/i);
   if (m) {
     return { mode: 'dm', targetId: decodeURIComponent(m[1]) };

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, Animated, FlatList, Image, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Alert, Animated, FlatList, Image, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { Lock, Moon, Search, Sun, Users } from 'lucide-react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ChatListRow } from '../../components/ChatListRow';
@@ -36,8 +36,15 @@ import { useNotificationStore } from '../../hooks/useNotificationStore';
 import { useAuthStore } from '../../hooks/useAuthStore';
 import { setActiveTab } from '../../hooks/useNavigationStore';
 import { avatarStyleForGender } from '../../lib/userGender';
+import {
+  CHATS_LIST_PATH_CIRCLES,
+  chatsListPath,
+  parseChatsListPath,
+} from '../../lib/chatRoute';
 
 type Props = {
+  /** Web: current `location.pathname` from the shell so list segment tracks URL and history. */
+  webPathname?: string;
   onOpenChat: (targetId: string) => void;
   onOpenCircleInfo?: (circleSlug: string) => void;
   onOpenUserProfile?: (userId: string) => void;
@@ -66,6 +73,7 @@ function isSupportDmRowId(id: string): boolean {
 }
 
 export default function ChatsScreen({
+  webPathname,
   onOpenChat,
   onOpenCircleInfo,
   onOpenUserProfile,
@@ -88,7 +96,11 @@ export default function ChatsScreen({
   const [query, setQuery] = useState('');
   const [loading, setLoading] = useState(true);
   /** First tab = community circles; second tab = private DMs (swapped from earlier layout). */
-  const [segment, setSegment] = useState<'circles' | 'private'>('circles');
+  const [segment, setSegment] = useState<'circles' | 'private'>(() => {
+    if (Platform.OS !== 'web' || typeof window === 'undefined') return 'circles';
+    const parsed = parseChatsListPath(window.location.pathname);
+    return parsed === 'private' ? 'private' : 'circles';
+  });
   const [findUserOpen, setFindUserOpen] = useState(false);
   const [createGroupOpen, setCreateGroupOpen] = useState(false);
   const [showArchived, setShowArchived] = useState(false);
@@ -166,6 +178,37 @@ export default function ChatsScreen({
   useEffect(() => {
     setShowArchived(false);
   }, [segment]);
+
+  useEffect(() => {
+    if (Platform.OS !== 'web' || typeof window === 'undefined') return;
+    const raw = webPathname ?? window.location.pathname;
+    const path = raw.replace(/\/$/, '') || '/';
+    if (path === '/chats') {
+      window.history.replaceState({}, '', CHATS_LIST_PATH_CIRCLES);
+      return;
+    }
+    if (path.startsWith('/chats/')) {
+      const rest = path.slice('/chats/'.length);
+      if (rest && rest !== 'circles' && rest !== 'personal') {
+        window.history.replaceState({}, '', CHATS_LIST_PATH_CIRCLES);
+        return;
+      }
+    }
+    const parsed = parseChatsListPath(raw);
+    if (parsed != null) {
+      setSegment(parsed === 'private' ? 'private' : 'circles');
+    }
+  }, [webPathname]);
+
+  const onChatsSegmentChange = useCallback((next: 'circles' | 'private') => {
+    setSegment(next);
+    if (Platform.OS === 'web' && typeof window !== 'undefined') {
+      const nextPath = chatsListPath(next);
+      if (window.location.pathname.replace(/\/$/, '') !== nextPath) {
+        window.history.pushState({}, '', nextPath);
+      }
+    }
+  }, []);
 
   const filteredPrivate = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -312,7 +355,7 @@ export default function ChatsScreen({
             variant="brand"
             compact
             value={segment}
-            onChange={setSegment}
+            onChange={onChatsSegmentChange}
             options={[
               { key: 'circles', label: isZh ? '圈子' : 'Circles' },
               { key: 'private', label: isZh ? '个人' : 'Personal' },

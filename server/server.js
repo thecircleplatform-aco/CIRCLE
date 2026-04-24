@@ -522,12 +522,14 @@ app.get('/api/drops/feed', requireAuth(), async (req, res) => {
     const limit = Number(req.query.limit) || 20;
     const topic = typeof req.query.topic === 'string' ? req.query.topic : null;
     const cursor = typeof req.query.cursor === 'string' ? req.query.cursor : null;
+    const circleId = typeof req.query.circleId === 'string' ? req.query.circleId.trim() : '';
     const out = await dropsService.listDropsFeed({
       userId: req.circleUserId,
       mode,
       limit,
       topic,
       cursor,
+      circleId: circleId || null,
     });
     res.status(200).json({ ok: true, mode, ...out });
   } catch (e) {
@@ -765,6 +767,14 @@ app.post('/api/drops/:postId/join-circle', requireAuth(), async (req, res) => {
     const circleId = typeof req.body?.circleId === 'string' ? req.body.circleId : '';
     if (!circleId.trim()) return res.status(400).json({ ok: false, error: 'bad_request' });
     const out = await circleSpaceService.joinCircle(req.circleUserId, circleId);
+    const canon = await circleSpaceService.getCircleCanonicalId(circleId);
+    if (canon && circleSocketIo) {
+      const mc = await circleSpaceService.getCircleMemberCount(canon);
+      emitCircleLiveUpdate(canon, {
+        memberCount: mc,
+        ...(!out.alreadyMember ? { memberPulseAt: Date.now() } : {}),
+      });
+    }
     await analyticsService.trackEvent({
       userId: req.circleUserId,
       eventName: 'drop_join_circle',
@@ -1002,6 +1012,14 @@ app.get('/api/circles/:circleId/context', requireAuth(), async (req, res) => {
 app.post('/api/circles/:circleId/join', requireAuth(), async (req, res) => {
   try {
     const out = await circleSpaceService.joinCircle(req.circleUserId, req.params.circleId);
+    const canon = await circleSpaceService.getCircleCanonicalId(req.params.circleId);
+    if (canon && circleSocketIo) {
+      const mc = await circleSpaceService.getCircleMemberCount(canon);
+      emitCircleLiveUpdate(canon, {
+        memberCount: mc,
+        ...(!out.alreadyMember ? { memberPulseAt: Date.now() } : {}),
+      });
+    }
     res.status(200).json({ ok: true, ...out });
   } catch (e) {
     if (e.code === 'NOT_FOUND') {
@@ -1015,6 +1033,11 @@ app.post('/api/circles/:circleId/join', requireAuth(), async (req, res) => {
 app.post('/api/circles/:circleId/leave', requireAuth(), async (req, res) => {
   try {
     await circleSpaceService.leaveCircle(req.circleUserId, req.params.circleId);
+    const canon = await circleSpaceService.getCircleCanonicalId(req.params.circleId);
+    if (canon && circleSocketIo) {
+      const mc = await circleSpaceService.getCircleMemberCount(canon);
+      emitCircleLiveUpdate(canon, { memberCount: mc });
+    }
     res.status(200).json({ ok: true });
   } catch (e) {
     if (e.code === 'NOT_FOUND') {
@@ -1620,6 +1643,33 @@ app.post('/api/chats/:chatId/messages/:messageId/ghost-public', requireAuth(), a
   }
 });
 
+app.patch('/api/chats/:chatId/messages/:messageId/voice-transcript', requireAuth(), async (req, res) => {
+  const { chatId, messageId } = req.params;
+  const body = req.body || {};
+  try {
+    if (!(await messageService.isMember(req.circleUserId, chatId))) {
+      return res.status(403).json({ ok: false, error: 'not_member' });
+    }
+    const message = await messageService.updateVoiceMessageTranscript({
+      chatId,
+      messageId,
+      userId: req.circleUserId,
+      voiceTranscript: typeof body.voiceTranscript === 'string' ? body.voiceTranscript : '',
+    });
+    await messageService.emitReceiveMessageToChatSockets(io, chatId, messageId);
+    res.status(200).json({ ok: true, message });
+  } catch (e) {
+    if (e.code === 'FORBIDDEN') {
+      return res.status(403).json({ ok: false, error: 'forbidden' });
+    }
+    if (e.code === 'NOT_FOUND') {
+      return res.status(404).json({ ok: false, error: 'not_found' });
+    }
+    console.error('[voice-transcript]', e);
+    res.status(500).json({ ok: false, error: 'server_error' });
+  }
+});
+
 app.delete('/api/chats/:chatId/messages/:messageId', requireAuth(), async (req, res) => {
   const { chatId, messageId } = req.params;
   try {
@@ -1819,6 +1869,7 @@ app.get('/circles', (_req, res) => {
       markRead: 'POST /api/chats/:chatId/mark-read',
       chatMyStorageSummary: 'GET /api/chats/:chatId/my-storage-summary',
       messages: 'GET|POST /api/chats/:chatId/messages',
+      patchVoiceTranscript: 'PATCH /api/chats/:chatId/messages/:messageId/voice-transcript { voiceTranscript }',
       deleteMessage: 'DELETE /api/chats/:chatId/messages/:messageId',
       translate: 'POST /api/translate',
       r2Presign: 'POST /api/r2/presign',
@@ -1897,6 +1948,33 @@ const io = new Server(server, {
 circleSocketIo = io;
 setupVoiceSignaling(io);
 
+function circleLiveRoom(circleId) {
+  return `circle_live:${String(circleId || '').trim()}`;
+}
+
+function safePreviewCircleId(raw) {
+  const s = String(raw || '').trim();
+  if (!s || s.length > 48) return null;
+  if (!/^[a-zA-Z0-9_-]+$/.test(s)) return null;
+  return s;
+}
+
+/** Broadcast discover-tab live stats to everyone watching this circle preview room. */
+function emitCircleLiveUpdate(circleIdRaw, extra = {}) {
+  const ioRef = circleSocketIo;
+  if (!ioRef) return;
+  const id = safePreviewCircleId(circleIdRaw);
+  if (!id) return;
+  const room = circleLiveRoom(id);
+  const viewers = ioRef.sockets.adapter.rooms.get(room)?.size ?? 0;
+  ioRef.to(room).emit('circle_live_update', {
+    circleId: id,
+    previewViewers: viewers,
+    ts: Date.now(),
+    ...extra,
+  });
+}
+
 io.on('connection', (socket) => {
   console.log(`[circle] client connected: ${socket.id}`);
 
@@ -1962,6 +2040,52 @@ io.on('connection', (socket) => {
     const appUid = socket.data.appUserId;
     if (appUid) socket.leave(`user:${appUid}`);
     console.log(`[circle] client disconnected: ${socket.id} (${reason})`);
+  });
+
+  /** Discover / Explore: unauthenticated live viewer counts + member pulses (join/leave). */
+  socket.on('circle_preview_subscribe', (payload) => {
+    try {
+      const raw =
+        payload && typeof payload === 'object' && Array.isArray(payload.circleIds) ? payload.circleIds : [];
+      const prev = socket.data.previewCircleIds;
+      if (Array.isArray(prev)) {
+        for (const id of prev) {
+          const k = safePreviewCircleId(id);
+          if (k) socket.leave(circleLiveRoom(k));
+        }
+      }
+      const next = [];
+      for (const x of raw) {
+        if (next.length >= 48) break;
+        const k = safePreviewCircleId(typeof x === 'string' ? x : '');
+        if (k && !next.includes(k)) next.push(k);
+      }
+      socket.data.previewCircleIds = next;
+      for (const k of next) {
+        socket.join(circleLiveRoom(k));
+      }
+      for (const k of next) {
+        emitCircleLiveUpdate(k);
+      }
+    } catch (e) {
+      console.error('[socket circle_preview_subscribe]', e);
+    }
+  });
+
+  socket.on('disconnecting', () => {
+    try {
+      const rooms = socket.rooms ? [...socket.rooms] : [];
+      const touched = new Set();
+      for (const r of rooms) {
+        if (typeof r !== 'string' || !r.startsWith('circle_live:')) continue;
+        touched.add(r.slice('circle_live:'.length));
+      }
+      for (const id of touched) {
+        setImmediate(() => emitCircleLiveUpdate(id));
+      }
+    } catch {
+      /* */
+    }
   });
 
   socket.on('drops_upload_progress', (payload) => {

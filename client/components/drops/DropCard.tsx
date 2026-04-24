@@ -42,7 +42,6 @@ type Props = {
   isMediaActive: boolean;
   onLike: (postId: string) => void;
   onSave: (postId: string) => void;
-  onRedrop: (postId: string) => void;
   onEdit: (postId: string, currentText: string) => void;
   onDelete: (postId: string) => void;
   onJoinCircle: (postId: string, circleId: string) => void;
@@ -102,7 +101,6 @@ export default function DropCard({
   isMediaActive,
   onLike,
   onSave,
-  onRedrop,
   onEdit,
   onDelete,
   onJoinCircle,
@@ -699,8 +697,7 @@ export default function DropCard({
         anchorY={anchor.y}
         items={[
           { key: 'translate', label: 'Translate…', onPress: () => onTranslate(item.id, item.text) },
-          { key: 'share', label: 'Share…', onPress: () => void onShare() },
-          { key: 'redrop', label: 'Redrop', onPress: () => onRedrop(item.id) },
+          { key: 'share', label: 'Share', onPress: () => void onShare() },
           { key: 'save', label: item.savedByMe ? 'Unsave' : 'Save', onPress: () => onSave(item.id) },
           ...(isSelf
             ? [
@@ -712,7 +709,7 @@ export default function DropCard({
             ? [
                 {
                   key: 'join',
-                  label: 'Join circle',
+                  label: 'Circle',
                   onPress: () => onJoinCircle(item.id, item.circleId!),
                 },
               ]

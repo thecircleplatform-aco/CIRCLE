@@ -623,7 +623,7 @@ async function recordUniqueViews(viewerId, posts) {
   }
 }
 
-async function listDropsFeed({ userId, mode = 'for_you', topic = null, limit = 20, cursor = null }) {
+async function listDropsFeed({ userId, mode = 'for_you', topic = null, limit = 20, cursor = null, circleId = null }) {
   const lim = Math.min(40, Math.max(8, Number(limit) || 20));
   const modeNorm = normalizeFeedMode(mode);
   const limits = await getDropsLimits();
@@ -649,6 +649,22 @@ async function listDropsFeed({ userId, mode = 'for_you', topic = null, limit = 2
     ? [topicNeedle, `%${topicNeedle}%`, `%${topicNeedle}%`]
     : [];
   const cursorParams = cursorMs ? [cursorMs] : [];
+
+  let circleFilter = '';
+  const circleParams = [];
+  const circleIdTrim = circleId ? String(circleId).trim() : '';
+  if (circleIdTrim) {
+    const member = await one(
+      `SELECT 1 AS ok FROM chat_members cm
+       INNER JOIN circles c ON c.chat_id = cm.chat_id AND c.id = ?
+       WHERE cm.user_id = ? LIMIT 1`,
+      [circleIdTrim, userId]
+    );
+    if (member?.ok) {
+      circleFilter = ' AND p.circle_id = ?';
+      circleParams.push(circleIdTrim);
+    }
+  }
 
   let rows;
   if (modeNorm === 'circling') {
@@ -718,15 +734,16 @@ async function listDropsFeed({ userId, mode = 'for_you', topic = null, limit = 2
      WHERE p.moderation_state <> 'blocked' AND p.reach_state <> 'frozen'
        ${cursorWhere}
        ${topicFilter}
+       ${circleFilter}
      ORDER BY p.created_at DESC
      LIMIT ?`,
-      [now() - 7 * 24 * 3_600_000, userId, userId, userId, userId, ...cursorParams, ...topicParams, lim * 2]
+      [now() - 7 * 24 * 3_600_000, userId, userId, userId, userId, ...cursorParams, ...topicParams, ...circleParams, lim * 2]
     );
   } else if (modeNorm === 'latest') {
     rows = await fetchPostRows({
       userId,
-      extraWhere: `${cursorWhere} ${topicFilter}`,
-      params: [...cursorParams, ...topicParams],
+      extraWhere: `${cursorWhere} ${topicFilter} ${circleFilter}`,
+      params: [...cursorParams, ...topicParams, ...circleParams],
       orderBy: 'ORDER BY p.created_at DESC',
       limit: lim * 2,
     });
@@ -734,8 +751,8 @@ async function listDropsFeed({ userId, mode = 'for_you', topic = null, limit = 2
     const fetchN = modeNorm === 'trending' ? 180 : 220;
     rows = await fetchPostRows({
       userId,
-      extraWhere: `AND p.created_at > ? ${cursorWhere} ${topicFilter}`,
-      params: [now() - 72 * 3_600_000, ...cursorParams, ...topicParams],
+      extraWhere: `AND p.created_at > ? ${cursorWhere} ${topicFilter} ${circleFilter}`,
+      params: [now() - 72 * 3_600_000, ...cursorParams, ...topicParams, ...circleParams],
       orderBy: 'ORDER BY p.created_at DESC',
       limit: fetchN,
     });

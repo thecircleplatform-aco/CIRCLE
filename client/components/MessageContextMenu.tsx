@@ -44,8 +44,9 @@ export function MessageContextMenu({ visible, anchorX, anchorY, items, onClose }
             <Pressable
               key={it.key}
               onPress={() => {
-                onClose();
+                // Run the action before closing so web keeps the user gesture (e.g. window.prompt for edit).
                 it.onPress();
+                onClose();
               }}
               style={({ pressed }) => [styles.row, pressed && styles.rowPressed]}
               accessibilityRole="button"
