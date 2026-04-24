@@ -38,6 +38,7 @@ export default function WelcomeOnboardingScreen({ onDone }: Props) {
         needsOnboarding: false,
         avatarUrl: next.avatarUrl,
         gender: next.gender,
+        country: next.country ?? stored.country ?? null,
       });
       onDone();
     } finally {
@@ -64,6 +65,6 @@ const styles = StyleSheet.create({
   wrap: { flex: 1, justifyContent: 'center', padding: 24 },
   title: { color: '#fff', fontSize: 34, fontWeight: '900' },
   sub: { color: '#94a3b8', marginTop: 8, fontSize: 15, lineHeight: 22, fontWeight: '500' },
-  btn: { marginTop: 24, backgroundColor: '#5E5CE6', borderRadius: 14, paddingVertical: 14, alignItems: 'center' },
+  btn: { marginTop: 24, backgroundColor: '#5E5CE6', borderRadius: 8, paddingVertical: 14, alignItems: 'center' },
   btnText: { color: '#fff', fontWeight: '800', fontSize: 15 },
 });

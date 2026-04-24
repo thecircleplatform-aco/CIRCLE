@@ -34,6 +34,8 @@ export type ServerMessage =
       senderId?: string;
       senderDisplayName?: string;
       senderAvatarUrl?: string;
+      senderKind?: 'member' | 'support' | 'system';
+      supportAdminDisplayName?: string;
       status?: string;
       clientUploadId?: string;
       /** Server: DM sharing / protection — hide copy of sensitive content. */
@@ -59,6 +61,8 @@ export type ServerMessage =
       senderId?: string;
       senderDisplayName?: string;
       senderAvatarUrl?: string;
+      senderKind?: 'member' | 'support' | 'system';
+      supportAdminDisplayName?: string;
       status?: string;
       clientUploadId?: string;
       noForward?: boolean;
@@ -73,6 +77,8 @@ export type ServerMessage =
       senderId?: string;
       senderDisplayName?: string;
       senderAvatarUrl?: string;
+      senderKind?: 'member' | 'support' | 'system';
+      supportAdminDisplayName?: string;
       status?: string;
       clientUploadId?: string;
       noForward?: boolean;
@@ -92,6 +98,8 @@ export type ServerMessage =
       senderId?: string;
       senderDisplayName?: string;
       senderAvatarUrl?: string;
+      senderKind?: 'member' | 'support' | 'system';
+      supportAdminDisplayName?: string;
       status?: string;
       clientUploadId?: string;
       noForward?: boolean;
@@ -109,6 +117,8 @@ export type ServerMessage =
       senderId?: string;
       senderDisplayName?: string;
       senderAvatarUrl?: string;
+      senderKind?: 'member' | 'support' | 'system';
+      supportAdminDisplayName?: string;
       status?: string;
       clientUploadId?: string;
       noForward?: boolean;
@@ -119,6 +129,9 @@ export type ServerMessage =
       thumbnailUrl?: string;
       width?: number;
       height?: number;
+      mimeType?: string;
+      /** Pack / face sticker: render small, no photo bubble chrome */
+      sticker?: boolean;
       replyTo?: MessageReplyTo;
     }
   | {
@@ -127,6 +140,8 @@ export type ServerMessage =
       senderId?: string;
       senderDisplayName?: string;
       senderAvatarUrl?: string;
+      senderKind?: 'member' | 'support' | 'system';
+      supportAdminDisplayName?: string;
       status?: string;
       clientUploadId?: string;
       noForward?: boolean;
@@ -147,6 +162,10 @@ export type PendingImageMessage = {
   localPreviewUri: string;
   width?: number;
   height?: number;
+  /** When set (e.g. face stickers), use sticker-sized bubble while optimistic */
+  mimeType?: string;
+  /** True for bundled face stickers */
+  sticker?: boolean;
   clientUploadId: string;
   uploadStatus: 'uploading' | 'failed';
   /** Shown while uploading when user sent image as a reply */
@@ -188,6 +207,25 @@ export type ChatListMessage =
   | PendingVideoMessage
   | PendingVoiceMessage;
 
+/**
+ * Sticker / compact GIF row: small cap, transparent bubble, no photo plate.
+ * Prefer server `sticker: true`; also treat single non-album animated GIFs so legacy rows
+ * (no JSON in `text`) still match face-pack sends.
+ */
+export function messageUsesStickerImageLayout(m: ChatListMessage): boolean {
+  if (m.kind === 'image_pending') {
+    if (m.sticker === true) return true;
+    return m.mimeType === 'image/gif';
+  }
+  if (m.kind !== 'image') return false;
+  if (m.sticker === true) return true;
+  const multi = Array.isArray(m.mediaUrls) && m.mediaUrls.length >= 2;
+  if (multi) return false;
+  if (m.mimeType === 'image/gif') return true;
+  const u = typeof m.mediaUrl === 'string' ? m.mediaUrl : '';
+  return /\.gif($|[?#])/i.test(u);
+}
+
 /** Ensure tombstones always carry visible copy (socket/JSON may omit or null `text`). */
 export function coerceDeletedTombstone(msg: ServerMessage): ServerMessage {
   if (msg.kind !== 'deleted') return msg;
@@ -198,11 +236,17 @@ export function coerceDeletedTombstone(msg: ServerMessage): ServerMessage {
   return { ...msg, kind: 'deleted', text };
 }
 
+export type FetchMessagesResult = {
+  messages: ServerMessage[];
+  /** 1:1 DMs: other person’s `last_read_at` cursor (for your outgoing read receipts). */
+  dmPeerLastReadAt: number | null;
+};
+
 export async function fetchMessages(
   userId: string,
   chatId: string,
   opts?: { limit?: number; before?: string }
-): Promise<ServerMessage[]> {
+): Promise<FetchMessagesResult> {
   const api = circleApiBaseUrl();
   const q = new URLSearchParams();
   if (opts?.limit) q.set('limit', String(opts.limit));
@@ -215,9 +259,17 @@ export async function fetchMessages(
   if (!res.ok) {
     throw new Error(`messages HTTP ${res.status}`);
   }
-  const data = (await res.json()) as { ok?: boolean; messages?: ServerMessage[] };
+  const data = (await res.json()) as {
+    ok?: boolean;
+    messages?: ServerMessage[];
+    dmPeerLastReadAt?: number;
+  };
   const list = Array.isArray(data.messages) ? data.messages : [];
-  return list.map((m) => (m.kind === 'deleted' ? coerceDeletedTombstone(m) : m));
+  const messages = list.map((m) => (m.kind === 'deleted' ? coerceDeletedTombstone(m) : m));
+  const rawPeer = data.dmPeerLastReadAt;
+  const dmPeerLastReadAt =
+    typeof rawPeer === 'number' && Number.isFinite(rawPeer) ? rawPeer : null;
+  return { messages, dmPeerLastReadAt };
 }
 
 export async function postEddieCoach(userId: string, chatId: string, query: string): Promise<{ text: string }> {

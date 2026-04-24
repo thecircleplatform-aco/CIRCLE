@@ -85,7 +85,7 @@ export default function ProfileHeader({
 
 const styles = StyleSheet.create({
   card: {
-    borderRadius: 22,
+    borderRadius: 10,
     borderWidth: 1,
     padding: 14,
     gap: 12,
@@ -101,7 +101,7 @@ const styles = StyleSheet.create({
   },
   row: { flexDirection: 'row', gap: 12 },
   avatarWrap: { width: 72, height: 72 },
-  avatar: { width: 72, height: 72, borderRadius: 20 },
+  avatar: { width: 72, height: 72, borderRadius: 10 },
   avatarFallback: { alignItems: 'center', justifyContent: 'center' },
   avatarFallbackText: { fontWeight: '900', fontSize: 25 },
   cameraBadge: {
@@ -110,7 +110,7 @@ const styles = StyleSheet.create({
     bottom: -4,
     width: 24,
     height: 24,
-    borderRadius: 12,
+    borderRadius: 8,
     alignItems: 'center',
     justifyContent: 'center',
     borderWidth: 1,
@@ -123,7 +123,7 @@ const styles = StyleSheet.create({
   editBtn: {
     flexDirection: 'row',
     alignItems: 'center',
-    borderRadius: 12,
+    borderRadius: 8,
     borderWidth: 1,
     paddingVertical: 10,
     paddingHorizontal: 12,

@@ -30,6 +30,9 @@ const dmPrefsService = require('./dmPrefsService');
 const analyticsService = require('./analyticsService');
 const { setupVoiceSignaling } = require('./voiceSignalingService');
 const { hit, clientKey } = require('./rateLimit');
+const adminService = require('./adminService');
+const licenseService = require('./licenseService');
+const userGroupService = require('./userGroupService');
 
 const PORT = getServerEnv().port;
 const ALLOWED_ORIGINS = getServerEnv().corsOriginsList;
@@ -86,6 +89,17 @@ function isAllowedOrigin(origin) {
       const altHost = host === 'localhost' ? '127.0.0.1' : 'localhost';
       const altOrigin = `${u.protocol}//${altHost}${p}`;
       if (ALLOWED_ORIGINS.includes(altOrigin)) return true;
+    }
+    // Expo / Vite / etc. bind arbitrary loopback ports (8003, 8010, 5173…). Listing every port in
+    // CORS_ORIGINS is brittle. Remote sites cannot forge Origin: http://localhost:*.
+    if (
+      (host === 'localhost' ||
+        host === '127.0.0.1' ||
+        host === '[::1]' ||
+        host === '::1') &&
+      (u.protocol === 'http:' || u.protocol === 'https:')
+    ) {
+      return true;
     }
     // Allow Circle-owned web fronts without having to list every subdomain.
     if (host === 'thecircleplatform.org' || host.endsWith('.thecircleplatform.org')) return true;
@@ -165,6 +179,7 @@ app.post('/api/r2/proxy-upload/:token', rawR2ProxyBody, async (req, res) => {
 });
 
 app.use(express.json({ limit: '2mb' }));
+app.use(express.urlencoded({ extended: false }));
 
 app.use('/api/auth', createAuthRouter());
 app.use('/api/admin', requireAuth(), requireAdmin(), createAdminRouter());
@@ -225,6 +240,29 @@ app.get('/api/public/homepage', (_req, res) => {
   res.status(200).json(readPublicHomepageConfig());
 });
 
+app.get('/api/public/cms', async (_req, res) => {
+  try {
+    const data = await adminService.getCmsBundle();
+    const downloadLinks = await adminService.getConfig('web.downloadLinks', []);
+    const pricingPlans = await adminService.getConfig('web.pricingPlans', []);
+    const faqItems = await adminService.getConfig('web.faqItems', []);
+    const teamMembers = await adminService.getConfig('web.teamMembers', []);
+    return res.status(200).json({
+      ok: true,
+      data: {
+        ...data,
+        downloadLinks: Array.isArray(downloadLinks) ? downloadLinks : [],
+        pricingPlans: Array.isArray(pricingPlans) ? pricingPlans : [],
+        faqItems: Array.isArray(faqItems) ? faqItems : [],
+        teamMembers: Array.isArray(teamMembers) ? teamMembers : [],
+      },
+    });
+  } catch (e) {
+    console.error('[public cms]', e);
+    return res.status(500).json({ ok: false, error: 'server_error' });
+  }
+});
+
 app.post('/api/public/track', async (req, res) => {
   const body = req.body || {};
   const eventName = typeof body.eventName === 'string' ? body.eventName.trim() : '';
@@ -239,6 +277,34 @@ app.post('/api/public/track', async (req, res) => {
     return res.status(200).json({ ok: true });
   } catch (e) {
     console.error('[public track]', e);
+    return res.status(500).json({ ok: false, error: 'server_error' });
+  }
+});
+
+app.post('/api/licenses/purchase', requireAuth(), async (req, res) => {
+  try {
+    const body = req.body || {};
+    const out = await licenseService.purchaseFeatureLicense({
+      userId: req.circleUserId,
+      featureIds: body.featureIds,
+      packageId: body.packageId,
+    });
+    return res.status(200).json({ ok: true, ...out });
+  } catch (e) {
+    if (e.code === 'UNAUTHORIZED') return res.status(401).json({ ok: false, error: 'unauthorized' });
+    if (e.code === 'NOT_FOUND') return res.status(404).json({ ok: false, error: 'not_found' });
+    if (e.code === 'BAD_REQUEST') return res.status(400).json({ ok: false, error: 'bad_request' });
+    console.error('[license purchase]', e);
+    return res.status(500).json({ ok: false, error: 'server_error' });
+  }
+});
+
+app.get('/api/licenses/mine', requireAuth(), async (req, res) => {
+  try {
+    const items = await licenseService.listMyLicenses({ userId: req.circleUserId });
+    return res.status(200).json({ ok: true, items });
+  } catch (e) {
+    console.error('[licenses mine]', e);
     return res.status(500).json({ ok: false, error: 'server_error' });
   }
 });
@@ -495,6 +561,29 @@ async function handleCreateDrop(req, res) {
       eventName: 'drop_created',
       payload: { postId },
     });
+    const followerRows = await many(
+      `SELECT follower_user_id FROM follows WHERE target_user_id = ? ORDER BY created_at DESC LIMIT 80`,
+      [req.circleUserId]
+    );
+    const teaser = typeof body.text === 'string' ? body.text.trim().slice(0, 96) : '';
+    for (const row of followerRows) {
+      const followerId = String(row.follower_user_id || '');
+      if (!followerId || followerId === req.circleUserId) continue;
+      await notificationService.createNotification({
+        userId: followerId,
+        kind: 'drop_new_from_circled',
+        title: 'New Drop from a creator you circled',
+        body: teaser || 'A creator you follow posted a new Drop.',
+        actorUserId: req.circleUserId,
+      });
+    }
+    if (circleSocketIo) {
+      circleSocketIo.emit('drops_feed_updated', {
+        postId,
+        authorUserId: req.circleUserId,
+        at: Date.now(),
+      });
+    }
     res.status(200).json({ ok: true, postId });
   } catch (e) {
     if (e.code === 'BAD_REQUEST') return res.status(400).json({ ok: false, error: 'bad_request' });
@@ -513,6 +602,22 @@ app.post('/api/drops/create', requireAuth(), handleCreateDrop);
 app.post('/api/drops/:postId/like', requireAuth(), async (req, res) => {
   try {
     const out = await dropsService.toggleLike({ userId: req.circleUserId, postId: req.params.postId });
+    if (out.liked) {
+      const postMeta = await one(
+        `SELECT id, author_user_id, text FROM posts WHERE id = ? LIMIT 1`,
+        [req.params.postId]
+      );
+      const authorUserId = String(postMeta?.author_user_id || '');
+      if (authorUserId && authorUserId !== req.circleUserId) {
+        await notificationService.createNotification({
+          userId: authorUserId,
+          kind: 'drop_liked',
+          title: 'Someone liked your Drop',
+          body: String(postMeta?.text || '').trim().slice(0, 96) || 'Your Drop is getting engagement.',
+          actorUserId: req.circleUserId,
+        });
+      }
+    }
     res.status(200).json({ ok: true, ...out });
   } catch (e) {
     console.error('[drops like]', e);
@@ -530,6 +635,53 @@ app.post('/api/drops/:postId/save', requireAuth(), async (req, res) => {
   }
 });
 
+app.patch('/api/drops/:postId', requireAuth(), async (req, res) => {
+  try {
+    const out = await dropsService.updateDrop({
+      userId: req.circleUserId,
+      postId: req.params.postId,
+      text: req.body?.text,
+    });
+    if (circleSocketIo) {
+      circleSocketIo.emit('drops_feed_updated', {
+        postId: req.params.postId,
+        authorUserId: req.circleUserId,
+        at: Date.now(),
+      });
+    }
+    res.status(200).json({ ok: true, ...out });
+  } catch (e) {
+    if (e.code === 'BAD_REQUEST') return res.status(400).json({ ok: false, error: 'bad_request' });
+    if (e.code === 'NOT_FOUND') return res.status(404).json({ ok: false, error: 'not_found' });
+    if (e.code === 'FORBIDDEN') return res.status(403).json({ ok: false, error: 'forbidden' });
+    console.error('[drops edit]', e);
+    res.status(500).json({ ok: false, error: 'server_error' });
+  }
+});
+
+app.delete('/api/drops/:postId', requireAuth(), async (req, res) => {
+  try {
+    const out = await dropsService.deleteDrop({
+      userId: req.circleUserId,
+      postId: req.params.postId,
+    });
+    if (circleSocketIo) {
+      circleSocketIo.emit('drops_feed_updated', {
+        postId: req.params.postId,
+        authorUserId: req.circleUserId,
+        deleted: true,
+        at: Date.now(),
+      });
+    }
+    res.status(200).json({ ok: true, ...out });
+  } catch (e) {
+    if (e.code === 'NOT_FOUND') return res.status(404).json({ ok: false, error: 'not_found' });
+    if (e.code === 'FORBIDDEN') return res.status(403).json({ ok: false, error: 'forbidden' });
+    console.error('[drops delete]', e);
+    res.status(500).json({ ok: false, error: 'server_error' });
+  }
+});
+
 app.post('/api/drops/:postId/reply', requireAuth(), async (req, res) => {
   const lim = hit(`drops:reply:${req.circleUserId}`, { windowMs: 60_000, max: 60 });
   if (!lim.ok) {
@@ -540,7 +692,22 @@ app.post('/api/drops/:postId/reply', requireAuth(), async (req, res) => {
       userId: req.circleUserId,
       postId: req.params.postId,
       body: req.body?.body,
+      imageUrl: req.body?.imageUrl,
     });
+    const postMeta = await one(
+      `SELECT id, author_user_id, text FROM posts WHERE id = ? LIMIT 1`,
+      [req.params.postId]
+    );
+    const authorUserId = String(postMeta?.author_user_id || '');
+    if (authorUserId && authorUserId !== req.circleUserId) {
+      await notificationService.createNotification({
+        userId: authorUserId,
+        kind: 'drop_replied',
+        title: 'Someone replied to your Drop',
+        body: String(req.body?.body || '').trim().slice(0, 96) || 'You have a new reply.',
+        actorUserId: req.circleUserId,
+      });
+    }
     res.status(200).json({ ok: true, ...out });
   } catch (e) {
     if (e.code === 'BAD_REQUEST') return res.status(400).json({ ok: false, error: 'bad_request' });
@@ -620,6 +787,15 @@ app.post('/api/drops/follows/:targetUserId', requireAuth(), async (req, res) => 
     void emitProfileCircleStatsUpdate(req.circleUserId, req.params.targetUserId, Boolean(out.following ?? out.circled)).catch(
       (e) => console.warn('[profile circles updated]', e instanceof Error ? e.message : e)
     );
+    if (Boolean(out.following ?? out.circled) && req.params.targetUserId !== req.circleUserId) {
+      await notificationService.createNotification({
+        userId: req.params.targetUserId,
+        kind: 'drop_circled_you',
+        title: 'Someone circled you',
+        body: 'Your creator graph is growing.',
+        actorUserId: req.circleUserId,
+      });
+    }
     res.status(200).json({ ok: true, ...out });
   } catch (e) {
     if (e.code === 'BAD_REQUEST') return res.status(400).json({ ok: false, error: 'bad_request' });
@@ -641,6 +817,15 @@ app.post('/api/users/:targetUserId/circle', requireAuth(), async (req, res) => {
     void emitProfileCircleStatsUpdate(req.circleUserId, target, true).catch((e) =>
       console.warn('[profile circles updated]', e instanceof Error ? e.message : e)
     );
+    if (target !== req.circleUserId) {
+      await notificationService.createNotification({
+        userId: target,
+        kind: 'drop_circled_you',
+        title: 'Someone circled you',
+        body: 'Your creator graph is growing.',
+        actorUserId: req.circleUserId,
+      });
+    }
     res.status(200).json({ ok: true, circled: true, following: true });
   } catch (e) {
     if (e.code === 'BAD_REQUEST') return res.status(400).json({ ok: false, error: 'bad_request' });
@@ -756,6 +941,25 @@ app.delete('/api/push/expo-token', requireAuth(), async (req, res) => {
   }
 });
 
+app.get('/api/push/debug/mine', requireAuth(), async (req, res) => {
+  try {
+    const rows = await pushService.listUserPushTokens(req.circleUserId);
+    const tokens = rows.map((r) => {
+      const token = String(r.expoPushToken || '');
+      const suffix = token.length > 14 ? token.slice(-14) : token;
+      return {
+        tokenSuffix: suffix,
+        platform: r.platform,
+        updatedAt: r.updatedAt,
+      };
+    });
+    res.status(200).json({ ok: true, count: tokens.length, tokens });
+  } catch (e) {
+    console.error('[push debug mine]', e);
+    res.status(500).json({ ok: false, error: 'server_error' });
+  }
+});
+
 app.post('/api/moderation/reports', requireAuth(), async (req, res) => {
   try {
     const body = req.body || {};
@@ -825,6 +1029,11 @@ app.post('/api/dm/open', requireAuth(), async (req, res) => {
   try {
     const body = req.body || {};
     const peer = body.peerUserId ?? body.userId;
+    if (typeof peer === 'string' && peer.startsWith('support:')) {
+      const supportTarget = peer.slice('support:'.length).trim();
+      const out = await circleSpaceService.openOrCreateSupportThread(req.circleUserId, supportTarget);
+      return res.status(200).json({ ok: true, ...out });
+    }
     const out = await circleSpaceService.openOrCreateDm(req.circleUserId, peer);
     res.status(200).json({ ok: true, ...out });
   } catch (e) {
@@ -834,7 +1043,25 @@ app.post('/api/dm/open', requireAuth(), async (req, res) => {
     if (e.code === 'PEER_NOT_FOUND') {
       return res.status(404).json({ ok: false, error: 'peer_not_found' });
     }
+    if (e.code === 'FORBIDDEN') {
+      return res.status(403).json({ ok: false, error: 'forbidden' });
+    }
     console.error('[dm open]', e);
+    res.status(500).json({ ok: false, error: 'server_error' });
+  }
+});
+
+app.post('/api/support/open', requireAuth(), async (req, res) => {
+  try {
+    const targetUserId = String((req.body || {}).targetUserId || '').trim();
+    if (!targetUserId) return res.status(400).json({ ok: false, error: 'bad_request' });
+    const out = await circleSpaceService.openOrCreateSupportThread(req.circleUserId, targetUserId);
+    res.status(200).json({ ok: true, ...out });
+  } catch (e) {
+    if (e.code === 'BAD_PEER') return res.status(400).json({ ok: false, error: 'bad_peer' });
+    if (e.code === 'PEER_NOT_FOUND') return res.status(404).json({ ok: false, error: 'peer_not_found' });
+    if (e.code === 'FORBIDDEN') return res.status(403).json({ ok: false, error: 'forbidden' });
+    console.error('[support open]', e);
     res.status(500).json({ ok: false, error: 'server_error' });
   }
 });
@@ -1025,12 +1252,28 @@ app.get('/api/users/:targetUserId/drops', requireAuth(), async (req, res) => {
     if (!targetUserId) {
       return res.status(400).json({ ok: false, error: 'bad_request' });
     }
-    const limit = Number(req.query.limit) || 24;
-    const items = await dropsService.listAuthorPostsForProfile({
-      viewerUserId: req.circleUserId,
-      authorUserId: targetUserId,
-      limit,
-    });
+    const limit = Math.min(40, Math.max(1, Number(req.query.limit) || 24));
+    const cap = Math.max(limit * 2, 32);
+    const viewerId = req.circleUserId;
+    const [dropItems, messageItems] = await Promise.all([
+      dropsService.listAuthorPostsForProfile({
+        viewerUserId: viewerId,
+        authorUserId: targetUserId,
+        limit: cap,
+      }),
+      viewerId === targetUserId
+        ? messageService.listOwnSentMessageMediaForProfile({ userId: viewerId, limit: cap })
+        : messageService.listDmSharedMediaBetweenUsers({ viewerUserId: viewerId, peerUserId: targetUserId, limit: cap }),
+    ]);
+    const combined = [];
+    for (const p of dropItems) {
+      if (p && (p.imageUrl || p.videoUrl)) combined.push(p);
+    }
+    for (const m of messageItems) {
+      if (m && (m.imageUrl || m.videoUrl)) combined.push(m);
+    }
+    combined.sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0));
+    const items = combined.slice(0, limit);
     res.status(200).json({ ok: true, items });
   } catch (e) {
     console.error('[user drops]', e);
@@ -1088,6 +1331,71 @@ app.get('/api/dm', requireAuth(), async (req, res) => {
   }
 });
 
+app.get('/api/user-groups', requireAuth(), async (req, res) => {
+  try {
+    const limit = Number(req.query.limit) || 40;
+    const groups = await userGroupService.listUserGroupsForUser(req.circleUserId, { limit });
+    res.status(200).json({ ok: true, groups });
+  } catch (e) {
+    console.error('[user-groups list]', e);
+    res.status(500).json({ ok: false, error: 'server_error' });
+  }
+});
+
+app.get('/api/user-groups/by-chat/:chatId/context', requireAuth(), async (req, res) => {
+  try {
+    const ctx = await userGroupService.getUserGroupContext(req.circleUserId, req.params.chatId);
+    if (!ctx) return res.status(404).json({ ok: false, error: 'not_found' });
+    res.status(200).json({ ok: true, ...ctx });
+  } catch (e) {
+    console.error('[user-groups context]', e);
+    res.status(500).json({ ok: false, error: 'server_error' });
+  }
+});
+
+app.post('/api/user-groups', requireAuth(), async (req, res) => {
+  try {
+    const title = typeof req.body?.title === 'string' ? req.body.title : '';
+    const memberCircleIds = Array.isArray(req.body?.memberCircleIds) ? req.body.memberCircleIds : [];
+    const out = await userGroupService.createUserGroup(req.circleUserId, { title, memberCircleIds });
+    res.status(200).json({ ok: true, ...out });
+  } catch (e) {
+    const code = e && e.code;
+    if (code === 'need_peer') return res.status(400).json({ ok: false, error: 'need_peer' });
+    if (code === 'too_many_members') return res.status(400).json({ ok: false, error: 'too_many_members' });
+    console.error('[user-groups create]', e);
+    res.status(500).json({ ok: false, error: 'server_error' });
+  }
+});
+
+app.post('/api/user-groups/by-chat/:chatId/members', requireAuth(), async (req, res) => {
+  try {
+    const circleId = typeof req.body?.circleId === 'string' ? req.body.circleId : '';
+    const out = await userGroupService.addMemberToUserGroup(req.circleUserId, req.params.chatId, circleId);
+    res.status(200).json({ ok: true, ...out });
+  } catch (e) {
+    const code = e && e.code;
+    if (code === 'not_member') return res.status(403).json({ ok: false, error: 'not_member' });
+    if (code === 'peer_not_found') return res.status(404).json({ ok: false, error: 'peer_not_found' });
+    if (code === 'bad_peer') return res.status(400).json({ ok: false, error: 'bad_peer' });
+    if (code === 'too_many_members') return res.status(400).json({ ok: false, error: 'too_many_members' });
+    console.error('[user-groups add member]', e);
+    res.status(500).json({ ok: false, error: 'server_error' });
+  }
+});
+
+app.post('/api/user-groups/by-chat/:chatId/leave', requireAuth(), async (req, res) => {
+  try {
+    await userGroupService.leaveUserGroup(req.circleUserId, req.params.chatId);
+    res.status(200).json({ ok: true });
+  } catch (e) {
+    const code = e && e.code;
+    if (code === 'not_found') return res.status(404).json({ ok: false, error: 'not_found' });
+    console.error('[user-groups leave]', e);
+    res.status(500).json({ ok: false, error: 'server_error' });
+  }
+});
+
 app.post('/api/session', async (req, res) => {
   try {
     const body = req.body || {};
@@ -1105,9 +1413,17 @@ app.post('/api/session', async (req, res) => {
 app.post('/api/chats/:chatId/mark-read', requireAuth(), async (req, res) => {
   const { chatId } = req.params;
   try {
-    const ok = await messageService.markChatRead(req.circleUserId, chatId);
-    if (!ok) {
+    const isDm = (await messageService.getDmPeerLastReadAt(req.circleUserId, chatId)) != null;
+    const out = await messageService.markChatRead(req.circleUserId, chatId);
+    if (!out.ok) {
       return res.status(403).json({ ok: false, error: 'not_member' });
+    }
+    if (isDm && circleSocketIo) {
+      circleSocketIo.to(`chat:${chatId}`).emit('dm_read_state', {
+        chatId,
+        readerUserId: req.circleUserId,
+        readAt: out.readAt,
+      });
     }
     res.status(200).json({ ok: true });
   } catch (e) {
@@ -1132,7 +1448,12 @@ app.get('/api/chats/:chatId/messages', requireAuth(), async (req, res) => {
       before,
       viewerUserId: req.circleUserId,
     });
-    res.status(200).json({ ok: true, messages });
+    const dmPeerLastReadAt = await messageService.getDmPeerLastReadAt(req.circleUserId, chatId);
+    res.status(200).json({
+      ok: true,
+      messages,
+      ...(dmPeerLastReadAt != null ? { dmPeerLastReadAt } : {}),
+    });
   } catch (e) {
     console.error('[messages list]', e);
     res.status(500).json({ ok: false, error: 'server_error' });
@@ -1188,8 +1509,8 @@ app.post('/api/chats/:chatId/messages', requireAuth(), async (req, res) => {
       eventName: 'chat_message_sent',
       payload: { chatId, type },
     });
-    io.to(`chat:${chatId}`).emit('receive_message', message);
     if (message?.id) {
+      await messageService.emitReceiveMessageToChatSockets(io, chatId, message.id);
       void pushService.notifyNewChatMessage(io, chatId, message.id).catch((e) =>
         console.warn('[push notify]', e instanceof Error ? e.message : e)
       );
@@ -1641,6 +1962,36 @@ io.on('connection', (socket) => {
     const appUid = socket.data.appUserId;
     if (appUid) socket.leave(`user:${appUid}`);
     console.log(`[circle] client disconnected: ${socket.id} (${reason})`);
+  });
+
+  socket.on('drops_upload_progress', (payload) => {
+    try {
+      const appUid = socket.data.appUserId;
+      if (!appUid) return;
+      if (!payload || typeof payload !== 'object') return;
+      const p = {
+        label: typeof payload.label === 'string' ? payload.label.slice(0, 80) : '',
+        phase:
+          payload.phase === 'preparing' ||
+          payload.phase === 'uploading' ||
+          payload.phase === 'processing' ||
+          payload.phase === 'done' ||
+          payload.phase === 'error'
+            ? payload.phase
+            : 'uploading',
+        percentage: Number.isFinite(Number(payload.percentage)) ? Math.max(0, Math.min(100, Number(payload.percentage))) : 0,
+        loadedBytes: Number.isFinite(Number(payload.loadedBytes)) ? Math.max(0, Number(payload.loadedBytes)) : 0,
+        totalBytes: Number.isFinite(Number(payload.totalBytes)) ? Math.max(0, Number(payload.totalBytes)) : 0,
+        etaSec:
+          payload.etaSec == null || Number.isNaN(Number(payload.etaSec))
+            ? null
+            : Math.max(0, Math.round(Number(payload.etaSec))),
+        message: typeof payload.message === 'string' ? payload.message.slice(0, 120) : '',
+      };
+      io.to(`user:${appUid}`).emit('drops_upload_progress', p);
+    } catch (e) {
+      console.error('[socket drops_upload_progress]', e);
+    }
   });
 });
 

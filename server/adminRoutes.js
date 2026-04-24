@@ -1,6 +1,8 @@
 const crypto = require('crypto');
 const express = require('express');
 const adminService = require('./adminService');
+const cmsAiService = require('./cmsAiService');
+const licenseService = require('./licenseService');
 const { logAdminAction } = require('./adminAuditService');
 const { requireSuperAdmin } = require('./authMiddleware');
 const { hit, clientKey } = require('./rateLimit');
@@ -49,12 +51,191 @@ function createAdminRouter() {
     res.status(200).json({ ok: true, counts });
   }));
 
+  router.get('/cms', asyncRoute(async (_req, res) => {
+    const data = await adminService.getCmsBundle();
+    res.status(200).json({ ok: true, data });
+  }));
+
+  router.put('/cms', requireSuperAdmin(), asyncRoute(async (req, res) => {
+    await adminService.replaceCmsBundle(req.body || {});
+    await logAdminAction({
+      actorUserId: req.circleUserId,
+      action: 'cms.replace_bundle',
+      targetType: 'cms',
+      targetId: 'global',
+      metadata: {},
+      traceId: req.adminTraceId,
+    });
+    const data = await adminService.getCmsBundle();
+    res.status(200).json({ ok: true, data });
+  }));
+
+  router.get('/licenses', asyncRoute(async (req, res) => {
+    const out = await licenseService.listAllLicensesAdmin({
+      limit: Number(req.query.limit) || 100,
+      offset: Number(req.query.offset) || 0,
+    });
+    res.status(200).json({ ok: true, ...out });
+  }));
+
   router.get('/users', asyncRoute(async (req, res) => {
     const users = await adminService.listUsers({
       search: req.query.search,
       limit: Number(req.query.limit) || 50,
+      segment: typeof req.query.segment === 'string' ? req.query.segment : 'all',
     });
     res.status(200).json({ ok: true, users });
+  }));
+
+  router.get('/users/insights', asyncRoute(async (_req, res) => {
+    const insights = await adminService.getUsersInsights();
+    res.status(200).json({ ok: true, insights });
+  }));
+
+  router.get('/support/queue', asyncRoute(async (req, res) => {
+    const items = await adminService.listSupportQueueAdmin({
+      limit: Number(req.query.limit) || 80,
+    });
+    res.status(200).json({ ok: true, items });
+  }));
+
+  router.post('/users/create-admin', requireSuperAdmin(), asyncRoute(async (req, res) => {
+    const body = req.body || {};
+    const out = await adminService.createAdminUser({
+      actorUserId: req.circleUserId,
+      displayName: body.displayName,
+      email: body.email,
+      password: body.password,
+    });
+    await logAdminAction({
+      actorUserId: req.circleUserId,
+      action: 'users.create_admin',
+      targetType: 'user',
+      targetId: out.userId,
+      metadata: { email: out.email, role: out.role },
+      traceId: req.adminTraceId,
+    });
+    res.status(200).json({ ok: true, user: out });
+  }));
+
+  router.get('/circles', asyncRoute(async (req, res) => {
+    const circles = await adminService.listCirclesAdmin({
+      search: req.query.search,
+      limit: Number(req.query.limit) || 120,
+    });
+    res.status(200).json({ ok: true, circles });
+  }));
+
+  router.post('/circles', requireSuperAdmin(), asyncRoute(async (req, res) => {
+    const body = req.body || {};
+    const circle = await adminService.createCircleAdmin({
+      id: body.id,
+      slug: body.slug,
+      title: body.title,
+      sortOrder: body.sortOrder,
+      iconUrl: body.iconUrl,
+      bannerUrl: body.bannerUrl,
+      rulesText: body.rulesText,
+    });
+    await logAdminAction({
+      actorUserId: req.circleUserId,
+      action: 'circles.create',
+      targetType: 'circle',
+      targetId: circle?.id || null,
+      metadata: { slug: circle?.slug || null, title: circle?.title || null },
+      traceId: req.adminTraceId,
+    });
+    res.status(200).json({ ok: true, circle });
+  }));
+
+  router.put('/circles/:circleId', requireSuperAdmin(), asyncRoute(async (req, res) => {
+    const body = req.body || {};
+    const circle = await adminService.updateCircleAdmin(req.params.circleId, {
+      slug: body.slug,
+      title: body.title,
+      sortOrder: body.sortOrder,
+      iconUrl: body.iconUrl,
+      bannerUrl: body.bannerUrl,
+      rulesText: body.rulesText,
+    });
+    await logAdminAction({
+      actorUserId: req.circleUserId,
+      action: 'circles.update',
+      targetType: 'circle',
+      targetId: circle?.id || req.params.circleId,
+      metadata: {
+        slug: body.slug !== undefined,
+        title: body.title !== undefined,
+        sortOrder: body.sortOrder !== undefined,
+        iconUrl: body.iconUrl !== undefined,
+        bannerUrl: body.bannerUrl !== undefined,
+        rulesText: body.rulesText !== undefined,
+      },
+      traceId: req.adminTraceId,
+    });
+    res.status(200).json({ ok: true, circle });
+  }));
+
+  router.delete('/circles/:circleId', requireSuperAdmin(), asyncRoute(async (req, res) => {
+    const out = await adminService.deleteCircleAdmin(req.params.circleId);
+    await logAdminAction({
+      actorUserId: req.circleUserId,
+      action: 'circles.delete',
+      targetType: 'circle',
+      targetId: req.params.circleId,
+      metadata: out,
+      traceId: req.adminTraceId,
+    });
+    res.status(200).json({ ok: true, ...out });
+  }));
+
+  router.get('/circles/:circleId/admins', asyncRoute(async (req, res) => {
+    const admins = await adminService.listCircleAdminsAdmin(req.params.circleId);
+    res.status(200).json({ ok: true, admins });
+  }));
+
+  router.get('/circles/:circleId/admin-candidates', asyncRoute(async (req, res) => {
+    const users = await adminService.listCircleAdminCandidatesAdmin({
+      circleId: req.params.circleId,
+      search: req.query.search,
+      limit: Number(req.query.limit) || 80,
+    });
+    res.status(200).json({ ok: true, users });
+  }));
+
+  router.post('/circles/:circleId/admins/:userId', requireSuperAdmin(), asyncRoute(async (req, res) => {
+    const admin = await adminService.bindCircleAdmin({
+      actorUserId: req.circleUserId,
+      circleId: req.params.circleId,
+      userId: req.params.userId,
+      badgeLabel: req.body?.badgeLabel || 'Circle Admin',
+    });
+    await logAdminAction({
+      actorUserId: req.circleUserId,
+      action: 'circles.bind_admin',
+      targetType: 'circle_admin',
+      targetId: `${req.params.circleId}:${req.params.userId}`,
+      metadata: { badgeLabel: req.body?.badgeLabel || 'Circle Admin' },
+      traceId: req.adminTraceId,
+    });
+    res.status(200).json({ ok: true, admin });
+  }));
+
+  router.delete('/circles/:circleId/admins/:userId', requireSuperAdmin(), asyncRoute(async (req, res) => {
+    await adminService.unbindCircleAdmin({
+      actorUserId: req.circleUserId,
+      circleId: req.params.circleId,
+      userId: req.params.userId,
+    });
+    await logAdminAction({
+      actorUserId: req.circleUserId,
+      action: 'circles.unbind_admin',
+      targetType: 'circle_admin',
+      targetId: `${req.params.circleId}:${req.params.userId}`,
+      metadata: {},
+      traceId: req.adminTraceId,
+    });
+    res.status(200).json({ ok: true });
   }));
 
   router.get('/media', asyncRoute(async (req, res) => {
@@ -131,6 +312,39 @@ function createAdminRouter() {
       traceId: req.adminTraceId,
     });
     res.status(200).json({ ok: true });
+  }));
+
+  router.post('/users/:userId/flag', asyncRoute(async (req, res) => {
+    const out = await adminService.flagUserAdmin({
+      actorUserId: req.circleUserId,
+      targetUserId: req.params.userId,
+      reason: req.body?.reason,
+    });
+    await logAdminAction({
+      actorUserId: req.circleUserId,
+      action: 'users.flag',
+      targetType: 'user',
+      targetId: req.params.userId,
+      metadata: { flagId: out.flagId },
+      traceId: req.adminTraceId,
+    });
+    res.status(200).json({ ok: true, ...out });
+  }));
+
+  router.delete('/users/:userId/flag', asyncRoute(async (req, res) => {
+    const out = await adminService.clearUserFlagsAdmin({
+      actorUserId: req.circleUserId,
+      targetUserId: req.params.userId,
+    });
+    await logAdminAction({
+      actorUserId: req.circleUserId,
+      action: 'users.flag_clear',
+      targetType: 'user',
+      targetId: req.params.userId,
+      metadata: { cleared: out.cleared },
+      traceId: req.adminTraceId,
+    });
+    res.status(200).json({ ok: true, ...out });
   }));
 
   router.put('/users/:userId', asyncRoute(async (req, res) => {
@@ -242,6 +456,258 @@ function createAdminRouter() {
     res.status(200).json({ ok: true });
   }));
 
+  router.get('/content/blog-posts', asyncRoute(async (req, res) => {
+    const items = await adminService.listCmsBlogPostsAdmin({
+      search: req.query.search,
+      limit: Number(req.query.limit) || 120,
+    });
+    res.status(200).json({ ok: true, items });
+  }));
+
+  router.post('/content/blog-posts', requireSuperAdmin(), asyncRoute(async (req, res) => {
+    const post = await adminService.createCmsBlogPostAdmin(req.body || {});
+    await logAdminAction({
+      actorUserId: req.circleUserId,
+      action: 'content.blog_post_create',
+      targetType: 'cms_blog_post',
+      targetId: post?.slug || null,
+      metadata: { title: post?.title || null },
+      traceId: req.adminTraceId,
+    });
+    res.status(200).json({ ok: true, post });
+  }));
+
+  router.put('/content/blog-posts/:slug', requireSuperAdmin(), asyncRoute(async (req, res) => {
+    const post = await adminService.updateCmsBlogPostAdmin(req.params.slug, req.body || {});
+    await logAdminAction({
+      actorUserId: req.circleUserId,
+      action: 'content.blog_post_update',
+      targetType: 'cms_blog_post',
+      targetId: post?.slug || req.params.slug,
+      metadata: { title: post?.title || null },
+      traceId: req.adminTraceId,
+    });
+    res.status(200).json({ ok: true, post });
+  }));
+
+  router.delete('/content/blog-posts/:slug', requireSuperAdmin(), asyncRoute(async (req, res) => {
+    const out = await adminService.deleteCmsBlogPostAdmin(req.params.slug);
+    await logAdminAction({
+      actorUserId: req.circleUserId,
+      action: 'content.blog_post_delete',
+      targetType: 'cms_blog_post',
+      targetId: req.params.slug,
+      metadata: out,
+      traceId: req.adminTraceId,
+    });
+    res.status(200).json({ ok: true, ...out });
+  }));
+
+  router.post('/content/blog-html-ai', requireSuperAdmin(), asyncRoute(async (req, res) => {
+    try {
+      const html = await cmsAiService.generateBlogPostHtmlFromDraft(req.body || {});
+      await logAdminAction({
+        actorUserId: req.circleUserId,
+        action: 'content.blog_html_ai',
+        targetType: 'cms_ai',
+        targetId: 'blog_html',
+        metadata: { draftChars: String(req.body?.sourceText || '').length },
+        traceId: req.adminTraceId,
+      });
+      return res.status(200).json({ ok: true, html });
+    } catch (e) {
+      const code = e?.code;
+      if (code === 'CMS_AI_DISABLED') {
+        return res.status(503).json({
+          ok: false,
+          error: 'cms_ai_disabled',
+          reason: 'Set DEEPSEEK_API_KEY on the server (same key as translation).',
+        });
+      }
+      if (code === 'BAD_REQUEST') {
+        return res.status(400).json({ ok: false, error: 'bad_request', reason: 'sourceText is required.' });
+      }
+      if (code === 'CMS_AI_BAD_KEY') {
+        return res.status(503).json({ ok: false, error: 'cms_ai_bad_key', reason: String(e.message || '') });
+      }
+      console.error('[admin blog-html-ai]', e);
+      return res.status(500).json({ ok: false, error: 'server_error', reason: String(e?.message || e) });
+    }
+  }));
+
+  router.get('/content/download-links', asyncRoute(async (_req, res) => {
+    const links = await adminService.getConfig('web.downloadLinks', []);
+    res.status(200).json({ ok: true, links: Array.isArray(links) ? links : [] });
+  }));
+
+  router.put('/content/download-links', requireSuperAdmin(), asyncRoute(async (req, res) => {
+    const input = Array.isArray(req.body?.links) ? req.body.links : [];
+    const links = input
+      .map((item) => ({
+        id: String(item?.id || '').trim().slice(0, 64),
+        name: String(item?.name || '').trim().slice(0, 120),
+        detail: String(item?.detail || '').trim().slice(0, 400),
+        actions: Array.isArray(item?.actions)
+          ? item.actions
+              .map((a) => ({
+                label: String(a?.label || '').trim().slice(0, 120),
+                href: String(a?.href || '').trim().slice(0, 2048),
+                variant: String(a?.variant || '').trim().slice(0, 32),
+              }))
+              .filter((a) => a.label && a.href)
+          : [],
+      }))
+      .filter((item) => item.id && item.name);
+    await adminService.setConfig({
+      key: 'web.downloadLinks',
+      value: links,
+      actorUserId: req.circleUserId,
+    });
+    await logAdminAction({
+      actorUserId: req.circleUserId,
+      action: 'content.update_download_links',
+      targetType: 'app_config',
+      targetId: 'web.downloadLinks',
+      metadata: { count: links.length },
+      traceId: req.adminTraceId,
+    });
+    res.status(200).json({ ok: true, links });
+  }));
+
+  router.get('/content/pricing-plans', asyncRoute(async (_req, res) => {
+    const plans = await adminService.getConfig('web.pricingPlans', []);
+    res.status(200).json({ ok: true, plans: Array.isArray(plans) ? plans : [] });
+  }));
+
+  router.put('/content/pricing-plans', requireSuperAdmin(), asyncRoute(async (req, res) => {
+    const input = Array.isArray(req.body?.plans) ? req.body.plans : [];
+    const plans = input
+      .map((item) => ({
+        id: String(item?.id || '').trim().slice(0, 64),
+        name: String(item?.name || '').trim().slice(0, 120),
+        priceText: String(item?.priceText || '').trim().slice(0, 64),
+        periodText: String(item?.periodText || '').trim().slice(0, 64),
+        description: String(item?.description || '').trim().slice(0, 400),
+        ctaLabel: String(item?.ctaLabel || '').trim().slice(0, 120),
+        ctaUrl: String(item?.ctaUrl || '').trim().slice(0, 2048),
+        comingSoon: Boolean(item?.comingSoon),
+        comingSoonBadge: String(item?.comingSoonBadge || '').trim().slice(0, 48),
+      }))
+      .filter((item) => item.id && item.name);
+    await adminService.setConfig({
+      key: 'web.pricingPlans',
+      value: plans,
+      actorUserId: req.circleUserId,
+    });
+    await logAdminAction({
+      actorUserId: req.circleUserId,
+      action: 'content.update_pricing_plans',
+      targetType: 'app_config',
+      targetId: 'web.pricingPlans',
+      metadata: { count: plans.length },
+      traceId: req.adminTraceId,
+    });
+    res.status(200).json({ ok: true, plans });
+  }));
+
+  router.get('/content/faq-items', asyncRoute(async (_req, res) => {
+    const items = await adminService.getConfig('web.faqItems', []);
+    res.status(200).json({ ok: true, items: Array.isArray(items) ? items : [] });
+  }));
+
+  router.put('/content/faq-items', requireSuperAdmin(), asyncRoute(async (req, res) => {
+    const input = Array.isArray(req.body?.items) ? req.body.items : [];
+    const items = input
+      .map((row) => ({
+        id: String(row?.id || '').trim().slice(0, 64),
+        question: String(row?.question || '').trim().slice(0, 400),
+        answer: String(row?.answer || '').trim().slice(0, 4000),
+      }))
+      .filter((row) => row.question && row.answer);
+    await adminService.setConfig({
+      key: 'web.faqItems',
+      value: items,
+      actorUserId: req.circleUserId,
+    });
+    await logAdminAction({
+      actorUserId: req.circleUserId,
+      action: 'content.update_faq_items',
+      targetType: 'app_config',
+      targetId: 'web.faqItems',
+      metadata: { count: items.length },
+      traceId: req.adminTraceId,
+    });
+    res.status(200).json({ ok: true, items });
+  }));
+
+  router.get('/content/team-members', asyncRoute(async (_req, res) => {
+    const members = await adminService.getConfig('web.teamMembers', []);
+    res.status(200).json({ ok: true, members: Array.isArray(members) ? members : [] });
+  }));
+
+  router.put('/content/team-members', requireSuperAdmin(), asyncRoute(async (req, res) => {
+    const input = Array.isArray(req.body?.members) ? req.body.members : [];
+    const members = input
+      .map((row) => ({
+        id: String(row?.id || '').trim().slice(0, 64),
+        name: String(row?.name || '').trim().slice(0, 120),
+        role: String(row?.role || '').trim().slice(0, 120),
+        bio: String(row?.bio || '').trim().slice(0, 2000),
+        focus: String(row?.focus || '').trim().slice(0, 200),
+        imageSeed: String(row?.imageSeed || '').trim().slice(0, 120),
+        imageUrl: String(row?.imageUrl || '').trim().slice(0, 2048),
+      }))
+      .filter((row) => row.id && row.name);
+    await adminService.setConfig({
+      key: 'web.teamMembers',
+      value: members,
+      actorUserId: req.circleUserId,
+    });
+    await logAdminAction({
+      actorUserId: req.circleUserId,
+      action: 'content.update_team_members',
+      targetType: 'app_config',
+      targetId: 'web.teamMembers',
+      metadata: { count: members.length },
+      traceId: req.adminTraceId,
+    });
+    res.status(200).json({ ok: true, members });
+  }));
+
+  router.get('/content/agent-prompts', asyncRoute(async (_req, res) => {
+    const eddieSystemPrompt = await adminService.getConfig('agent.eddieSystemPrompt', '');
+    const ghostSystemPrompt = await adminService.getConfig('agent.ghostSystemPrompt', '');
+    res.status(200).json({
+      ok: true,
+      eddieSystemPrompt: typeof eddieSystemPrompt === 'string' ? eddieSystemPrompt : '',
+      ghostSystemPrompt: typeof ghostSystemPrompt === 'string' ? ghostSystemPrompt : '',
+    });
+  }));
+
+  router.put('/content/agent-prompts', requireSuperAdmin(), asyncRoute(async (req, res) => {
+    const eddieSystemPrompt = String(req.body?.eddieSystemPrompt ?? '').slice(0, 12000);
+    const ghostSystemPrompt = String(req.body?.ghostSystemPrompt ?? '').slice(0, 12000);
+    await adminService.setConfig({
+      key: 'agent.eddieSystemPrompt',
+      value: eddieSystemPrompt,
+      actorUserId: req.circleUserId,
+    });
+    await adminService.setConfig({
+      key: 'agent.ghostSystemPrompt',
+      value: ghostSystemPrompt,
+      actorUserId: req.circleUserId,
+    });
+    await logAdminAction({
+      actorUserId: req.circleUserId,
+      action: 'content.update_agent_prompts',
+      targetType: 'app_config',
+      targetId: 'agent.prompts',
+      metadata: {},
+      traceId: req.adminTraceId,
+    });
+    res.status(200).json({ ok: true, eddieSystemPrompt, ghostSystemPrompt });
+  }));
+
   router.get('/moderation/reports', asyncRoute(async (req, res) => {
     const items = await adminService.listModerationReports({
       status: req.query.status || '',
@@ -267,6 +733,11 @@ function createAdminRouter() {
   router.get('/analytics/funnel', asyncRoute(async (_req, res) => {
     const funnel = await adminService.getFunnelMetrics();
     res.status(200).json({ ok: true, funnel });
+  }));
+
+  router.get('/analytics/live-status', asyncRoute(async (req, res) => {
+    const analytics = await adminService.getLiveStatusAnalytics({ range: req.query.range || '7d' });
+    res.status(200).json({ ok: true, analytics });
   }));
 
   router.get('/ops/flags', asyncRoute(async (_req, res) => {
@@ -449,6 +920,11 @@ function createAdminRouter() {
 
   router.get('/users/:userId/drops-stats', asyncRoute(async (req, res) => {
     const stats = await adminService.getUserDropsStats(req.params.userId);
+    res.status(200).json({ ok: true, stats });
+  }));
+
+  router.get('/users/:userId/storage-usage', asyncRoute(async (req, res) => {
+    const stats = await adminService.getUserStorageUsageStats(req.params.userId);
     res.status(200).json({ ok: true, stats });
   }));
 

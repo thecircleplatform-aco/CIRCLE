@@ -17,6 +17,7 @@ import {
 import React from 'react';
 import { Alert, Linking, Platform, Pressable, StyleSheet, Switch, Text, View } from 'react-native';
 import { useAppUiLocale } from '../contexts/AppUiLocaleContext';
+import { CIRCLE_PUBLIC_PRIVACY_POLICY_URL } from '../lib/circlePublicLinks';
 import type { ShellTheme } from '../lib/shellTheme';
 
 const SQUIRCLE = 40;
@@ -110,6 +111,10 @@ export type AppPreferenceSectionsProps = {
   onDevicesNavigate: () => void;
   onAdminContactNavigate?: () => void;
   onDataStorageNavigate?: () => void;
+  /** When set, opens in-app policy instead of the system browser. */
+  onPrivacyPolicyPress?: () => void;
+  /** Shown under “Privacy policy” (e.g. canonical URL). */
+  privacyPolicySubtitleOverride?: string;
 };
 
 export function AppPreferenceSections({
@@ -125,6 +130,8 @@ export function AppPreferenceSections({
   onDevicesNavigate,
   onAdminContactNavigate,
   onDataStorageNavigate,
+  onPrivacyPolicyPress,
+  privacyPolicySubtitleOverride,
 }: AppPreferenceSectionsProps) {
   const { t, label: appLangLabel } = useAppUiLocale();
 
@@ -357,10 +364,11 @@ export function AppPreferenceSections({
           title={t('pref.ask')}
           subtitle={t('pref.askSub')}
           onPress={() => {
-            const url = 'mailto:support@circle.app?subject=Circle%20support';
-            void Linking.openURL(url).catch(() =>
-              Alert.alert('Ask a question', 'Email support@circle.app from your mail app.')
-            );
+            if (onAdminContactNavigate) {
+              onAdminContactNavigate();
+              return;
+            }
+            Alert.alert(t('pref.ask'), t('pref.askNoEmailBody'));
           }}
         />
         <PrefRow
@@ -402,13 +410,17 @@ export function AppPreferenceSections({
             </Squircle>
           }
           title={t('pref.policy')}
-          subtitle={t('pref.policySub')}
+          subtitle={privacyPolicySubtitleOverride ?? t('pref.policySub')}
           isLast
-          onPress={() =>
-            void Linking.openURL('https://circle.app/privacy').catch(() =>
+          onPress={() => {
+            if (onPrivacyPolicyPress) {
+              onPrivacyPolicyPress();
+              return;
+            }
+            void Linking.openURL(CIRCLE_PUBLIC_PRIVACY_POLICY_URL).catch(() =>
               Alert.alert('Privacy', 'Could not open the link. Try again when online.')
-            )
-          }
+            );
+          }}
         />
       </View>
     </>
@@ -425,7 +437,7 @@ const styles = StyleSheet.create({
     letterSpacing: -0.2,
   },
   card: {
-    borderRadius: 22,
+    borderRadius: 10,
     overflow: 'hidden',
     marginBottom: 18,
   },

@@ -47,6 +47,7 @@ import {
   type DmAutoDeletePref,
 } from '../lib/contactDmPrefs';
 import { avatarStyleForGender } from '../lib/userGender';
+import { presenceFromActivity } from '../lib/userPresence';
 import { useChatListPreferencesStore } from '../hooks/useChatListPreferencesStore';
 import { ensureSession } from '../lib/circleSession';
 
@@ -69,30 +70,11 @@ export type UserProfileBodyProps = {
 };
 
 const AV = 100;
-/** Treat as “online” when we have a fresh server timestamp (profile views also refresh last_profile_active_at). */
-const ONLINE_WINDOW_MS = 5 * 60 * 1000;
 
 function formatJoinedLine(profile: PublicUserProfile): string | null {
   if (profile.joinedAt <= 0) return null;
   const d = new Date(profile.joinedAt);
   return `joined ${d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })}`;
-}
-
-function presenceMeta(
-  profile: PublicUserProfile,
-  nowMs: number
-): { online: boolean; label: string | null } {
-  const a = profile.activity;
-  if (a && a.lastActiveAt > 0) {
-    const online = nowMs - a.lastActiveAt < ONLINE_WINDOW_MS;
-    if (online) return { online: true, label: 'online' };
-    const d = new Date(a.lastActiveAt);
-    const date = d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
-    const time = d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
-    return { online: false, label: `last seen ${date} at ${time}` };
-  }
-  if (a?.activeToday) return { online: false, label: 'last seen today' };
-  return { online: false, label: null };
 }
 
 /**
@@ -202,7 +184,7 @@ export function UserProfileBody({
   }, [sessionUserId, targetUserId, profile]);
 
   useEffect(() => {
-    if (!sessionUserId || !targetUserId || dropsLoaded || dropsLoading) return;
+    if (!sessionUserId || !targetUserId || dropsLoaded) return;
     let cancelled = false;
     (async () => {
       setDropsLoading(true);
@@ -221,13 +203,15 @@ export function UserProfileBody({
           setDropsError('Could not load shared media. You can try again later.');
         }
       } finally {
-        if (!cancelled) setDropsLoading(false);
+        // Always clear loading. Listing `dropsLoading` in the deps caused a re-run + cleanup
+        // as soon as this became true, cancelling the in-flight request and skipping this when cancelled.
+        setDropsLoading(false);
       }
     })();
     return () => {
       cancelled = true;
     };
-  }, [sessionUserId, targetUserId, dropsLoaded, dropsLoading]);
+  }, [sessionUserId, targetUserId, dropsLoaded]);
 
   useEffect(() => {
     if (!sessionUserId || !targetUserId) return;
@@ -624,7 +608,7 @@ export function UserProfileBody({
     Alert.alert('Add to Home Screen', 'Install Circle from your store, or add a home screen shortcut from your launcher.');
   }, []);
 
-  const presence = profile ? presenceMeta(profile, Date.now()) : { online: false, label: null as string | null };
+  const presence = profile ? presenceFromActivity(profile.activity, Date.now()) : { online: false, label: null as string | null };
   const joinedLine = profile ? formatJoinedLine(profile) : null;
   const statusSubtitle = useMemo(() => {
     if (!profile) return '';
@@ -1093,7 +1077,7 @@ const styles = StyleSheet.create({
     bottom: 2,
     width: 16,
     height: 16,
-    borderRadius: 8,
+    borderRadius: 6,
     borderWidth: 2,
   },
   statusRow: {
@@ -1141,7 +1125,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     paddingVertical: 14,
     paddingHorizontal: 4,
-    borderRadius: 18,
+    borderRadius: 10,
     borderWidth: StyleSheet.hairlineWidth,
     gap: 8,
     ...Platform.select({
@@ -1160,7 +1144,7 @@ const styles = StyleSheet.create({
     fontWeight: '700',
   },
   infoCard: {
-    borderRadius: 18,
+    borderRadius: 10,
     borderWidth: StyleSheet.hairlineWidth,
     paddingHorizontal: 16,
     paddingVertical: 14,
@@ -1237,7 +1221,7 @@ const styles = StyleSheet.create({
     paddingBottom: 4,
   },
   mediaThumbWrap: {
-    borderRadius: 14,
+    borderRadius: 8,
     borderWidth: StyleSheet.hairlineWidth,
     overflow: 'hidden',
   },

@@ -17,6 +17,13 @@ function senderLabel(msg: ChatListMessage, currentUserId: string | null): string
   if (msg.kind === 'image_pending' || msg.kind === 'video_pending') return 'You';
   const sid = 'senderId' in msg ? msg.senderId : undefined;
   if (sid && currentUserId && sid === currentUserId) return 'You';
+  if (
+    'senderKind' in msg &&
+    typeof (msg as { senderKind?: string }).senderKind === 'string' &&
+    (msg as { senderKind?: string }).senderKind === 'support'
+  ) {
+    return 'Support';
+  }
   if (sid === GHOST_AGENT_ID) return 'Ghost Security';
   if (sid === EDDIE_AGENT_ID) return 'Eddie Companion';
   const dn =

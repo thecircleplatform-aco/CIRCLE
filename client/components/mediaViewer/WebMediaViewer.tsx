@@ -508,7 +508,7 @@ const toolbarStyles = StyleSheet.create({
   iconHit: {
     width: 42,
     height: 42,
-    borderRadius: 21,
+    borderRadius: 10,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -568,7 +568,7 @@ const layoutStyles = StyleSheet.create({
   avatar: {
     width: 44,
     height: 44,
-    borderRadius: 22,
+    borderRadius: 10,
     backgroundColor: '#1f1f1f',
     borderWidth: 1,
     borderColor: 'rgba(255,255,255,0.08)',
@@ -593,7 +593,7 @@ const layoutStyles = StyleSheet.create({
     top: 58,
     right: 16,
     zIndex: 20,
-    borderRadius: 14,
+    borderRadius: 8,
     paddingVertical: 12,
     paddingHorizontal: 14,
     backgroundColor: '#171717',
@@ -670,7 +670,7 @@ const layoutStyles = StyleSheet.create({
   thumbCell: {
     width: 64,
     height: 64,
-    borderRadius: 8,
+    borderRadius: 6,
     overflow: 'hidden',
     borderWidth: 3,
     borderColor: 'transparent',

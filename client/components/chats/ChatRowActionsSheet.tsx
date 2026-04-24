@@ -1,6 +1,6 @@
 import React from 'react';
 import { Modal, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
-import { Bell, BellOff, Info, LogOut, Pin, PinOff } from 'lucide-react-native';
+import { Archive, ArchiveRestore, Bell, BellOff, Info, LogOut, Pin, PinOff } from 'lucide-react-native';
 
 import { useShellTheme } from '../../contexts/ShellThemeContext';
 import type { ChatRowKind } from '../../hooks/useChatListPreferencesStore';
@@ -11,15 +11,19 @@ type Props = {
   kind: ChatRowKind;
   isPinned: boolean;
   isMuted: boolean;
+  isArchived: boolean;
   onClose: () => void;
   onTogglePin: () => void;
   onToggleMute: () => void;
+  onToggleArchive: () => void;
   /** Leave circle (server). */
   onCircleLeave?: () => void;
   /** Circle profile, link, QR, storage (community rows only). */
   onCircleInfo?: () => void;
   /** Hide private chat locally. */
   onPrivateRemove?: () => void;
+  /** Leave user group (server). */
+  onGroupLeave?: () => void;
 };
 
 export default function ChatRowActionsSheet({
@@ -28,16 +32,23 @@ export default function ChatRowActionsSheet({
   kind,
   isPinned,
   isMuted,
+  isArchived,
   onClose,
   onTogglePin,
   onToggleMute,
+  onToggleArchive,
   onCircleLeave,
   onCircleInfo,
   onPrivateRemove,
+  onGroupLeave,
 }: Props) {
   const { theme } = useShellTheme();
-  const showLeave = kind === 'circle' ? Boolean(onCircleLeave) : Boolean(onPrivateRemove);
-  const leaveLabel = kind === 'circle' ? 'Leave circle' : 'Remove from list';
+  const showLeave =
+    (kind === 'circle' && Boolean(onCircleLeave)) ||
+    (kind === 'private' && Boolean(onPrivateRemove)) ||
+    (kind === 'group' && Boolean(onGroupLeave));
+  const leaveLabel =
+    kind === 'circle' ? 'Leave circle' : kind === 'group' ? 'Leave group' : 'Remove from list';
 
   return (
     <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
@@ -95,11 +106,29 @@ export default function ChatRowActionsSheet({
           </Text>
         </Pressable>
 
+        <Pressable
+          style={[styles.rowBtn, { backgroundColor: theme.inputBg, borderColor: theme.inputBorder }]}
+          onPress={() => {
+            onToggleArchive();
+            onClose();
+          }}
+        >
+          {isArchived ? (
+            <ArchiveRestore size={20} color={theme.icon} strokeWidth={2.2} />
+          ) : (
+            <Archive size={20} color={theme.icon} strokeWidth={2.2} />
+          )}
+          <Text style={[styles.rowLabel, { color: theme.text }]}>
+            {isArchived ? 'Unarchive chat' : 'Archive chat'}
+          </Text>
+        </Pressable>
+
         {showLeave ? (
           <Pressable
             style={[styles.rowBtn, styles.dangerBtn, { borderColor: theme.errorBorder }]}
             onPress={() => {
               if (kind === 'circle') onCircleLeave?.();
+              else if (kind === 'group') onGroupLeave?.();
               else onPrivateRemove?.();
             }}
           >
@@ -126,7 +155,7 @@ const styles = StyleSheet.create({
     left: 16,
     right: 16,
     bottom: 24,
-    borderRadius: 16,
+    borderRadius: 10,
     borderWidth: StyleSheet.hairlineWidth,
     padding: 14,
     gap: 10,
@@ -139,7 +168,7 @@ const styles = StyleSheet.create({
     gap: 12,
     paddingVertical: 14,
     paddingHorizontal: 14,
-    borderRadius: 12,
+    borderRadius: 8,
     borderWidth: StyleSheet.hairlineWidth,
   },
   dangerBtn: {
@@ -149,7 +178,7 @@ const styles = StyleSheet.create({
   cancel: {
     marginTop: 4,
     paddingVertical: 12,
-    borderRadius: 12,
+    borderRadius: 8,
     alignItems: 'center',
   },
   cancelText: { fontSize: 15, fontWeight: '700' },

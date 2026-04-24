@@ -1,3 +1,4 @@
+import { Image } from 'expo-image';
 import { ChevronLeft, Plus, Search, Send, Smile, Sparkles, Sticker, X } from 'lucide-react-native';
 import React, { useCallback, useMemo, useRef, useState } from 'react';
 import {
@@ -12,6 +13,7 @@ import {
   useWindowDimensions,
   View,
 } from 'react-native';
+import { FACE_STICKER_DEFS, type FaceStickerId } from '../lib/faceStickers';
 
 export type AccessoryTabId = 'emoji' | 'eddie' | 'stickers';
 
@@ -23,6 +25,8 @@ export type ChatComposerAccessoryPanelProps = {
   onTabChange: (tab: AccessoryTabId) => void;
   onPickChar: (ch: string) => void;
   onClose: () => void;
+  /** Tap a face pack GIF — send as animated sticker (R2). */
+  onSendFaceSticker?: (id: FaceStickerId) => void;
   /** Eddie uses the last ~100 messages on the server (not posted to chat). */
   onEddieCoachAsk?: (query: string) => Promise<string>;
 };
@@ -189,7 +193,7 @@ const HEADER_H = 78;
 /** Eddie tab: back + title only (no pack strip). */
 const EDDIE_HEADER_H = 52;
 
-type StickerPackId = 'recent' | 'circle';
+type StickerPackId = 'face' | 'recent' | 'circle';
 
 export function ChatComposerAccessoryPanel({
   darkMode = false,
@@ -198,6 +202,7 @@ export function ChatComposerAccessoryPanel({
   onTabChange,
   onPickChar,
   onClose,
+  onSendFaceSticker,
   onEddieCoachAsk,
 }: ChatComposerAccessoryPanelProps) {
   const { width: windowWidth } = useWindowDimensions();
@@ -209,7 +214,7 @@ export function ChatComposerAccessoryPanel({
   const [eddieAnswer, setEddieAnswer] = useState('');
   const [eddieBusy, setEddieBusy] = useState(false);
   const [eddieErr, setEddieErr] = useState<string | null>(null);
-  const [stickerPack, setStickerPack] = useState<StickerPackId>('recent');
+  const [stickerPack, setStickerPack] = useState<StickerPackId>('face');
   const palette = useMemo(
     () => ({
       bg: darkMode ? '#1c1c1e' : '#f1f5f9',
@@ -230,12 +235,29 @@ export function ChatComposerAccessoryPanel({
     return PICKER_EMOJI.filter((e) => e.includes(q) || e === q);
   }, [query]);
 
+  const filteredFaceStickers = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return FACE_STICKER_DEFS;
+    return FACE_STICKER_DEFS.filter(
+      (d) => d.id.toLowerCase().includes(q) || d.emoji.includes(q)
+    );
+  }, [query]);
+
   const emojiCellMetrics = useMemo(() => {
     const gap = 6;
     const sidePad = 28;
     const usable = Math.max(260, windowWidth - sidePad);
     const cellW = Math.floor((usable - gap * (EMOJI_GRID_COLS - 1)) / EMOJI_GRID_COLS);
     return { gap, cellW: Math.max(42, cellW) };
+  }, [windowWidth]);
+
+  const faceStickerCellMetrics = useMemo(() => {
+    const gap = 8;
+    const cols = 4;
+    const sidePad = 28;
+    const usable = Math.max(260, windowWidth - sidePad);
+    const cellW = Math.floor((usable - gap * (cols - 1)) / cols);
+    return { gap, cellW: Math.max(56, cellW) };
   }, [windowWidth]);
 
   const headerChrome = activeTab === 'eddie' ? EDDIE_HEADER_H : HEADER_H;
@@ -393,6 +415,7 @@ export function ChatComposerAccessoryPanel({
                 contentContainerStyle={styles.packStrip}
                 keyboardShouldPersistTaps="handled"
               >
+                {packChip('Face', stickerPack === 'face', () => setStickerPack('face'), false)}
                 {packChip(
                   'Recent',
                   stickerPack === 'recent',
@@ -442,7 +465,7 @@ export function ChatComposerAccessoryPanel({
       )}
 
       <ScrollView
-        keyboardShouldPersistTaps="handled"
+        keyboardShouldPersistTaps="always"
         showsVerticalScrollIndicator={false}
         style={[styles.scrollFlex, { height: scrollAreaH, maxHeight: scrollAreaH }]}
         contentContainerStyle={styles.scrollContent}
@@ -456,7 +479,46 @@ export function ChatComposerAccessoryPanel({
 
         {activeTab === 'stickers' ? (
           <>
-            {stickerPack === 'recent' ? (
+            {stickerPack === 'face' ? (
+              <>
+                <Text style={[styles.sectionLabel, { color: palette.muted }]}>Face</Text>
+                <Text style={[styles.hint, { color: palette.muted }]}>
+                  Default pack — tap a sticker to send, or type the same emoji alone in the composer.
+                </Text>
+                <View
+                  style={[
+                    styles.stickerFaceGrid,
+                    { gap: faceStickerCellMetrics.gap },
+                  ]}
+                >
+                  {filteredFaceStickers.map((def) => (
+                    <Pressable
+                      key={def.id}
+                      onPress={() => onSendFaceSticker?.(def.id)}
+                      style={({ pressed }) => [
+                        styles.stickerFaceCell,
+                        {
+                          width: faceStickerCellMetrics.cellW,
+                          height: faceStickerCellMetrics.cellW,
+                          borderColor: palette.border,
+                          backgroundColor: palette.surface,
+                        },
+                        pressed && { opacity: 0.82 },
+                      ]}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Send ${def.emoji} sticker`}
+                    >
+                      <Image
+                        pointerEvents="none"
+                        source={def.source}
+                        style={styles.stickerFaceImg}
+                        contentFit="contain"
+                      />
+                    </Pressable>
+                  ))}
+                </View>
+              </>
+            ) : stickerPack === 'recent' ? (
               <>
                 <Text style={[styles.sectionLabel, { color: palette.muted }]}>Recently used</Text>
                 <Text style={[styles.hint, { color: palette.muted }]}>
@@ -725,7 +787,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     paddingHorizontal: 12,
     paddingVertical: 8,
-    borderRadius: 20,
+    borderRadius: 10,
     borderWidth: StyleSheet.hairlineWidth,
   },
   packChipLabel: {
@@ -743,7 +805,7 @@ const styles = StyleSheet.create({
     marginHorizontal: 10,
     marginTop: 6,
     marginBottom: 4,
-    borderRadius: 12,
+    borderRadius: 8,
     paddingHorizontal: 10,
     paddingVertical: 8,
     minHeight: SEARCH_ROW_H - 8,
@@ -776,7 +838,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     paddingVertical: 6,
     gap: 3,
-    borderRadius: 10,
+    borderRadius: 7,
     marginHorizontal: 1,
   },
   bottomNavLabel: {
@@ -810,6 +872,22 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  stickerFaceGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'flex-start',
+  },
+  stickerFaceCell: {
+    borderRadius: 8,
+    borderWidth: StyleSheet.hairlineWidth,
+    alignItems: 'center',
+    justifyContent: 'center',
+    overflow: 'hidden',
+  },
+  stickerFaceImg: {
+    width: '90%',
+    height: '90%',
+  },
   eddieChipRow: {
     flexDirection: 'row',
     flexWrap: 'wrap',
@@ -818,7 +896,7 @@ const styles = StyleSheet.create({
     marginLeft: 2,
   },
   eddieChip: {
-    borderRadius: 12,
+    borderRadius: 8,
     borderWidth: StyleSheet.hairlineWidth,
     paddingHorizontal: 10,
     paddingVertical: 8,
@@ -848,7 +926,7 @@ const styles = StyleSheet.create({
     width: '100%',
     minHeight: 36,
     maxHeight: 40,
-    borderRadius: 18,
+    borderRadius: 10,
     borderWidth: StyleSheet.hairlineWidth,
     paddingHorizontal: 12,
     paddingVertical: Platform.OS === 'ios' ? 9 : 7,
@@ -865,7 +943,7 @@ const styles = StyleSheet.create({
   eddieClearBtn: {
     paddingHorizontal: 12,
     paddingVertical: 10,
-    borderRadius: 12,
+    borderRadius: 8,
     borderWidth: StyleSheet.hairlineWidth,
   },
   eddieClearBtnText: {
@@ -896,7 +974,7 @@ const styles = StyleSheet.create({
   },
   eddieAnswerScroll: {
     maxHeight: 220,
-    borderRadius: 12,
+    borderRadius: 8,
     borderWidth: StyleSheet.hairlineWidth,
     paddingHorizontal: 12,
     paddingVertical: 10,
@@ -908,7 +986,7 @@ const styles = StyleSheet.create({
     lineHeight: 19,
   },
   eddieInsertBtn: {
-    borderRadius: 12,
+    borderRadius: 8,
     borderWidth: StyleSheet.hairlineWidth,
     paddingHorizontal: 12,
     paddingVertical: 10,

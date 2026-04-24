@@ -12,13 +12,12 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { AnimatedAuthGrid } from '../components/AnimatedAuthGrid';
-import CircleLogo from '../components/CircleLogo';
 import { CircleIdSuccessModal } from '../components/register/CircleIdSuccessModal';
 import { RegisterForm } from '../components/register/RegisterForm';
 import { useAppUiLocale } from '../contexts/AppUiLocaleContext';
 import { useShellTheme } from '../contexts/ShellThemeContext';
 import { setAuthSession } from '../hooks/useAuthStore';
-import { getHumanCheckChallenge, registerAccount, type AuthSuccess, type HumanCheckChallenge } from '../lib/authApi';
+import { registerAccount, type AuthSuccess } from '../lib/authApi';
 import { countryFlagSource } from '../lib/countries';
 import { saveAuthBundle, setMemoryAccessToken } from '../lib/circleSession';
 import { getOrCreateDeviceFingerprint } from '../lib/deviceFingerprint';
@@ -33,31 +32,9 @@ export default function RegisterScreen({ onGoSignIn, onComplete }: Props) {
   const { t, lang, setLang } = useAppUiLocale();
   const styles = React.useMemo(() => makeStyles(theme), [theme]);
   const [busy, setBusy] = useState(false);
-  const [humanCheck, setHumanCheck] = useState<HumanCheckChallenge | null>(null);
-  const [humanCheckLoading, setHumanCheckLoading] = useState(false);
-  const [humanCheckError, setHumanCheckError] = useState<string | null>(null);
   const [success, setSuccess] = useState<{ circleId: string; displayName: string; auth: AuthSuccess } | null>(
     null
   );
-
-  const loadHumanCheck = useCallback(async () => {
-    setHumanCheckLoading(true);
-    setHumanCheckError(null);
-    try {
-      const next = await getHumanCheckChallenge();
-      setHumanCheck(next);
-    } catch (e) {
-      setHumanCheck(null);
-      const msg = e instanceof Error ? e.message : String(e);
-      setHumanCheckError(msg || 'Could not load human check.');
-    } finally {
-      setHumanCheckLoading(false);
-    }
-  }, []);
-
-  React.useEffect(() => {
-    void loadHumanCheck();
-  }, [loadHumanCheck]);
 
   const handleRegister = useCallback(
     async (body: {
@@ -66,8 +43,6 @@ export default function RegisterScreen({ onGoSignIn, onComplete }: Props) {
       password: string;
       gender: 'male' | 'female' | 'other';
       country: string;
-      humanCheckId: string;
-      humanCheckAnswer: string;
     }) => {
       setBusy(true);
       try {
@@ -86,6 +61,7 @@ export default function RegisterScreen({ onGoSignIn, onComplete }: Props) {
           needsOnboarding: r.needsOnboarding,
           avatarUrl: r.avatarUrl,
           gender: r.gender,
+          country: r.country ?? null,
         });
         setMemoryAccessToken(r.accessToken);
         setAuthSession({
@@ -100,6 +76,7 @@ export default function RegisterScreen({ onGoSignIn, onComplete }: Props) {
           needsOnboarding: r.needsOnboarding,
           avatarUrl: r.avatarUrl,
           gender: r.gender,
+          country: r.country ?? null,
         });
         setSuccess({ circleId: r.circleId, displayName: r.displayName, auth: r });
       } finally {
@@ -135,20 +112,13 @@ export default function RegisterScreen({ onGoSignIn, onComplete }: Props) {
             </Pressable>
           </View>
           <View style={styles.heroBlock}>
-            <View style={styles.heroLogoWrap}>
-              <CircleLogo size={52} strokeWidth={5} />
-            </View>
-            <Text style={styles.hero}>Circle</Text>
-            <Text style={styles.heroTag}>{t('auth.register.heroTag')}</Text>
+            <Text style={styles.screenTitle}>{t('auth.register.screenTitle')}</Text>
+            <Text style={styles.screenSub}>{t('auth.register.screenSub')}</Text>
           </View>
           <RegisterForm
             onRegister={handleRegister}
             onGoSignIn={onGoSignIn}
             busy={busy}
-            humanCheck={humanCheck}
-            humanCheckLoading={humanCheckLoading}
-            humanCheckError={humanCheckError}
-            onReloadHumanCheck={loadHumanCheck}
           />
         </ScrollView>
       </KeyboardAvoidingView>
@@ -220,21 +190,23 @@ function makeStyles(theme: {
     heroBlock: {
       marginBottom: 22,
       alignItems: 'center',
+      paddingHorizontal: 8,
     },
-    heroLogoWrap: {
-      marginBottom: 10,
-    },
-    hero: {
-      fontSize: 40,
-      fontWeight: '900',
+    screenTitle: {
+      fontSize: 26,
+      fontWeight: '800',
       color: theme.text,
-      letterSpacing: -1.2,
+      letterSpacing: -0.5,
+      textAlign: 'center',
     },
-    heroTag: {
-      marginTop: 8,
+    screenSub: {
+      marginTop: 10,
       fontSize: 15,
+      lineHeight: 22,
       color: theme.textSecondary,
       fontWeight: '500',
+      textAlign: 'center',
+      maxWidth: 400,
     },
   });
 }

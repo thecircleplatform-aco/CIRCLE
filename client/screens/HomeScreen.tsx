@@ -183,7 +183,7 @@ const styles = StyleSheet.create({
   subDark: { color: '#94a3b8' },
   search: {
     backgroundColor: '#fff',
-    borderRadius: 14,
+    borderRadius: 8,
     borderWidth: 1,
     borderColor: 'rgba(148,163,184,0.35)',
     paddingHorizontal: 14,
@@ -204,7 +204,7 @@ const styles = StyleSheet.create({
     backgroundColor: '#fef2f2',
     borderWidth: 1,
     borderColor: '#fecaca',
-    borderRadius: 12,
+    borderRadius: 8,
     padding: 12,
     marginBottom: 12,
   },
@@ -221,7 +221,7 @@ const styles = StyleSheet.create({
   skeletonCard: {
     width: '48%',
     aspectRatio: 4 / 5,
-    borderRadius: 16,
+    borderRadius: 10,
     borderWidth: 1,
     borderColor: 'rgba(255,255,255,0.12)',
     backgroundColor: '#0f172a',

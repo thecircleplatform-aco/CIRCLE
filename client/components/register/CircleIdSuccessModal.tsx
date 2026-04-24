@@ -110,7 +110,7 @@ const styles = StyleSheet.create({
     width: '100%',
     alignSelf: 'center',
     backgroundColor: '#fff',
-    borderRadius: 24,
+    borderRadius: 12,
     padding: 26,
     alignItems: 'center',
     ...Platform.select({
@@ -128,7 +128,7 @@ const styles = StyleSheet.create({
   checkWrap: {
     width: 72,
     height: 72,
-    borderRadius: 36,
+    borderRadius: 12,
     backgroundColor: '#22c55e',
     alignItems: 'center',
     justifyContent: 'center',
@@ -160,7 +160,7 @@ const styles = StyleSheet.create({
   idBox: {
     marginTop: 10,
     backgroundColor: '#f1f5f9',
-    borderRadius: 14,
+    borderRadius: 8,
     paddingVertical: 14,
     paddingHorizontal: 18,
     borderWidth: 1,
@@ -186,7 +186,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     paddingVertical: 12,
     paddingHorizontal: 20,
-    borderRadius: 12,
+    borderRadius: 8,
     backgroundColor: '#5E5CE6',
   },
   copyBtnText: {

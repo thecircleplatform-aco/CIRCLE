@@ -33,6 +33,7 @@ type Props = {
   sendingOverlay?: boolean;
   timeOverlay?: string;
   timeOverlayVariant?: 'incoming' | 'outgoing';
+  receiptDotColor?: string;
 };
 
 export function VideoMessageBubble({
@@ -44,6 +45,7 @@ export function VideoMessageBubble({
   sendingOverlay = false,
   timeOverlay,
   timeOverlayVariant = 'incoming',
+  receiptDotColor,
 }: Props) {
   const safeUri = useMemo(() => sanitizePublicMediaUrl(uri) || uri, [uri]);
   const [error, setError] = useState(false);
@@ -76,6 +78,9 @@ export function VideoMessageBubble({
       {sendingOverlay ? <View style={styles.overlay} /> : null}
       {timeOverlay && !sendingOverlay ? (
         <View style={[styles.timeChip, styles.timeChipNoHit]} pointerEvents="none">
+          {receiptDotColor ? (
+            <View style={[styles.receiptDot, { backgroundColor: receiptDotColor }]} />
+          ) : null}
           <Text
             style={[
               styles.timeChipText,
@@ -93,7 +98,7 @@ export function VideoMessageBubble({
 const styles = StyleSheet.create({
   wrap: {
     position: 'relative',
-    borderRadius: 8,
+    borderRadius: 6,
     overflow: 'hidden',
     backgroundColor: '#0f172a',
   },
@@ -108,7 +113,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   fallback: {
-    borderRadius: 8,
+    borderRadius: 6,
     backgroundColor: '#e2e8f0',
     alignItems: 'center',
     justifyContent: 'center',
@@ -127,6 +132,14 @@ const styles = StyleSheet.create({
     paddingVertical: 3,
     borderRadius: 6,
     backgroundColor: 'rgba(11, 20, 26, 0.42)',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+  },
+  receiptDot: {
+    width: 7,
+    height: 7,
+    borderRadius: 4,
   },
   timeChipNoHit: {
     pointerEvents: 'none',

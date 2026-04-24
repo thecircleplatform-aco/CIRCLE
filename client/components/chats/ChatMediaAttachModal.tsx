@@ -140,18 +140,19 @@ export function ChatMediaAttachModal({
         const full = await MediaLibrary.getAssetInfoAsync(asset, { shouldDownloadFromNetwork: true });
         const uri = full.localUri || full.uri;
         if (asset.mediaType === 'video') {
-          if (asset.duration > VIDEO_PICK_MAX_DURATION_SEC + 0.01) {
-            Alert.alert('Video too long', `Choose a clip up to ${VIDEO_PICK_MAX_DURATION_SEC} seconds.`);
-            return;
-          }
           const lower = (full.filename || '').toLowerCase();
           const mimeType =
             lower.endsWith('.mov') || lower.endsWith('.qt') ? 'video/quicktime' : 'video/mp4';
+          const rawDurationMs = Math.max(0, Math.round((full.duration || 0) * 1000));
+          const durationMs = Math.min(rawDurationMs, VIDEO_PICK_MAX_DURATION_SEC * 1000);
+          if (rawDurationMs > VIDEO_PICK_MAX_DURATION_SEC * 1000) {
+            Alert.alert('Video limited', `Only the first ${VIDEO_PICK_MAX_DURATION_SEC} seconds will be sent.`);
+          }
           const picked: PickedVideo = {
             uri,
             width: full.width,
             height: full.height,
-            durationMs: Math.max(0, Math.round((full.duration || 0) * 1000)),
+            durationMs,
             mimeType,
             ext: videoExtFromMime(mimeType),
           };
@@ -261,6 +262,7 @@ export function ChatMediaAttachModal({
     const result = await ImagePicker.launchImageLibraryAsync({
       mediaTypes: ImagePicker.MediaTypeOptions.All,
       allowsMultipleSelection: false,
+      allowsEditing: Platform.OS === 'ios',
       videoMaxDuration: VIDEO_PICK_MAX_DURATION_SEC,
       quality: 0.92,
     });
@@ -272,22 +274,19 @@ export function ChatMediaAttachModal({
         typeof a.mimeType === 'string' && a.mimeType.length > 0
           ? a.mimeType.split(';')[0].trim()
           : 'video/mp4';
-      if (
-        typeof a.duration === 'number' &&
-        Number.isFinite(a.duration) &&
-        a.duration > VIDEO_PICK_MAX_DURATION_SEC * 1000
-      ) {
-        Alert.alert('Video too long', `Choose a clip up to ${VIDEO_PICK_MAX_DURATION_SEC} seconds.`);
-        return;
+      const rawDurationMs =
+        typeof a.duration === 'number' && Number.isFinite(a.duration)
+          ? Math.max(0, Math.round(a.duration))
+          : 0;
+      const durationMs = Math.min(rawDurationMs, VIDEO_PICK_MAX_DURATION_SEC * 1000);
+      if (rawDurationMs > VIDEO_PICK_MAX_DURATION_SEC * 1000) {
+        Alert.alert('Video limited', `Only the first ${VIDEO_PICK_MAX_DURATION_SEC} seconds will be sent.`);
       }
       onPickVideo({
         uri: a.uri,
         width: a.width ?? 1280,
         height: a.height ?? 720,
-        durationMs:
-          typeof a.duration === 'number' && Number.isFinite(a.duration)
-            ? Math.max(0, Math.round(a.duration))
-            : 0,
+        durationMs,
         mimeType,
         ext: videoExtFromMime(mimeType),
       });
@@ -523,7 +522,7 @@ const styles = StyleSheet.create({
     right: 0,
     width: 112,
     height: 148,
-    borderRadius: 14,
+    borderRadius: 8,
     overflow: 'hidden',
     zIndex: 4,
     borderWidth: StyleSheet.hairlineWidth,
@@ -541,7 +540,7 @@ const styles = StyleSheet.create({
     marginTop: 8,
     paddingHorizontal: 12,
     paddingVertical: 6,
-    borderRadius: 8,
+    borderRadius: 6,
     borderWidth: 1,
   },
   enableCamBtnText: {
@@ -554,7 +553,7 @@ const styles = StyleSheet.create({
     alignSelf: 'center',
     width: 44,
     height: 44,
-    borderRadius: 22,
+    borderRadius: 10,
     backgroundColor: 'rgba(15,23,42,0.55)',
     alignItems: 'center',
     justifyContent: 'center',
@@ -562,7 +561,7 @@ const styles = StyleSheet.create({
     borderColor: '#fff',
   },
   thumbCell: {
-    borderRadius: 10,
+    borderRadius: 7,
     overflow: 'hidden',
     backgroundColor: '#0f172a',
   },
@@ -586,7 +585,7 @@ const styles = StyleSheet.create({
     gap: 10,
     paddingVertical: 12,
     paddingHorizontal: 12,
-    borderRadius: 12,
+    borderRadius: 8,
     borderWidth: StyleSheet.hairlineWidth,
   },
   ctaText: {

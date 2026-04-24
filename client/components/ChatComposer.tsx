@@ -695,7 +695,7 @@ const styles = StyleSheet.create({
   commandMenu: {
     marginHorizontal: 12,
     marginBottom: 6,
-    borderRadius: 14,
+    borderRadius: 8,
     overflow: 'hidden',
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: 'rgba(148, 163, 184, 0.5)',
@@ -750,7 +750,7 @@ const styles = StyleSheet.create({
   mentionMenu: {
     marginHorizontal: 12,
     marginBottom: 6,
-    borderRadius: 14,
+    borderRadius: 8,
     overflow: 'hidden',
     borderWidth: StyleSheet.hairlineWidth,
     maxHeight: 240,
@@ -862,7 +862,7 @@ const styles = StyleSheet.create({
     paddingLeft: 6,
     paddingRight: 6,
     paddingVertical: 5,
-    borderRadius: 28,
+    borderRadius: 12,
     borderWidth: StyleSheet.hairlineWidth,
   },
   pillLight: {
@@ -902,7 +902,7 @@ const styles = StyleSheet.create({
     minWidth: 0,
     position: 'relative',
     justifyContent: 'center',
-    borderRadius: 22,
+    borderRadius: 10,
     backgroundColor: 'transparent',
     borderWidth: 0,
     overflow: 'hidden',
@@ -934,7 +934,7 @@ const styles = StyleSheet.create({
     width: 40,
     alignItems: 'center',
     justifyContent: 'center',
-    borderRadius: 20,
+    borderRadius: 10,
   },
   commandInsideActive: {
     backgroundColor: 'rgba(51, 144, 236, 0.14)',

@@ -36,11 +36,12 @@ export function ChatListRow({
   const { theme } = useShellTheme();
   const [imgFailed, setImgFailed] = useState(false);
   const privatePeerId = useMemo(() => (id.startsWith('dm:') ? id.slice(3) : null), [id]);
-  const unreadCount = useNotificationStore((s) =>
-    privatePeerId != null
-      ? (s.unreadPrivateChats[privatePeerId] ?? 0)
-      : (s.unreadCircleChats[id] ?? 0)
-  );
+  const groupChatId = useMemo(() => (id.startsWith('group:') ? id.slice(6) : null), [id]);
+  const unreadCount = useNotificationStore((s) => {
+    if (privatePeerId != null) return s.unreadPrivateChats[privatePeerId] ?? 0;
+    if (groupChatId != null) return s.unreadGroupChats[groupChatId] ?? 0;
+    return s.unreadCircleChats[id] ?? 0;
+  });
   const badgeCount = isMuted ? 0 : unreadCount;
   const fallbackAvatar = avatarStyleForGender(avatarGender);
 

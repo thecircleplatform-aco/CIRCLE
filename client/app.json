@@ -7,7 +7,7 @@
     "splash": {
       "image": "./assets/splash-screen.png",
       "resizeMode": "contain",
-      "backgroundColor": "#0f172a"
+      "backgroundColor": "#eef2f7"
     },
     "orientation": "default",
     "userInterfaceStyle": "light",
@@ -23,8 +23,8 @@
       "name": "Circle",
       "shortName": "Circle",
       "description": "Circle messaging and voice app",
-      "themeColor": "#0f172a",
-      "backgroundColor": "#0f172a",
+      "themeColor": "#229ED9",
+      "backgroundColor": "#eef2f7",
       "display": "standalone",
       "startUrl": "/"
     },
@@ -76,7 +76,7 @@
       "versionCode": 151,
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
-        "backgroundColor": "#0f172a"
+        "backgroundColor": "#eef2f7"
       },
       "newArchEnabled": true,
       "softwareKeyboardLayoutMode": "resize",

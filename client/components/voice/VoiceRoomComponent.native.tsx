@@ -273,7 +273,7 @@ const styles = StyleSheet.create({
   videoTile: {
     width: 120,
     height: 160,
-    borderRadius: 12,
+    borderRadius: 8,
     overflow: 'hidden',
     backgroundColor: '#0f172a',
     borderWidth: 1,
@@ -327,7 +327,7 @@ const styles = StyleSheet.create({
     minWidth: 96,
     backgroundColor: '#4f46e5',
     paddingVertical: 14,
-    borderRadius: 14,
+    borderRadius: 8,
     alignItems: 'center',
   },
   btnDanger: { backgroundColor: '#b91c1c' },

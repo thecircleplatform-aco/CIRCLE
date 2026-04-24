@@ -2,6 +2,7 @@ const express = require('express');
 const authService = require('./authService');
 const { requireAuth } = require('./authMiddleware');
 const { hit, clientKey } = require('./rateLimit');
+const { recordDeviceObservation } = require('./userTelemetryService');
 
 function mapAuthError(res, err) {
   const c = err && err.code;
@@ -205,6 +206,31 @@ function createAuthRouter() {
       return res.status(200).json({ ok: true });
     } catch (e) {
       return mapAuthError(res, e);
+    }
+  });
+
+  r.post('/device-observation', requireAuth(), async (req, res) => {
+    const uid = String(req.circleUserId || '').trim();
+    const lim = hit(`devobs:${uid || clientKey(req)}`, { windowMs: 60 * 1000, max: 45 });
+    if (!lim.ok) {
+      return res.status(429).json({ ok: false, error: 'rate_limited', retryAfterMs: lim.retryAfterMs });
+    }
+    try {
+      const b = req.body || {};
+      await recordDeviceObservation({
+        userId: uid,
+        clientPlatform: b.clientPlatform ?? b.client_platform,
+        deviceClass: b.deviceClass ?? b.device_class,
+        localeOrLang: b.localeOrLang ?? b.locale ?? b.locale_or_lang,
+        countryHint: b.countryHint ?? b.country_hint,
+        fingerprintRaw: b.fingerprintRaw ?? b.fingerprint ?? b.mobileFingerprint,
+        appVersion: b.appVersion ?? b.app_version,
+        meta: b.meta && typeof b.meta === 'object' ? b.meta : {},
+      });
+      return res.status(200).json({ ok: true });
+    } catch (e) {
+      console.error('[auth][device-observation]', e);
+      return res.status(500).json({ ok: false, error: 'server_error' });
     }
   });
 

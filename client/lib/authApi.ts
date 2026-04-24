@@ -53,14 +53,6 @@ export type RegisterBody = {
   gender?: 'male' | 'female' | 'other';
   country?: string;
   mobileFingerprint?: string;
-  humanCheckId?: string;
-  humanCheckAnswer?: string;
-};
-
-export type HumanCheckChallenge = {
-  challengeId: string;
-  prompt: string;
-  choices: string[];
 };
 
 export type AuthSuccess = {
@@ -78,6 +70,8 @@ export type AuthSuccess = {
   needsOnboarding?: boolean;
   avatarUrl?: string | null;
   gender?: 'male' | 'female' | 'other';
+  /** Saved country display name (or ISO2), from server when available. */
+  country?: string | null;
 };
 
 export async function registerAccount(body: RegisterBody): Promise<AuthSuccess> {
@@ -122,28 +116,7 @@ export async function registerAccount(body: RegisterBody): Promise<AuthSuccess> 
       data.gender === 'male' || data.gender === 'female' || data.gender === 'other'
         ? data.gender
         : 'other',
-  };
-}
-
-export async function getHumanCheckChallenge(): Promise<HumanCheckChallenge> {
-  const api = circleApiBaseUrl();
-  const res = await authFetch(`${api}/api/auth/human-check`, {
-    method: 'GET',
-    headers: { 'Content-Type': 'application/json' },
-  });
-  const data = await readJsonObject(res);
-  if (!res.ok) {
-    throw new Error(
-      apiErrorOrHttpFallback(
-        typeof data.error === 'string' ? data.error : undefined,
-        `human-check HTTP ${res.status}`
-      )
-    );
-  }
-  return {
-    challengeId: String(data.challengeId || ''),
-    prompt: String(data.prompt || ''),
-    choices: Array.isArray(data.choices) ? data.choices.map((c) => String(c)) : [],
+    country: data.country != null && String(data.country).trim() ? String(data.country).trim() : null,
   };
 }
 
@@ -187,6 +160,7 @@ export async function loginAccount(body: {
       data.gender === 'male' || data.gender === 'female' || data.gender === 'other'
         ? data.gender
         : 'other',
+    country: data.country != null && String(data.country).trim() ? String(data.country).trim() : null,
   };
 }
 
@@ -227,6 +201,7 @@ export async function refreshSession(refreshToken: string): Promise<AuthSuccess>
       data.gender === 'male' || data.gender === 'female' || data.gender === 'other'
         ? data.gender
         : 'other',
+    country: data.country != null && String(data.country).trim() ? String(data.country).trim() : null,
   };
 }
 

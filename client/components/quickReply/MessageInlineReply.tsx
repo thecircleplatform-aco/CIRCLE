@@ -145,7 +145,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'stretch',
     marginBottom: 6,
-    borderRadius: 10,
+    borderRadius: 7,
     overflow: 'hidden',
     borderWidth: StyleSheet.hairlineWidth,
   },

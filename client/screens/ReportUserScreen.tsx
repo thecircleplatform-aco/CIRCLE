@@ -245,7 +245,7 @@ const styles = StyleSheet.create({
   scroll: { padding: 16, paddingBottom: 40 },
   lead: { fontSize: 15, lineHeight: 22, marginBottom: 20, fontWeight: '500' },
   sectionLabel: { fontSize: 12, fontWeight: '800', textTransform: 'uppercase', letterSpacing: 0.6, marginBottom: 8 },
-  card: { borderRadius: 16, borderWidth: StyleSheet.hairlineWidth, overflow: 'hidden', marginBottom: 16 },
+  card: { borderRadius: 10, borderWidth: StyleSheet.hairlineWidth, overflow: 'hidden', marginBottom: 16 },
   reasonRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -257,7 +257,7 @@ const styles = StyleSheet.create({
   radio: {
     width: 22,
     height: 22,
-    borderRadius: 11,
+    borderRadius: 7,
     borderWidth: 2,
     alignItems: 'center',
     justifyContent: 'center',
@@ -266,7 +266,7 @@ const styles = StyleSheet.create({
   reasonLabel: { flex: 1, fontSize: 15, fontWeight: '600' },
   input: {
     minHeight: 140,
-    borderRadius: 16,
+    borderRadius: 10,
     borderWidth: StyleSheet.hairlineWidth,
     padding: 14,
     fontSize: 15,
@@ -274,7 +274,7 @@ const styles = StyleSheet.create({
     marginBottom: 20,
   },
   submit: {
-    borderRadius: 14,
+    borderRadius: 8,
     paddingVertical: 16,
     alignItems: 'center',
     justifyContent: 'center',

@@ -1,6 +1,6 @@
 import { sessionHeaders } from './circleSession';
 import { apiErrorOrHttpFallback } from './apiUserFacingError';
-import { circleApiBaseUrl } from './circleApiEnv';
+import { circleApiBaseUrl, localCircleApiFallbackCandidates } from './circleApiEnv';
 
 export type DropFeedMode = 'for_you' | 'circling' | 'following' | 'latest' | 'trending';
 
@@ -38,12 +38,17 @@ export type DropPost = {
   viewCount: number;
   aiRiskScore: number;
   videoDurationMs: number | null;
+  authorTotalViews: number;
+  authorTotalLikes: number;
+  authorCirclesGained: number;
+  authorWeeklyGrowth: number;
 };
 
 export type DropReply = {
   id: string;
   userId: string;
   body: string;
+  imageUrl: string | null;
   createdAt: number;
   authorName: string;
   authorAvatarUrl: string | null;
@@ -100,6 +105,10 @@ function mapDropPost(r: Record<string, unknown>): DropPost {
     viewCount: Number(r.viewCount ?? 0),
     aiRiskScore: Number(r.aiRiskScore ?? 0),
     videoDurationMs: r.videoDurationMs != null ? Number(r.videoDurationMs) : null,
+    authorTotalViews: Number(r.authorTotalViews ?? 0),
+    authorTotalLikes: Number(r.authorTotalLikes ?? 0),
+    authorCirclesGained: Number(r.authorCirclesGained ?? 0),
+    authorWeeklyGrowth: Number(r.authorWeeklyGrowth ?? 0),
   };
 }
 
@@ -142,13 +151,33 @@ export type CreateDropBody = {
   payload?: DropPostPayload;
 };
 
+function isNetworkLikeError(message: string): boolean {
+  return /failed to fetch|network request failed|load failed|networkerror/i.test(message);
+}
+
+async function postWithLocalFallback(userId: string, path: string, body: unknown): Promise<Response> {
+  const primary = circleApiBaseUrl();
+  const candidates = [primary, ...localCircleApiFallbackCandidates(primary)];
+  let lastError: unknown = null;
+  for (const base of candidates) {
+    try {
+      return await fetch(`${base}${path}`, {
+        method: 'POST',
+        headers: sessionHeaders(userId),
+        body: JSON.stringify(body),
+      });
+    } catch (e) {
+      lastError = e;
+      const msg = e instanceof Error ? e.message : String(e);
+      if (!isNetworkLikeError(msg)) throw e;
+    }
+  }
+  if (lastError instanceof Error) throw lastError;
+  throw new Error('network_unreachable');
+}
+
 export async function createDropApi(userId: string, body: CreateDropBody): Promise<{ postId: string }> {
-  const api = circleApiBaseUrl();
-  const res = await fetch(`${api}/api/drops`, {
-    method: 'POST',
-    headers: sessionHeaders(userId),
-    body: JSON.stringify(body),
-  });
+  const res = await postWithLocalFallback(userId, '/api/drops', body);
   const data = asObj(await res.json().catch(() => ({})));
   if (!res.ok)
     throw new Error(
@@ -186,8 +215,40 @@ export async function redropApi(userId: string, postId: string): Promise<void> {
   await postSimple(userId, `/api/drops/${encodeURIComponent(postId)}/redrop`);
 }
 
-export async function replyDropApi(userId: string, postId: string, body: string): Promise<void> {
-  await postSimple(userId, `/api/drops/${encodeURIComponent(postId)}/reply`, { body });
+export async function editDropApi(userId: string, postId: string, text: string): Promise<void> {
+  const api = circleApiBaseUrl();
+  const res = await fetch(`${api}/api/drops/${encodeURIComponent(postId)}`, {
+    method: 'PATCH',
+    headers: sessionHeaders(userId),
+    body: JSON.stringify({ text }),
+  });
+  const data = asObj(await res.json().catch(() => ({})));
+  if (!res.ok)
+    throw new Error(
+      apiErrorOrHttpFallback(typeof data.error === 'string' ? data.error : undefined, `drops_edit HTTP ${res.status}`)
+    );
+}
+
+export async function deleteDropApi(userId: string, postId: string): Promise<void> {
+  const api = circleApiBaseUrl();
+  const res = await fetch(`${api}/api/drops/${encodeURIComponent(postId)}`, {
+    method: 'DELETE',
+    headers: sessionHeaders(userId),
+  });
+  const data = asObj(await res.json().catch(() => ({})));
+  if (!res.ok)
+    throw new Error(
+      apiErrorOrHttpFallback(typeof data.error === 'string' ? data.error : undefined, `drops_delete HTTP ${res.status}`)
+    );
+}
+
+export async function replyDropApi(
+  userId: string,
+  postId: string,
+  body: string,
+  imageUrl?: string | null
+): Promise<void> {
+  await postSimple(userId, `/api/drops/${encodeURIComponent(postId)}/reply`, { body, imageUrl: imageUrl || null });
 }
 
 export async function reportDropApi(
@@ -224,6 +285,7 @@ export async function fetchDropReplies(userId: string, postId: string, limit = 8
       id: String(r.id ?? ''),
       userId: String(r.userId ?? ''),
       body: String(r.body ?? ''),
+      imageUrl: r.imageUrl != null ? String(r.imageUrl) : null,
       createdAt: Number(r.createdAt ?? 0),
       authorName: String(r.authorName ?? 'Circle user'),
       authorAvatarUrl: r.authorAvatarUrl != null ? String(r.authorAvatarUrl) : null,

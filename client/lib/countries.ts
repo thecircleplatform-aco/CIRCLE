@@ -60,6 +60,19 @@ export function countryFlagSource(code: string): ImageSourcePropType | undefined
   return key ? COUNTRY_FLAG_SOURCES[key] : undefined;
 }
 
+/** Map registration `country` (display name or rare 2-letter code) to a bundled flag asset. */
+export function countryFlagSourceFromStoredCountry(
+  stored: string | null | undefined
+): ImageSourcePropType | undefined {
+  const raw = String(stored ?? '').trim();
+  if (!raw) return undefined;
+  if (/^[a-z]{2}$/i.test(raw)) {
+    return countryFlagSource(raw.toUpperCase());
+  }
+  const hit = COUNTRY_OPTIONS.find((o) => o.name.trim().toLowerCase() === raw.toLowerCase());
+  return hit ? countryFlagSource(hit.code) : undefined;
+}
+
 export const COUNTRY_OPTIONS: CountryOption[] = [
   { code: 'US', name: 'United States' },
   { code: 'CA', name: 'Canada' },

@@ -4,9 +4,8 @@ import {
   uploadAsync,
   FileSystemUploadType,
 } from 'expo-file-system/legacy';
-import { Platform } from 'react-native';
 
-import { circleApiBaseUrl } from './circleApiEnv';
+import { circleApiBaseUrl, localCircleApiFallbackCandidates } from './circleApiEnv';
 import { uploadBytesAfterPresign } from './r2Upload';
 
 export type VoiceCapturePayload =
@@ -54,47 +53,79 @@ export async function blobToBase64(blob: Blob): Promise<string> {
 export async function uploadVoiceToR2(
   payload: VoiceCapturePayload
 ): Promise<{ publicUrl: string }> {
-  const api = circleApiBaseUrl();
   const ext = extForVoiceMime(payload.mimeType);
   const contentType = normalizeAudioContentType(payload.mimeType);
-
-  const meta = await fetch(`${api}/api/r2/presign`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ kind: 'voice', ext, contentType }),
-  });
-
-  if (meta.status === 503) {
-    throw new Error('R2_NOT_CONFIGURED');
+  const primary = circleApiBaseUrl();
+  const candidates = [primary, ...localCircleApiFallbackCandidates(primary)];
+  let data:
+    | {
+        ok?: boolean;
+        uploadUrl?: string;
+        publicUrl?: string;
+        proxyUploadUrl?: string;
+      }
+    | null = null;
+  let lastNetworkErr: unknown = null;
+  for (const api of candidates) {
+    try {
+      const meta = await fetch(`${api}/api/r2/presign`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ kind: 'voice', ext, contentType }),
+      });
+      if (meta.status === 503) {
+        throw new Error('R2_NOT_CONFIGURED');
+      }
+      if (!meta.ok) {
+        const t = await meta.text();
+        throw new Error(t || `presign HTTP ${meta.status}`);
+      }
+      data = (await meta.json()) as {
+        ok?: boolean;
+        uploadUrl?: string;
+        publicUrl?: string;
+        proxyUploadUrl?: string;
+      };
+      break;
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      if (/failed to fetch|network request failed|load failed|networkerror/i.test(msg)) {
+        lastNetworkErr = e;
+        continue;
+      }
+      throw e;
+    }
   }
-  if (!meta.ok) {
-    const t = await meta.text();
-    throw new Error(t || `presign HTTP ${meta.status}`);
+  if (!data) {
+    if (lastNetworkErr instanceof Error) throw lastNetworkErr;
+    throw new Error('network_unreachable');
   }
-
-  const data = (await meta.json()) as {
-    ok?: boolean;
-    uploadUrl?: string;
-    publicUrl?: string;
-    proxyUploadUrl?: string;
-  };
   if (!data.uploadUrl || !data.publicUrl) {
     throw new Error('Bad presign response');
   }
-  // Circle’s proxy only accepts POST (see server); native `uploadAsync` uses presigned PUT to R2
-  // (no browser CORS). Preferring the proxy here sent PUT to a POST route and broke voice uploads.
-  const useNativeDiskPut =
-    Platform.OS !== 'web' && 'fileUri' in payload && Boolean(data.uploadUrl?.trim());
-  const uploadTarget = useNativeDiskPut
-    ? data.uploadUrl
-    : (data.proxyUploadUrl?.trim() || data.uploadUrl);
+
+  const presignPayload = {
+    uploadUrl: data.uploadUrl,
+    publicUrl: data.publicUrl,
+    proxyUploadUrl: data.proxyUploadUrl,
+  };
 
   if ('fileUri' in payload) {
     const fileUri = payload.fileUri?.trim();
     if (!fileUri) {
       throw new Error('Missing fileUri');
     }
-    const out = await uploadAsync(uploadTarget, fileUri, {
+    // Prefer Circle proxy POST (same as images) — direct PUT to *.r2.cloudflarestorage.com is flaky on
+    // some carriers/devices. If local fetch fails (e.g. odd content:// stacks), fall back to PUT.
+    if (data.proxyUploadUrl?.trim()) {
+      try {
+        const body = await (await fetch(fileUri)).arrayBuffer();
+        return uploadBytesAfterPresign(presignPayload, contentType, body);
+      } catch {
+        /* fall through */
+      }
+    }
+    const out = await uploadAsync(data.uploadUrl, fileUri, {
       httpMethod: 'PUT',
       headers: { 'Content-Type': contentType },
       uploadType: FileSystemUploadType.BINARY_CONTENT,
@@ -105,15 +136,7 @@ export async function uploadVoiceToR2(
     return { publicUrl: data.publicUrl };
   }
 
-  return uploadBytesAfterPresign(
-    {
-      uploadUrl: data.uploadUrl,
-      publicUrl: data.publicUrl,
-      proxyUploadUrl: data.proxyUploadUrl,
-    },
-    contentType,
-    payload.blob
-  );
+  return uploadBytesAfterPresign(presignPayload, contentType, payload.blob);
 }
 
 export async function captureToBase64Fallback(

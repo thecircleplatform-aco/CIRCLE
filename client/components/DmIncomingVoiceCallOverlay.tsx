@@ -56,7 +56,7 @@ const styles = StyleSheet.create({
   card: {
     width: '100%',
     maxWidth: 360,
-    borderRadius: 16,
+    borderRadius: 10,
     borderWidth: 1,
     padding: 20,
     gap: 10,
@@ -66,7 +66,7 @@ const styles = StyleSheet.create({
   row: { flexDirection: 'row', gap: 10, marginTop: 8 },
   btn: {
     flex: 1,
-    borderRadius: 12,
+    borderRadius: 8,
     minHeight: 44,
     alignItems: 'center',
     justifyContent: 'center',

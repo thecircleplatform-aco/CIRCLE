@@ -35,13 +35,16 @@ import { AutoTranslateSettingsScreen } from '../components/AutoTranslateSettings
 import { useAppUiLocale } from '../contexts/AppUiLocaleContext';
 import { useAuthStore, setAuthSession } from '../hooks/useAuthStore';
 import { updateProfile } from '../lib/authApi';
+import { readPushDebugSnapshot, syncExpoPushTokenWithServer, type PushDebugSnapshot } from '../lib/circlePush';
 import { loadStoredAuth, saveAuthBundle } from '../lib/circleSession';
 import { compressAndUploadPickedImage, pickImageAsset } from '../lib/imageSend';
-import { APP_UI_STAMP } from '../lib/appUiStamp';
+import { fetchMyPushDebug, type PushDebugMine } from '../lib/pushApi';
 import { getShellTheme, type ShellTheme } from '../lib/shellTheme';
 import { clearAppCacheData, fetchSentMedia, permanentlyDeleteSentMedia, type SentMediaItem } from '../lib/storageManagerApi';
 import { avatarStyleForGender } from '../lib/userGender';
 import { circleApiBaseUrl, circleApiUrlLooksLocalDev } from '../lib/circleApiEnv';
+import { CIRCLE_PUBLIC_PRIVACY_POLICY_URL } from '../lib/circlePublicLinks';
+import PrivacyPolicyScreen from './PrivacyPolicyScreen';
 
 export type SettingsScreenProps = {
   onBack: () => void;
@@ -170,6 +173,11 @@ export default function SettingsScreen({
   const [deletingMediaId, setDeletingMediaId] = useState<string | null>(null);
   const [storageSectionY, setStorageSectionY] = useState<number>(0);
   const [scrollReady, setScrollReady] = useState(false);
+  const [privacyPolicyOpen, setPrivacyPolicyOpen] = useState(false);
+  const [pushDebug, setPushDebug] = useState<PushDebugSnapshot | null>(null);
+  const [pushServerDebug, setPushServerDebug] = useState<PushDebugMine | null>(null);
+  const [pushDebugLoading, setPushDebugLoading] = useState(false);
+  const [pushDebugError, setPushDebugError] = useState<string | null>(null);
   const scrollRef = React.useRef<ScrollView | null>(null);
 
   useEffect(() => {
@@ -242,6 +250,7 @@ export default function SettingsScreen({
         needsOnboarding: session.needsOnboarding,
         avatarUrl: out.avatarUrl,
         gender: session.gender,
+        country: session.country ?? stored.country ?? null,
       });
       setAuthSession({
         ...session,
@@ -362,6 +371,46 @@ export default function SettingsScreen({
 
   const appVersion = Constants.nativeAppVersion || Constants.expoConfig?.version || '1.0.0';
 
+  const refreshPushDebug = useCallback(async () => {
+    if (Platform.OS === 'web') return;
+    setPushDebugLoading(true);
+    setPushDebugError(null);
+    try {
+      const local = await readPushDebugSnapshot();
+      setPushDebug(local);
+      const token = session?.accessToken?.trim();
+      if (token) {
+        const server = await fetchMyPushDebug(token);
+        setPushServerDebug(server);
+      } else {
+        setPushServerDebug(null);
+      }
+    } catch (e) {
+      setPushDebugError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setPushDebugLoading(false);
+    }
+  }, [session?.accessToken]);
+
+  const forcePushResync = useCallback(async () => {
+    const token = session?.accessToken?.trim();
+    if (!token) {
+      Alert.alert('Push debug', 'No access token. Sign in first.');
+      return;
+    }
+    setPushDebugLoading(true);
+    setPushDebugError(null);
+    try {
+      await syncExpoPushTokenWithServer(token);
+      await refreshPushDebug();
+      Alert.alert('Push debug', 'Push token sync attempted. Check details below.');
+    } catch (e) {
+      setPushDebugError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setPushDebugLoading(false);
+    }
+  }, [refreshPushDebug, session?.accessToken]);
+
   const openStorageManagerSection = useCallback(() => {
     if (!scrollReady) return;
     scrollRef.current?.scrollTo({
@@ -369,6 +418,15 @@ export default function SettingsScreen({
       animated: true,
     });
   }, [scrollReady, storageSectionY]);
+
+  useEffect(() => {
+    if (Platform.OS === 'web') return;
+    void refreshPushDebug();
+  }, [refreshPushDebug]);
+
+  if (privacyPolicyOpen) {
+    return <PrivacyPolicyScreen theme={theme} onBack={() => setPrivacyPolicyOpen(false)} />;
+  }
 
   return (
     <SafeAreaView style={[styles.safe, { backgroundColor: theme.bg }]} edges={['top', 'left', 'right']}>
@@ -420,8 +478,6 @@ export default function SettingsScreen({
             {savingAvatar ? t('settings.uploading') : heroSubtitle}
           </Text>
         </View>
-
-        <Text style={[styles.uiStamp, { color: theme.textMuted }]}>UI {APP_UI_STAMP} · {t('settings.uiStamp')}</Text>
 
         <Text style={[styles.sectionLabel, { color: theme.accent }]}>Your Circle</Text>
         <View style={cardWrap}>
@@ -507,6 +563,8 @@ export default function SettingsScreen({
           onDevicesNavigate={goYouOrHint}
           onAdminContactNavigate={goYouOrHint}
           onDataStorageNavigate={openStorageManagerSection}
+          onPrivacyPolicyPress={() => setPrivacyPolicyOpen(true)}
+          privacyPolicySubtitleOverride={CIRCLE_PUBLIC_PRIVACY_POLICY_URL}
         />
 
         <Text style={[styles.sectionLabel, { color: theme.accent }]}>{t('settings.appearance')}</Text>
@@ -547,6 +605,69 @@ export default function SettingsScreen({
             isLast
           />
         </View>
+
+        {Platform.OS !== 'web' ? (
+          <>
+            <Text style={[styles.sectionLabel, { color: theme.accent }]}>Push debug</Text>
+            <View style={cardWrap}>
+              <SettingRow
+                theme={theme}
+                icon={
+                  <Squircle backgroundColor="#0ea5e9">
+                    <Server size={20} color="#f0f9ff" strokeWidth={2.2} />
+                  </Squircle>
+                }
+                title="Local token state"
+                subtitle={
+                  pushDebug
+                    ? `Permission: ${pushDebug.permissionStatus}\nProject ID: ${pushDebug.projectId || 'missing'}\nDevice: ${pushDebug.isDevice ? 'yes' : 'no'}\nToken: ${pushDebug.expoPushToken ? 'present' : 'missing'}`
+                    : pushDebugLoading
+                      ? 'Loading push debug...'
+                      : 'No data yet.'
+                }
+              />
+              <SettingRow
+                theme={theme}
+                icon={
+                  <Squircle backgroundColor="#7c3aed">
+                    <HardDrive size={20} color="#f5f3ff" strokeWidth={2.2} />
+                  </Squircle>
+                }
+                title="Server token rows"
+                subtitle={
+                  pushServerDebug
+                    ? `Count: ${pushServerDebug.count}${
+                        pushServerDebug.tokens[0]
+                          ? `\nLatest: ...${pushServerDebug.tokens[0].tokenSuffix} (${pushServerDebug.tokens[0].platform || 'unknown'})`
+                          : ''
+                      }`
+                    : session?.accessToken
+                      ? 'No server debug data yet.'
+                      : 'Sign in to fetch server token rows.'
+                }
+                isLast
+                right={pushDebugLoading ? <ActivityIndicator size="small" color={theme.accent} /> : undefined}
+              />
+            </View>
+            <View style={styles.pushDebugButtons}>
+              <Pressable
+                style={({ pressed }) => [styles.pushDebugBtn, { borderColor: theme.borderSubtle }, pressed && { opacity: 0.85 }]}
+                onPress={() => void refreshPushDebug()}
+              >
+                <Text style={[styles.pushDebugBtnText, { color: theme.text }]}>Refresh debug</Text>
+              </Pressable>
+              <Pressable
+                style={({ pressed }) => [styles.pushDebugBtn, { borderColor: theme.borderSubtle }, pressed && { opacity: 0.85 }]}
+                onPress={() => void forcePushResync()}
+              >
+                <Text style={[styles.pushDebugBtnText, { color: theme.text }]}>Re-sync token</Text>
+              </Pressable>
+            </View>
+            {pushDebugError ? (
+              <Text style={[styles.storageNote, { color: '#ef4444' }]}>Push debug error: {pushDebugError}</Text>
+            ) : null}
+          </>
+        ) : null}
 
         <Text style={[styles.sectionLabel, { color: theme.accent }]}>{t('settings.translation')}</Text>
         <View style={cardWrap}>
@@ -669,7 +790,7 @@ const styles = StyleSheet.create({
   },
   backBtn: {
     padding: 10,
-    borderRadius: 12,
+    borderRadius: 8,
   },
   topTitle: {
     flex: 1,
@@ -697,7 +818,7 @@ const styles = StyleSheet.create({
   heroAvatar: {
     width: 92,
     height: 92,
-    borderRadius: 46,
+    borderRadius: 12,
   },
   heroFallback: {
     alignItems: 'center',
@@ -713,7 +834,7 @@ const styles = StyleSheet.create({
     bottom: -2,
     width: 32,
     height: 32,
-    borderRadius: 16,
+    borderRadius: 10,
     alignItems: 'center',
     justifyContent: 'center',
     borderWidth: 3,
@@ -732,13 +853,6 @@ const styles = StyleSheet.create({
     paddingHorizontal: 24,
     lineHeight: 21,
   },
-  uiStamp: {
-    fontSize: 11,
-    fontWeight: '700',
-    textAlign: 'center',
-    marginBottom: 6,
-    letterSpacing: 0.3,
-  },
   sectionLabel: {
     fontSize: 15,
     fontWeight: '700',
@@ -747,7 +861,7 @@ const styles = StyleSheet.create({
     letterSpacing: -0.2,
   },
   card: {
-    borderRadius: 22,
+    borderRadius: 10,
     overflow: 'hidden',
     marginBottom: 18,
   },
@@ -796,7 +910,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     gap: 10,
-    borderRadius: 18,
+    borderRadius: 10,
     paddingVertical: 16,
     marginBottom: 18,
     borderWidth: StyleSheet.hairlineWidth,
@@ -836,7 +950,7 @@ const styles = StyleSheet.create({
   mediaTile: {
     width: 84,
     height: 84,
-    borderRadius: 10,
+    borderRadius: 7,
     overflow: 'hidden',
     position: 'relative',
     backgroundColor: '#e2e8f0',
@@ -851,7 +965,7 @@ const styles = StyleSheet.create({
     right: 5,
     width: 24,
     height: 24,
-    borderRadius: 12,
+    borderRadius: 8,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -861,6 +975,24 @@ const styles = StyleSheet.create({
     marginTop: -10,
     marginBottom: 16,
     marginHorizontal: 6,
+  },
+  pushDebugButtons: {
+    flexDirection: 'row',
+    gap: 10,
+    marginTop: -8,
+    marginBottom: 14,
+  },
+  pushDebugBtn: {
+    flex: 1,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 10,
+    paddingVertical: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  pushDebugBtnText: {
+    fontSize: 13,
+    fontWeight: '700',
   },
   footerNote: {
     fontSize: 12,

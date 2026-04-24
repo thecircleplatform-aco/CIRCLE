@@ -71,7 +71,7 @@ const styles = StyleSheet.create({
   sheet: {
     position: 'absolute',
     backgroundColor: '#ffffff',
-    borderRadius: 12,
+    borderRadius: 8,
     paddingVertical: 6,
     ...Platform.select({
       web: {

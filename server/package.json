@@ -8,8 +8,11 @@
     "start": "node server.js",
     "migrate:sqlite": "node scripts/migrate-sqlite-to-pg.js",
     "migrate:auth": "node scripts/migrate-auth-continuity.js",
+    "admin:seed": "node scripts/seed-admin.js",
     "admin:seed-superadmin": "node scripts/seed-superadmin.js",
-    "test:admin": "node --test tests/admin-auth.test.js",
+    "admin:delete-blog-post": "node scripts/delete-cms-blog-post.js",
+    "seed:circles": "node scripts/seed-circles.js",
+    "test:admin": "node --test tests/admin-auth.test.js tests/admin-permissions.test.js",
     "deploy:fly": "fly deploy",
     "deploy:fly:remote": "fly deploy --remote-only"
   },

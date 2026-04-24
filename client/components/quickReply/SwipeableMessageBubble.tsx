@@ -301,7 +301,7 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
     alignSelf: 'flex-start',
     maxWidth: '100%',
-    borderRadius: 14,
+    borderRadius: 8,
   },
   /** Web: don't clip shadows; swipe is off anyway. */
   clipWeb: {

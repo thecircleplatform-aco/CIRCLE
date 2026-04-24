@@ -104,3 +104,8 @@ export function clearIncomingDmVoiceInvite() {
 export function useNavigationStore() {
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
+
+/** Read current navigation slice outside React (e.g. web URL sync in App.js). */
+export function getNavigationState(): NavigationState {
+  return state;
+}

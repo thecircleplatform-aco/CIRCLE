@@ -519,14 +519,14 @@ const styles = StyleSheet.create({
   heroDotWrap: {
     width: 14,
     height: 14,
-    borderRadius: 7,
+    borderRadius: 5,
     alignItems: 'center',
     justifyContent: 'center',
   },
   heroDot: { width: 7, height: 7, borderRadius: 999 },
   heroText: { fontWeight: '700', fontSize: 12, letterSpacing: 0.2 },
   startBtn: {
-    borderRadius: 12,
+    borderRadius: 8,
     minHeight: 46,
     justifyContent: 'center',
     alignItems: 'center',
@@ -536,7 +536,7 @@ const styles = StyleSheet.create({
   muted: { fontWeight: '600' },
   errorBox: {
     marginTop: 10,
-    borderRadius: 12,
+    borderRadius: 8,
     borderWidth: 1,
     paddingHorizontal: 12,
     paddingVertical: 10,
@@ -544,7 +544,7 @@ const styles = StyleSheet.create({
   errorText: { fontWeight: '700' },
   emptyCard: {
     marginTop: 10,
-    borderRadius: 14,
+    borderRadius: 8,
     borderWidth: 1,
     paddingHorizontal: 14,
     paddingVertical: 12,
@@ -552,7 +552,7 @@ const styles = StyleSheet.create({
   },
   emptyTitle: { fontWeight: '800' },
   card: {
-    borderRadius: 18,
+    borderRadius: 10,
     borderWidth: 1,
     padding: 15,
     gap: 6,
@@ -581,7 +581,7 @@ const styles = StyleSheet.create({
   joinBtn: {
     flex: 1,
     minHeight: 40,
-    borderRadius: 10,
+    borderRadius: 7,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -589,7 +589,7 @@ const styles = StyleSheet.create({
   chatBtn: {
     minWidth: 94,
     minHeight: 40,
-    borderRadius: 10,
+    borderRadius: 7,
     borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',

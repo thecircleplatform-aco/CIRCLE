@@ -89,7 +89,7 @@ const styles = StyleSheet.create({
   },
   card: {
     zIndex: 1,
-    borderRadius: 18,
+    borderRadius: 10,
     borderWidth: StyleSheet.hairlineWidth,
     overflow: 'hidden',
     alignSelf: 'center',

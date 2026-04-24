@@ -38,7 +38,7 @@ export type UserProfileOverflowMenuProps = {
   onReportUser?: () => void;
 };
 
-const MENU_MAX_W = 320;
+const MENU_MAX_W = 248;
 
 function MenuRow({
   icon: Icon,
@@ -76,7 +76,7 @@ function MenuRow({
 }
 
 /**
- * Telegram-style profile overflow: white card, icon + bold label rows, top “Auto-Delete” with chevron.
+ * Profile overflow: compact card, icon + label rows, top “Auto-Delete” with chevron.
  */
 export function UserProfileOverflowMenu({
   visible,
@@ -94,7 +94,7 @@ export function UserProfileOverflowMenu({
 }: UserProfileOverflowMenuProps) {
   const insets = useSafeAreaInsets();
   const { width: winW } = Dimensions.get('window');
-  const cardW = Math.min(winW * 0.72, MENU_MAX_W);
+  const cardW = Math.min(winW * 0.58, MENU_MAX_W);
 
   const surface = darkMode ? '#1e293b' : '#ffffff';
   const text = darkMode ? '#f8fafc' : '#0f172a';
@@ -206,44 +206,44 @@ const styles = StyleSheet.create({
   },
   menuCard: {
     position: 'absolute',
-    borderRadius: 22,
+    borderRadius: 7,
     borderWidth: StyleSheet.hairlineWidth,
-    paddingVertical: 8,
+    paddingVertical: 4,
     ...Platform.select({
-      web: { boxShadow: '0 12px 40px rgba(15, 23, 42, 0.18)' },
+      web: { boxShadow: '0 4px 20px rgba(15, 23, 42, 0.12)' },
       default: {
         shadowColor: '#0f172a',
-        shadowOffset: { width: 0, height: 8 },
-        shadowOpacity: 0.18,
-        shadowRadius: 20,
-        elevation: 14,
+        shadowOffset: { width: 0, height: 4 },
+        shadowOpacity: 0.12,
+        shadowRadius: 12,
+        elevation: 8,
       },
     }),
   },
   row: {
     flexDirection: 'row',
     alignItems: 'center',
-    paddingVertical: 16,
-    paddingHorizontal: 16,
-    gap: 14,
+    paddingVertical: 10,
+    paddingHorizontal: 12,
+    gap: 10,
   },
   rowPressed: {
-    opacity: 0.72,
+    opacity: 0.7,
   },
   rowLabel: {
     flex: 1,
-    fontSize: 16,
-    fontWeight: '700',
+    fontSize: 14,
+    fontWeight: '500',
   },
   rowChevron: {
     marginLeft: 'auto',
   },
   rowChevronSpacer: {
-    width: 20,
+    width: 16,
   },
   separator: {
     height: StyleSheet.hairlineWidth,
-    marginVertical: 4,
-    marginHorizontal: 12,
+    marginVertical: 2,
+    marginHorizontal: 10,
   },
 });

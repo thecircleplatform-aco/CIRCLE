@@ -3,6 +3,7 @@ import { Keyboard, Platform, StyleSheet, useWindowDimensions, View } from 'react
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { useAuthStore } from '../hooks/useAuthStore';
+import { postDeviceObservationBestEffort } from '../lib/deviceObservation';
 import { syncExpoPushTokenWithServer } from '../lib/circlePush';
 import BottomNavBar from './navigation/BottomNavBar';
 import { useShellTheme } from '../contexts/ShellThemeContext';
@@ -14,12 +15,13 @@ import {
   useNavigationStore,
   type NavTabId,
 } from '../hooks/useNavigationStore';
+import { isDropsNewPath, shellPathForTab } from '../lib/chatRoute';
 import { useDmVoiceSocket } from '../hooks/useDmVoiceSocket';
 import DmIncomingVoiceCallOverlay from './DmIncomingVoiceCallOverlay';
-import DropsScreen from '../screens/tabs/DropsScreen';
-import ExploreScreen from '../screens/tabs/ExploreScreen';
-import ChatsScreen from '../screens/tabs/ChatsScreen';
-import RoomsScreen from '../screens/tabs/RoomsScreen';
+import DropsScreen from '../src/drops/screens/DropsScreen';
+import ExploreScreen from '../src/explore/screens/ExploreScreen';
+import ChatsScreen from '../src/chats/screens/ChatsScreen';
+import RoomsScreen from '../src/rooms/screens/RoomsScreen';
 import ProfileScreen from '../screens/tabs/ProfileScreen';
 
 type Props = {
@@ -40,6 +42,9 @@ export default function AppShell({ onOpenCircle, onOpenUserProfile, onOpenReport
   const [e2eeInfoOpen, setE2eeInfoOpen] = useState(false);
   const { width } = useWindowDimensions();
   const desktopSidebar = Platform.OS === 'web' && width >= 1024;
+  const [webPathname, setWebPathname] = useState(() =>
+    Platform.OS === 'web' && typeof window !== 'undefined' ? window.location.pathname : ''
+  );
 
   useEffect(() => {
     const show = Keyboard.addListener('keyboardDidShow', () => setKeyboardVisible(true));
@@ -61,9 +66,46 @@ export default function AppShell({ onOpenCircle, onOpenUserProfile, onOpenReport
     void syncExpoPushTokenWithServer(token);
   }, [session?.accessToken]);
 
+  useEffect(() => {
+    const uid = session?.userId?.trim();
+    const token = session?.accessToken?.trim();
+    if (!uid || !token) return;
+    void postDeviceObservationBestEffort(uid, { countryHint: session?.country ?? null });
+  }, [session?.userId, session?.accessToken, session?.country]);
+
+  useEffect(() => {
+    if (Platform.OS !== 'web' || typeof window === 'undefined') return;
+    const updatePath = () => setWebPathname(window.location.pathname);
+    updatePath();
+    const originalPush = window.history.pushState.bind(window.history);
+    const originalReplace = window.history.replaceState.bind(window.history);
+    window.history.pushState = function patchedPushState(...args) {
+      originalPush(...args);
+      updatePath();
+    };
+    window.history.replaceState = function patchedReplaceState(...args) {
+      originalReplace(...args);
+      updatePath();
+    };
+    window.addEventListener('popstate', updatePath);
+    return () => {
+      window.history.pushState = originalPush;
+      window.history.replaceState = originalReplace;
+      window.removeEventListener('popstate', updatePath);
+    };
+  }, []);
+
   useDmVoiceSocket();
 
   const openE2eeInfo = useCallback(() => setE2eeInfoOpen(true), []);
+
+  const onSelectTab = useCallback((tab: NavTabId) => {
+    setActiveTab(tab);
+    if (Platform.OS === 'web' && typeof window !== 'undefined') {
+      const path = shellPathForTab(tab);
+      if (window.location.pathname !== path) window.history.pushState({}, '', path);
+    }
+  }, []);
 
   const tabScreen = useMemo(
     () => ({
@@ -79,23 +121,25 @@ export default function AppShell({ onOpenCircle, onOpenUserProfile, onOpenReport
         />
       ),
       rooms: <RoomsScreen onOpenCircleChat={onOpenCircle} />,
-      you: <ProfileScreen onSignOut={onSignOut} onOpenAdminLiveChat={() => onOpenCircle('main')} />,
+      you: <ProfileScreen onSignOut={onSignOut} onOpenAdminLiveChat={() => onOpenCircle('dm:support:me')} />,
     }),
     [onOpenCircle, onOpenReportUser, onOpenUserProfile, onSignOut, openE2eeInfo]
   );
 
+  const dropsNewMode = Platform.OS === 'web' && activeTab === 'drops' && isDropsNewPath(webPathname);
+
   return (
     <SafeAreaView
       style={[styles.root, { backgroundColor: theme.bg }]}
-      edges={desktopSidebar ? ['top', 'bottom', 'left'] : ['top']}
+      edges={desktopSidebar ? (dropsNewMode ? ['left'] : ['top', 'bottom', 'left']) : ['top']}
     >
       <View style={[styles.shell, desktopSidebar && styles.shellDesktop]}>
-        {desktopSidebar ? (
+        {desktopSidebar && !dropsNewMode ? (
           <BottomNavBar
             variant="sidebar"
             activeTab={activeTab}
             badges={badges}
-            onSelectTab={setActiveTab}
+            onSelectTab={onSelectTab}
           />
         ) : null}
 
@@ -112,11 +156,11 @@ export default function AppShell({ onOpenCircle, onOpenUserProfile, onOpenReport
             ))
           )}
         </View>
-      </View>
 
-      {!desktopSidebar && !keyboardVisible ? (
-        <BottomNavBar activeTab={activeTab} badges={badges} onSelectTab={setActiveTab} />
-      ) : null}
+        {!desktopSidebar && !keyboardVisible && !dropsNewMode ? (
+          <BottomNavBar activeTab={activeTab} badges={badges} onSelectTab={onSelectTab} />
+        ) : null}
+      </View>
 
       {circleInfoSlug ? (
         <CircleInfoScreen circleSlug={circleInfoSlug} onClose={() => setCircleInfoSlug(null)} />

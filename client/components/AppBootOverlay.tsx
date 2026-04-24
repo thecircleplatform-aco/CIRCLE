@@ -2,7 +2,7 @@ import React from 'react';
 import { Image, Platform, StyleSheet, Text, View } from 'react-native';
 import Constants from 'expo-constants';
 
-const BG = '#0f172a';
+const BG = '#eef2f7';
 
 export default function AppBootOverlay() {
   if (Platform.OS === 'web') return null;
@@ -33,14 +33,14 @@ const styles = StyleSheet.create({
     marginBottom: 14,
   },
   name: {
-    color: '#e2e8f0',
+    color: '#0f172a',
     fontSize: 22,
     fontWeight: '700',
     letterSpacing: 0.5,
   },
   ver: {
     marginTop: 10,
-    color: '#94a3b8',
+    color: '#229ED9',
     fontSize: 14,
     fontWeight: '500',
   },

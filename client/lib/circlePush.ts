@@ -8,6 +8,16 @@ import type { ParsedChatRoute } from './chatRoute';
 
 let lastRegisteredExpoToken: string | null = null;
 
+export type PushDebugSnapshot = {
+  platform: string;
+  isWeb: boolean;
+  isDevice: boolean;
+  permissionStatus: string;
+  projectId: string | null;
+  expoPushToken: string | null;
+  lastRegisteredExpoToken: string | null;
+};
+
 function parseChatRouteFromPushData(data: unknown): ParsedChatRoute | null {
   if (!data || typeof data !== 'object') return null;
   const d = data as Record<string, unknown>;
@@ -109,4 +119,33 @@ export async function clearRegisteredPushFromServer(accessToken: string | null):
   } catch {
     /* ignore */
   }
+}
+
+export async function readPushDebugSnapshot(): Promise<PushDebugSnapshot> {
+  const base: PushDebugSnapshot = {
+    platform: Platform.OS,
+    isWeb: Platform.OS === 'web',
+    isDevice: Device.isDevice,
+    permissionStatus: 'unavailable',
+    projectId: resolveExpoProjectId() ?? null,
+    expoPushToken: null,
+    lastRegisteredExpoToken,
+  };
+  if (Platform.OS === 'web') return base;
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const Notifications = require('expo-notifications') as typeof import('expo-notifications');
+  try {
+    const perms = await Notifications.getPermissionsAsync();
+    base.permissionStatus = perms.status;
+  } catch (e) {
+    base.permissionStatus = `error:${e instanceof Error ? e.message : String(e)}`;
+  }
+  if (!base.isDevice || !base.projectId) return base;
+  try {
+    const token = await Notifications.getExpoPushTokenAsync({ projectId: base.projectId });
+    base.expoPushToken = token.data || null;
+  } catch {
+    // Snapshot remains useful without token.
+  }
+  return base;
 }

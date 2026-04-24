@@ -21,9 +21,10 @@ function devPackagerHostname(): string | null {
 }
 
 /**
- * Base URL for REST + Socket.IO. Override with EXPO_PUBLIC_CIRCLE_API_URL when needed.
- * Also reads `expo.extra.circleApiBaseUrl` from app.config.js so the app still targets the
- * right server if Metro inlined stale env vars or the dev server was started from the wrong cwd.
+ * Base URL for REST + Socket.IO.
+ * Prefer Metro-inlined `EXPO_PUBLIC_*` first so client/.env wins over a stale embedded manifest
+ * (`Constants.expoConfig.extra.circleApiBaseUrl` can lag behind on web until cache is cleared).
+ * Falls back to `extra.circleApiBaseUrl` from app.config.js, then dev heuristics.
  *
  * Kept separate from `voiceSend.ts` so web does not import `expo-file-system` (native-only) at startup.
  */
@@ -37,15 +38,15 @@ export function circleApiBaseUrl() {
     return 'http://localhost:3004';
   }
 
+  const explicitApiUrl = process.env.EXPO_PUBLIC_CIRCLE_API_URL?.trim();
+  if (explicitApiUrl) return normalizeWebApiBase(explicitApiUrl, { fromExplicitUserEnv: true });
+  const explicitSocketUrl = process.env.EXPO_PUBLIC_SOCKET_URL?.trim();
+  if (explicitSocketUrl) return normalizeWebApiBase(explicitSocketUrl, { fromExplicitUserEnv: true });
+
   const fromExtra = Constants.expoConfig?.extra?.circleApiBaseUrl;
   if (typeof fromExtra === 'string' && fromExtra.trim()) {
-    return fromExtra.trim();
+    return normalizeWebApiBase(fromExtra.trim());
   }
-
-  const fromEnv =
-    process.env.EXPO_PUBLIC_CIRCLE_API_URL?.trim() ||
-    process.env.EXPO_PUBLIC_SOCKET_URL?.trim();
-  if (fromEnv) return fromEnv;
 
   if (typeof __DEV__ !== 'undefined' && __DEV__) {
     const host = devPackagerHostname();
@@ -74,6 +75,26 @@ export function circleApiBaseUrl() {
   }
 
   return DEFAULT_PUBLIC_API;
+}
+
+/**
+ * Web: if the base URL points at localhost:3004, it is usually Metro — not the Circle API — when the value
+ * came from app.json `extra` or other implicit defaults. In that case we fall back to the public API host.
+ * When the developer sets EXPO_PUBLIC_CIRCLE_API_URL / EXPO_PUBLIC_SOCKET_URL explicitly, we never rewrite
+ * so `http://localhost:3004` can target a local Circle server (e.g. new admin routes during web dev).
+ */
+function normalizeWebApiBase(url: string, opts?: { fromExplicitUserEnv?: boolean }): string {
+  if (Platform.OS !== 'web') return url;
+  if (opts?.fromExplicitUserEnv) return url;
+  try {
+    const u = new URL(url);
+    if ((u.hostname === 'localhost' || u.hostname === '127.0.0.1') && u.port === '3004') {
+      return DEFAULT_PUBLIC_API;
+    }
+  } catch {
+    /* keep original */
+  }
+  return url;
 }
 
 /** True when the resolved API base is clearly a machine-local / LAN dev server (for UI copy). */
@@ -123,4 +144,30 @@ export function localCircleApiFallbackCandidates(currentBase?: string): string[]
 
   if (current) out.delete(current);
   return [...out];
+}
+
+/**
+ * `Image` / `<img>` need an absolute URL. Some APIs return path-only public URLs
+ * (e.g. `/media/...`) which break on web and fall back to placeholder avatars.
+ */
+export function resolveAbsoluteCircleMediaUrl(uri: string | null | undefined): string | null {
+  const u = typeof uri === 'string' ? uri.trim() : '';
+  if (!u) return null;
+  if (/^data:/i.test(u)) return u;
+  if (/^https?:\/\//i.test(u)) return u;
+  if (u.startsWith('//')) {
+    try {
+      if (Platform.OS === 'web' && typeof window !== 'undefined' && window.location?.protocol) {
+        return `${window.location.protocol}${u}`;
+      }
+    } catch {
+      /* ignore */
+    }
+    return `https:${u}`;
+  }
+  if (u.startsWith('/')) {
+    const base = circleApiBaseUrl().replace(/\/+$/, '');
+    return `${base}${u}`;
+  }
+  return u;
 }

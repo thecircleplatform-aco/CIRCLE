@@ -17,17 +17,12 @@ async function seedCircles() {
     [messageService.DEFAULT_CHAT_ID, now]
   );
 
+  /** Default discoverable circles (topic rooms). Keep in sync with prune below. */
   const seeds = [
-    { id: 'ai', slug: 'ai', title: 'AI Circle', sortOrder: 1 },
-    { id: 'crypto', slug: 'crypto', title: 'Crypto Circle', sortOrder: 2 },
-    { id: 'gaming', slug: 'gaming', title: 'Gaming Circle', sortOrder: 3 },
-    { id: 'music', slug: 'music', title: 'Music Circle', sortOrder: 4 },
-    { id: 'movies', slug: 'movies', title: 'Movies Circle', sortOrder: 5 },
-    { id: 'football', slug: 'football', title: 'Football Circle', sortOrder: 6 },
-    { id: 'startups', slug: 'startups', title: 'Startups Circle', sortOrder: 7 },
-    { id: 'fitness', slug: 'fitness', title: 'Fitness Circle', sortOrder: 8 },
-    { id: 'study', slug: 'study', title: 'Study Circle', sortOrder: 9 },
-    { id: 'citylife', slug: 'citylife', title: 'City Life Circle', sortOrder: 10 },
+    { id: 'hatchcore', slug: 'hatchcore', title: 'Hatchcore', sortOrder: 1 },
+    { id: 'aco', slug: 'aco', title: 'ACO', sortOrder: 2 },
+    { id: 'splshpro', slug: 'splshpro', title: 'SplshPro', sortOrder: 3 },
+    { id: 'friends', slug: 'friends', title: 'Friends', sortOrder: 4 },
   ];
 
   for (const s of seeds) {
@@ -48,6 +43,24 @@ async function seedCircles() {
       [s.id, s.slug, s.title, chatId, s.sortOrder, now]
     );
   }
+
+  const allowedTopicChatIds = seeds.map((s) => `circle-${s.id}`);
+  await q(
+    `DELETE FROM chats
+      WHERE id LIKE 'circle-%'
+        AND id NOT IN (${allowedTopicChatIds.map(() => '?').join(',')})`,
+    allowedTopicChatIds
+  );
+
+  await q(
+    `UPDATE feed_posts
+        SET circle_slug = 'hatchcore'
+      WHERE circle_slug IS NOT NULL
+        AND circle_slug NOT IN (${['hatchcore', 'aco', 'splshpro', 'friends', 'main', 'general']
+          .map(() => '?')
+          .join(',')})`,
+    ['hatchcore', 'aco', 'splshpro', 'friends', 'main', 'general']
+  );
 
   await syncAllCircleMemberCounts();
 }
@@ -212,7 +225,9 @@ async function openOrCreateDm(userId, peerUserIdRaw) {
     err.code = 'BAD_PEER';
     throw err;
   }
-  const peerRow = await one('SELECT id, display_name, avatar_url, gender FROM users WHERE id = ?', [peer]);
+  const peerRow = await one('SELECT id, display_name, avatar_url, gender, country FROM users WHERE id = ?', [
+    peer,
+  ]);
   if (!peerRow) {
     const err = new Error('PEER_NOT_FOUND');
     err.code = 'PEER_NOT_FOUND';
@@ -224,6 +239,9 @@ async function openOrCreateDm(userId, peerUserIdRaw) {
     typeof peerRow.display_name === 'string' && peerRow.display_name.trim()
       ? peerRow.display_name.trim().slice(0, 64)
       : 'Circle user';
+  const peerCountryRaw = peerRow.country != null ? String(peerRow.country).trim() : '';
+  const peerCountry = peerCountryRaw ? peerCountryRaw.slice(0, 96) : null;
+
   if (existing) {
     const dmPrefs = await dmPrefsService.getSummaryForViewer(existing.chat_id, userId);
     return {
@@ -232,6 +250,7 @@ async function openOrCreateDm(userId, peerUserIdRaw) {
       peerDisplayName: name,
       peerAvatarUrl: peerRow.avatar_url || null,
       peerGender: String(peerRow.gender || 'other').trim().toLowerCase(),
+      peerCountry,
       isSecret: dmPrefs.isSecret,
       dmPrefs,
     };
@@ -256,6 +275,7 @@ async function openOrCreateDm(userId, peerUserIdRaw) {
           peerDisplayName: name,
           peerAvatarUrl: peerRow.avatar_url || null,
           peerGender: String(peerRow.gender || 'other').trim().toLowerCase(),
+          peerCountry,
           isSecret: dmPrefsA.isSecret,
           dmPrefs: dmPrefsA,
         };
@@ -273,8 +293,102 @@ async function openOrCreateDm(userId, peerUserIdRaw) {
     peerDisplayName: name,
     peerAvatarUrl: peerRow.avatar_url || null,
     peerGender: String(peerRow.gender || 'other').trim().toLowerCase(),
+    peerCountry,
     isSecret: dmPrefsN.isSecret,
     dmPrefs: dmPrefsN,
+  };
+}
+
+async function isAdminActor(userId) {
+  const row = await one(
+    `SELECT 1 AS ok FROM user_roles WHERE user_id = ? AND role IN ('admin', 'superadmin') LIMIT 1`,
+    [userId]
+  );
+  return Boolean(row);
+}
+
+async function openOrCreateSupportThread(actorUserId, targetUserIdRaw) {
+  const targetRaw = String(targetUserIdRaw || '').trim();
+  const targetUserId =
+    targetRaw.toLowerCase() === 'me' || targetRaw.toLowerCase() === 'self' ? actorUserId : targetRaw;
+  if (!targetUserId) {
+    const err = new Error('BAD_PEER');
+    err.code = 'BAD_PEER';
+    throw err;
+  }
+  const targetUser = await one(
+    'SELECT id, display_name, avatar_url, gender, country FROM users WHERE id = ? LIMIT 1',
+    [targetUserId]
+  );
+  if (!targetUser) {
+    const err = new Error('PEER_NOT_FOUND');
+    err.code = 'PEER_NOT_FOUND';
+    throw err;
+  }
+  const actorIsAdmin = await isAdminActor(actorUserId);
+  if (!actorIsAdmin && actorUserId !== targetUserId) {
+    const err = new Error('FORBIDDEN');
+    err.code = 'FORBIDDEN';
+    throw err;
+  }
+  const existing = await one('SELECT chat_id FROM support_threads WHERE user_id = ? LIMIT 1', [targetUserId]);
+  const peerCountryRaw = targetUser.country != null ? String(targetUser.country).trim() : '';
+  const peerCountry = peerCountryRaw ? peerCountryRaw.slice(0, 96) : null;
+  if (existing?.chat_id) {
+    await messageService.addMember(existing.chat_id, targetUserId);
+    await messageService.addMember(existing.chat_id, actorUserId);
+    return {
+      chatId: String(existing.chat_id),
+      peerUserId: `support:${targetUserId}`,
+      peerDisplayName: 'Support',
+      peerAvatarUrl: null,
+      peerGender: 'other',
+      peerCountry,
+      isSupportThread: true,
+      supportTargetUserId: targetUserId,
+    };
+  }
+  const chatId = `support-${crypto.randomUUID()}`;
+  const t = Date.now();
+  try {
+    await q('INSERT INTO chats (id, title, created_at) VALUES (?, ?, ?)', [chatId, 'Support', t]);
+    await q(
+      'INSERT INTO support_threads (chat_id, user_id, created_at, updated_at) VALUES (?, ?, ?, ?)',
+      [chatId, targetUserId, t, t]
+    );
+  } catch (e) {
+    if (e && e.code === '23505') {
+      const again = await one('SELECT chat_id FROM support_threads WHERE user_id = ? LIMIT 1', [targetUserId]);
+      if (again?.chat_id) {
+        await q('DELETE FROM chats WHERE id = ?', [chatId]).catch(() => {});
+        await messageService.addMember(again.chat_id, targetUserId);
+        await messageService.addMember(again.chat_id, actorUserId);
+        return {
+          chatId: String(again.chat_id),
+          peerUserId: `support:${targetUserId}`,
+          peerDisplayName: 'Support',
+          peerAvatarUrl: null,
+          peerGender: 'other',
+          peerCountry,
+          isSupportThread: true,
+          supportTargetUserId: targetUserId,
+        };
+      }
+    }
+    await q('DELETE FROM chats WHERE id = ?', [chatId]).catch(() => {});
+    throw e;
+  }
+  await messageService.addMember(chatId, targetUserId);
+  await messageService.addMember(chatId, actorUserId);
+  return {
+    chatId,
+    peerUserId: `support:${targetUserId}`,
+    peerDisplayName: 'Support',
+    peerAvatarUrl: null,
+    peerGender: 'other',
+    peerCountry,
+    isSupportThread: true,
+    supportTargetUserId: targetUserId,
   };
 }
 
@@ -284,7 +398,12 @@ async function lookupUserByCircleId(circleIdRaw) {
   return one(
     `SELECT id, display_name, avatar_url, circle_id, gender
        FROM users
-      WHERE circle_id IS NOT NULL AND UPPER(TRIM(circle_id)) = UPPER(?)`,
+      WHERE circle_id IS NOT NULL
+        AND UPPER(TRIM(circle_id)) = UPPER(?)
+        AND NOT EXISTS (
+          SELECT 1 FROM user_roles ur
+          WHERE ur.user_id = users.id AND ur.role IN ('admin', 'superadmin')
+        )`,
     [raw]
   );
 }
@@ -303,6 +422,10 @@ async function listDiscoverableUsersForDm(currentUserId, { limit = 30, search = 
           FROM users u
           WHERE u.id <> ?
             AND u.circle_id IS NOT NULL
+            AND NOT EXISTS (
+              SELECT 1 FROM user_roles ur
+              WHERE ur.user_id = u.id AND ur.role IN ('admin', 'superadmin')
+            )
             AND COALESCE(u.profile_visibility, 'everyone') <> 'nobody'
             AND (
               COALESCE(u.profile_visibility, 'everyone') = 'everyone'
@@ -334,6 +457,10 @@ async function listDiscoverableUsersForDm(currentUserId, { limit = 30, search = 
           FROM users u
           WHERE u.id <> ?
             AND u.circle_id IS NOT NULL
+            AND NOT EXISTS (
+              SELECT 1 FROM user_roles ur
+              WHERE ur.user_id = u.id AND ur.role IN ('admin', 'superadmin')
+            )
             AND COALESCE(u.profile_visibility, 'everyone') <> 'nobody'
             AND (
               COALESCE(u.profile_visibility, 'everyone') = 'everyone'
@@ -762,10 +889,50 @@ async function listDmChats(userId, { limit = 30, search = '' } = {}) {
       LIMIT ?`,
     [userId, userId, userId, userId, userId, userId, lim]
   );
+  const supportRows = await many(
+    `SELECT
+        st.chat_id,
+        st.user_id AS support_target_user_id,
+        COALESCE(MAX(m.created_at), st.created_at)::bigint AS last_activity_at,
+        (
+          SELECT COUNT(*)::bigint FROM messages mu
+          WHERE mu.chat_id = st.chat_id
+            AND mu.deleted_at IS NULL
+            AND mu.sender_id <> ?
+            AND mu.created_at > COALESCE(
+              (SELECT COALESCE(NULLIF(cm.last_read_at, 0), cm.joined_at)
+                 FROM chat_members cm
+                WHERE cm.chat_id = st.chat_id AND cm.user_id = ?
+                LIMIT 1),
+              0
+            )
+        ) AS unread_count,
+        COALESCE(
+          (
+            SELECT COALESCE(m2.text, '')
+            FROM messages m2
+            WHERE m2.chat_id = st.chat_id
+              AND m2.deleted_at IS NULL
+            ORDER BY m2.created_at DESC
+            LIMIT 1
+          ),
+          ''
+        ) AS last_message_text
+      FROM support_threads st
+      JOIN chat_members cmv
+        ON cmv.chat_id = st.chat_id AND cmv.user_id = ?
+      LEFT JOIN messages m
+        ON m.chat_id = st.chat_id
+       AND m.deleted_at IS NULL
+      GROUP BY st.chat_id, st.user_id, st.created_at
+      ORDER BY COALESCE(MAX(m.created_at), st.created_at) DESC
+      LIMIT ?`,
+    [userId, userId, userId, lim]
+  );
   const filtered = needle
     ? rows.filter((r) => String(r.peer_display_name || '').toLowerCase().includes(needle))
     : rows;
-  return filtered.map((r) => ({
+  const mappedPrivate = filtered.map((r) => ({
     chatId: String(r.chat_id),
     peerUserId: String(r.peer_user_id),
     peerDisplayName: String(r.peer_display_name || 'Circle user'),
@@ -775,6 +942,23 @@ async function listDmChats(userId, { limit = 30, search = '' } = {}) {
     lastMessageText: String(r.last_message_text || ''),
     unreadCount: Number(r.unread_count || 0),
   }));
+  const mappedSupport = supportRows
+    .map((r) => ({
+      chatId: String(r.chat_id),
+      peerUserId: `support:${String(r.support_target_user_id)}`,
+      peerDisplayName: 'Support',
+      peerAvatarUrl: null,
+      peerGender: 'other',
+      lastActivityAt: Number(r.last_activity_at || 0),
+      lastMessageText: String(r.last_message_text || ''),
+      unreadCount: Number(r.unread_count || 0),
+      isSupportThread: true,
+      supportTargetUserId: String(r.support_target_user_id),
+    }))
+    .filter((r) => (!needle ? true : r.peerDisplayName.toLowerCase().includes(needle)));
+  return [...mappedPrivate, ...mappedSupport]
+    .sort((a, b) => Number(b.lastActivityAt || 0) - Number(a.lastActivityAt || 0))
+    .slice(0, lim);
 }
 
 async function listLiveVoiceRooms(userId, { limit = 20, windowMs = 2 * 60 * 60 * 1000 } = {}) {
@@ -928,7 +1112,7 @@ async function startVoiceRoom(userId, circleIdRaw) {
 }
 
 async function ensureAiCircleTestRoom(hostUserId) {
-  const circle = await getCircleRow('ai');
+  const circle = await getCircleRow('hatchcore');
   if (!circle) {
     const err = new Error('NOT_FOUND');
     err.code = 'NOT_FOUND';
@@ -942,7 +1126,7 @@ async function ensureAiCircleTestRoom(hostUserId) {
     `SELECT id, circle_id, chat_id, host_user_id, title, started_at
        FROM voice_rooms
       WHERE circle_id = ?
-        AND title = 'AI Circle Test Room'
+        AND title = 'Hatchcore Circle Test Room'
         AND ended_at IS NULL
       LIMIT 1`,
     [circle.id]
@@ -965,7 +1149,7 @@ async function ensureAiCircleTestRoom(hostUserId) {
   const now = Date.now();
   await q(
     `INSERT INTO voice_rooms (id, circle_id, chat_id, host_user_id, title, started_at, ended_at)
-     VALUES (?, ?, ?, ?, 'AI Circle Test Room', ?, NULL)`,
+     VALUES (?, ?, ?, ?, 'Hatchcore Circle Test Room', ?, NULL)`,
     [roomId, circle.id, circle.chat_id, hostUserId, now]
   );
   await q(
@@ -978,7 +1162,7 @@ async function ensureAiCircleTestRoom(hostUserId) {
     circleId: circle.id,
     slug: circle.slug,
     circleTitle: circle.title,
-    title: 'AI Circle Test Room',
+    title: 'Hatchcore Circle Test Room',
     chatId: circle.chat_id,
     hostUserId,
     startedAt: now,
@@ -1111,6 +1295,7 @@ module.exports = {
   joinCircle,
   leaveCircle,
   openOrCreateDm,
+  openOrCreateSupportThread,
   listDmChats,
   listDiscoverableUsersForDm,
   lookupUserByCircleId,

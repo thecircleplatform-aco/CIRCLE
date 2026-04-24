@@ -1,6 +1,6 @@
 import { sessionHeaders } from './circleSession';
 import { apiErrorOrHttpFallback } from './apiUserFacingError';
-import { circleApiBaseUrl } from './circleApiEnv';
+import { circleApiBaseUrl, localCircleApiFallbackCandidates } from './circleApiEnv';
 import { readJsonObjectSafe } from './httpJson';
 
 export type AdminMe = {
@@ -24,34 +24,283 @@ export type ModerationReportItem = {
   created_at: number;
 };
 
+export type DashboardCounts = {
+  users: number;
+  pendingReports: number;
+  events24h: number;
+  drops24h: number;
+  activeUsersToday: number;
+  aiReviewPending: number;
+};
+
+export type FunnelMetrics = {
+  window: string;
+  signups: number;
+  activeSessions: number;
+  dropsCreated: number;
+  reportsCreated: number;
+};
+
+export type LiveStatusSeriesPoint = { at: number; label: string; value: number };
+
+export type LiveStatusModule = {
+  total: number;
+  previousTotal: number;
+  speedPct: number;
+  series: LiveStatusSeriesPoint[];
+};
+
+export type AdminLiveStatusAnalytics = {
+  range: string;
+  bucketMs: number;
+  windowMs: number;
+  startMs: number;
+  endMs: number;
+  modules: {
+    drops: LiveStatusModule;
+    explore: LiveStatusModule;
+    chats: LiveStatusModule;
+    voiceRooms: LiveStatusModule;
+  };
+  live: { activeVoiceRoomsNow: number };
+};
+
+export type UserAdminRow = {
+  userId: string;
+  displayName: string;
+  email: string | null;
+  circleId: string | null;
+  accountStatus: string;
+  createdAt: number;
+  avatarUrl: string | null;
+  mobileFingerprint: string | null;
+  roles: string[];
+  country?: string | null;
+  translationLang?: string | null;
+  paid?: boolean;
+  flagReason?: string | null;
+  flagCreatedAt?: number | null;
+  flagId?: string | null;
+};
+
+export type AdminUserListSegment = 'all' | 'banned' | 'paid' | 'free' | 'flagged';
+
+export type AdminUsersInsights = {
+  totals: {
+    users: number;
+    activeUsers: number;
+    bannedUsers: number;
+    freeUsers: number;
+    paidUsers: number;
+    flaggedUsers: number;
+    helpThreadsOpen: number;
+  };
+  topCountries: { key: string; count: number }[];
+  topLanguages: { key: string; count: number }[];
+  deviceSplit: { key: string; count: number }[];
+};
+
+export type AdminSupportQueueItem = {
+  userId: string;
+  displayName: string;
+  chatId: string;
+  lastActivityAt: number;
+  lastMessageText: string;
+  unreadCount: number;
+};
+
+export type DropModerationItem = {
+  id: string;
+  author_user_id: string;
+  text: string;
+  post_type: string;
+  moderation_state: 'ok' | 'review' | 'blocked';
+  reach_state: 'normal' | 'limited' | 'frozen';
+  visibility_score: number;
+  ai_risk_score: number;
+  view_count: number;
+  created_at: number;
+  image_url: string | null;
+  video_url: string | null;
+  author_display_name: string;
+  pending_reports: number;
+};
+
+export type AiReviewItem = {
+  id: string;
+  post_id: string;
+  kind: string;
+  score: number;
+  payload_json: string;
+  status: string;
+  created_at: number;
+  post_preview: string;
+  author_name: string;
+};
+
+export type DropAnalytics = {
+  engagement: { window: string; likes: number; replies: number; saves: number; posts: number };
+  topCreators: { user_id: string; display_name: string; post_count: number }[];
+};
+
+export type AuditLogItem = {
+  id: string;
+  actor_user_id: string | null;
+  action: string;
+  target_type: string;
+  target_id: string | null;
+  metadata_json: string | null;
+  trace_id: string | null;
+  created_at: number;
+};
+
+export type CircleAdminRow = {
+  id: string;
+  slug: string;
+  title: string;
+  chat_id: string;
+  sort_order: number;
+  icon_url: string | null;
+  banner_url: string | null;
+  rules_text: string | null;
+  member_count: number;
+  admin_count?: number;
+  created_at: number;
+};
+
+export type CircleBoundAdmin = {
+  circle_id: string;
+  user_id: string;
+  badge_label: string;
+  created_at: number;
+  granted_by_user_id: string | null;
+  display_name: string;
+  email: string | null;
+  avatar_url: string | null;
+  account_status: string;
+};
+
+export type CircleAdminCandidate = {
+  user_id: string;
+  display_name: string;
+  email: string | null;
+  avatar_url: string | null;
+  account_status: string;
+  circle_id: string | null;
+  is_bound_admin: number;
+  badge_label: string;
+};
+
+export type AdminUserDropsStats = {
+  postCount: number;
+  warningCount: number;
+  reportsAsTarget: number;
+};
+
+export type AdminUserStorageUsage = {
+  totalFiles: number;
+  approxStoredBytes: number;
+  buckets: {
+    messages: { files: number; approxBytes: number };
+    feedPosts: { files: number; approxBytes: number };
+    posts: { files: number; approxBytes: number };
+  };
+};
+
+export type AdminDownloadAction = {
+  label: string;
+  href: string;
+  variant?: string;
+};
+
+export type AdminDownloadLink = {
+  id: string;
+  name: string;
+  detail: string;
+  actions: AdminDownloadAction[];
+};
+
+export type AdminCmsBlogPost = {
+  slug: string;
+  title: string;
+  published_at: number;
+  updated_at: number | null;
+  category: string;
+  excerpt: string;
+  featured: number;
+  dek: string | null;
+  body_html: string;
+  cover_image_url: string | null;
+};
+
+export type AdminPricingPlan = {
+  id: string;
+  name: string;
+  priceText: string;
+  periodText: string;
+  description: string;
+  ctaLabel: string;
+  ctaUrl: string;
+  comingSoon: boolean;
+  comingSoonBadge?: string;
+};
+
+async function adminFetch(
+  sessionUserId: string,
+  path: string,
+  init?: RequestInit,
+  label = 'admin'
+): Promise<Record<string, unknown>> {
+  const primary = circleApiBaseUrl();
+  const bases = [primary, ...localCircleApiFallbackCandidates(primary)];
+  let lastErr: Error | null = null;
+
+  for (const api of bases) {
+    const headers = sessionHeaders(sessionUserId);
+    headers['x-trace-id'] = `admin-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+    try {
+      const res = await fetch(`${api}${path}`, {
+        ...init,
+        headers: { ...headers, ...(init?.headers || {}) },
+      });
+      const data = await readJsonObjectSafe(res, label);
+      if (res.ok) return data;
+
+      const code = typeof data.error === 'string' ? data.error : undefined;
+      const msg = apiErrorOrHttpFallback(code, `${label} HTTP ${res.status}`);
+      // In web dev, primary API can be remote and miss local-only admin routes.
+      // If that happens, try local fallbacks before surfacing not_found.
+      if (code === 'not_found' && api === primary) {
+        lastErr = new Error(msg);
+        continue;
+      }
+      throw new Error(msg);
+    } catch (e) {
+      lastErr = e instanceof Error ? e : new Error(String(e));
+    }
+  }
+  throw lastErr || new Error(`${label} failed`);
+}
+
 export async function fetchAdminMe(sessionUserId: string): Promise<AdminMe | null> {
-  const api = circleApiBaseUrl();
-  const res = await fetch(`${api}/api/admin/me`, { headers: sessionHeaders(sessionUserId) });
-  const data = await readJsonObjectSafe(res, 'admin_me');
-  if (res.status === 401 || res.status === 403) return null;
-  if (!res.ok) return null;
-  const admin = data.admin as AdminMe | undefined;
-  return admin ?? null;
+  try {
+    const data = await adminFetch(sessionUserId, '/api/admin/me', undefined, 'admin_me');
+    const admin = data.admin as AdminMe | undefined;
+    return admin ?? null;
+  } catch {
+    return null;
+  }
 }
 
 export async function fetchAdminModerationReports(
   sessionUserId: string,
   opts?: { status?: string; limit?: number }
 ): Promise<ModerationReportItem[]> {
-  const api = circleApiBaseUrl();
   const q = new URLSearchParams();
   if (opts?.status !== undefined) q.set('status', opts.status);
   if (opts?.limit != null) q.set('limit', String(opts.limit));
   const qs = q.toString();
-  const res = await fetch(`${api}/api/admin/moderation/reports${qs ? `?${qs}` : ''}`, {
-    headers: sessionHeaders(sessionUserId),
-  });
-  const data = await readJsonObjectSafe(res, 'admin_reports');
-  if (!res.ok) {
-    throw new Error(
-      apiErrorOrHttpFallback(typeof data.error === 'string' ? data.error : undefined, `reports HTTP ${res.status}`)
-    );
-  }
+  const data = await adminFetch(sessionUserId, `/api/admin/moderation/reports${qs ? `?${qs}` : ''}`, undefined, 'admin_reports');
   return Array.isArray(data.items) ? (data.items as ModerationReportItem[]) : [];
 }
 
@@ -60,16 +309,598 @@ export async function postAdminModerationReportAction(
   reportId: string,
   status: 'resolved' | 'rejected'
 ): Promise<void> {
-  const api = circleApiBaseUrl();
-  const res = await fetch(`${api}/api/admin/moderation/reports/${encodeURIComponent(reportId)}/action`, {
+  await adminFetch(
+    sessionUserId,
+    `/api/admin/moderation/reports/${encodeURIComponent(reportId)}/action`,
+    {
     method: 'POST',
-    headers: sessionHeaders(sessionUserId),
-    body: JSON.stringify({ status }),
-  });
-  const data = await readJsonObjectSafe(res, 'admin_report_action');
-  if (!res.ok) {
-    throw new Error(
-      apiErrorOrHttpFallback(typeof data.error === 'string' ? data.error : undefined, `action HTTP ${res.status}`)
-    );
+      body: JSON.stringify({ status }),
+    },
+    'admin_report_action'
+  );
+}
+
+export async function fetchAdminOverview(sessionUserId: string): Promise<DashboardCounts> {
+  const data = await adminFetch(sessionUserId, '/api/admin/overview', undefined, 'admin_overview');
+  return (data.counts || {}) as DashboardCounts;
+}
+
+export async function fetchAdminFunnel(sessionUserId: string): Promise<FunnelMetrics> {
+  const data = await adminFetch(sessionUserId, '/api/admin/analytics/funnel', undefined, 'admin_funnel');
+  return (data.funnel || {}) as FunnelMetrics;
+}
+
+export async function fetchAdminLiveStatus(
+  sessionUserId: string,
+  range: '24h' | '7d' | '30d' | '90d' = '7d'
+): Promise<AdminLiveStatusAnalytics> {
+  const q = new URLSearchParams({ range });
+  const data = await adminFetch(
+    sessionUserId,
+    `/api/admin/analytics/live-status?${q.toString()}`,
+    undefined,
+    'admin_live_status'
+  );
+  const a = data.analytics as AdminLiveStatusAnalytics | undefined;
+  if (!a?.modules) {
+    throw new Error('admin_live_status: missing analytics');
   }
+  return a;
+}
+
+export async function fetchAdminUsers(
+  sessionUserId: string,
+  opts?: { search?: string; limit?: number; segment?: AdminUserListSegment }
+): Promise<UserAdminRow[]> {
+  const q = new URLSearchParams();
+  if (opts?.search) q.set('search', opts.search);
+  if (opts?.limit != null) q.set('limit', String(opts.limit));
+  if (opts?.segment && opts.segment !== 'all') q.set('segment', opts.segment);
+  const data = await adminFetch(sessionUserId, `/api/admin/users${q.toString() ? `?${q}` : ''}`, undefined, 'admin_users');
+  return Array.isArray(data.users) ? (data.users as UserAdminRow[]) : [];
+}
+
+export async function fetchAdminUsersInsights(sessionUserId: string): Promise<AdminUsersInsights> {
+  const data = await adminFetch(sessionUserId, '/api/admin/users/insights', undefined, 'admin_users_insights');
+  const insights = data.insights as AdminUsersInsights | undefined;
+  if (!insights?.totals) {
+    throw new Error('admin_users_insights: missing payload');
+  }
+  return insights;
+}
+
+export async function fetchAdminSupportQueue(
+  sessionUserId: string,
+  opts?: { limit?: number }
+): Promise<AdminSupportQueueItem[]> {
+  const q = new URLSearchParams();
+  if (opts?.limit != null) q.set('limit', String(opts.limit));
+  const qs = q.toString();
+  const data = await adminFetch(
+    sessionUserId,
+    `/api/admin/support/queue${qs ? `?${qs}` : ''}`,
+    undefined,
+    'admin_support_queue'
+  );
+  return Array.isArray(data.items) ? (data.items as AdminSupportQueueItem[]) : [];
+}
+
+export async function postAdminUserFlag(sessionUserId: string, userId: string, reason: string): Promise<void> {
+  await adminFetch(
+    sessionUserId,
+    `/api/admin/users/${encodeURIComponent(userId)}/flag`,
+    { method: 'POST', body: JSON.stringify({ reason }) },
+    'admin_user_flag'
+  );
+}
+
+export async function deleteAdminUserFlag(sessionUserId: string, userId: string): Promise<void> {
+  await adminFetch(
+    sessionUserId,
+    `/api/admin/users/${encodeURIComponent(userId)}/flag`,
+    { method: 'DELETE', body: '{}' },
+    'admin_user_flag_clear'
+  );
+}
+
+export async function postAdminUserAction(
+  sessionUserId: string,
+  userId: string,
+  action: 'suspend' | 'unsuspend' | 'force-logout'
+): Promise<void> {
+  await adminFetch(
+    sessionUserId,
+    `/api/admin/users/${encodeURIComponent(userId)}/${action}`,
+    { method: 'POST', body: '{}' },
+    'admin_user_action'
+  );
+}
+
+export async function postAdminUserWarn(sessionUserId: string, userId: string, message: string): Promise<void> {
+  await adminFetch(
+    sessionUserId,
+    `/api/admin/users/${encodeURIComponent(userId)}/warn`,
+    { method: 'POST', body: JSON.stringify({ message }) },
+    'admin_user_warn'
+  );
+}
+
+export async function postAdminUserPostingMute(
+  sessionUserId: string,
+  userId: string,
+  mutedUntilMs: number
+): Promise<void> {
+  await adminFetch(
+    sessionUserId,
+    `/api/admin/users/${encodeURIComponent(userId)}/posting-mute`,
+    { method: 'POST', body: JSON.stringify({ mutedUntilMs }) },
+    'admin_user_posting_mute'
+  );
+}
+
+export async function postAdminRoleUpdate(
+  sessionUserId: string,
+  userId: string,
+  role: 'admin' | 'superadmin',
+  mode: 'grant' | 'revoke'
+): Promise<void> {
+  await adminFetch(
+    sessionUserId,
+    `/api/admin/users/${encodeURIComponent(userId)}/roles/${mode}`,
+    { method: 'POST', body: JSON.stringify({ role }) },
+    'admin_user_role'
+  );
+}
+
+export async function createAdminUserFromDashboard(
+  sessionUserId: string,
+  payload: { displayName: string; email: string; password: string }
+): Promise<{ userId: string; email: string; circleId: string } | null> {
+  const data = await adminFetch(
+    sessionUserId,
+    '/api/admin/users/create-admin',
+    { method: 'POST', body: JSON.stringify(payload) },
+    'admin_create_admin_user'
+  );
+  return (data.user || null) as { userId: string; email: string; circleId: string } | null;
+}
+
+export async function fetchDropsModerationQueue(
+  sessionUserId: string,
+  limit = 80
+): Promise<DropModerationItem[]> {
+  const data = await adminFetch(
+    sessionUserId,
+    `/api/admin/drops/moderation/queue?limit=${encodeURIComponent(String(limit))}`,
+    undefined,
+    'admin_drops_queue'
+  );
+  return Array.isArray(data.items) ? (data.items as DropModerationItem[]) : [];
+}
+
+export async function postDropModerationUpdate(
+  sessionUserId: string,
+  postId: string,
+  patch: { moderationState?: 'ok' | 'review' | 'blocked'; reachState?: 'normal' | 'limited' | 'frozen' }
+): Promise<void> {
+  await adminFetch(
+    sessionUserId,
+    `/api/admin/drops/${encodeURIComponent(postId)}/moderation`,
+    { method: 'POST', body: JSON.stringify(patch) },
+    'admin_drop_update'
+  );
+}
+
+export async function fetchDropsAiReviewQueue(sessionUserId: string, limit = 50): Promise<AiReviewItem[]> {
+  const data = await adminFetch(
+    sessionUserId,
+    `/api/admin/drops/ai-review?limit=${encodeURIComponent(String(limit))}`,
+    undefined,
+    'admin_drops_ai_review'
+  );
+  return Array.isArray(data.items) ? (data.items as AiReviewItem[]) : [];
+}
+
+export async function postDropsAiReviewResolve(
+  sessionUserId: string,
+  id: string,
+  status: 'dismissed' | 'confirmed'
+): Promise<void> {
+  await adminFetch(
+    sessionUserId,
+    `/api/admin/drops/ai-review/${encodeURIComponent(id)}/resolve`,
+    { method: 'POST', body: JSON.stringify({ status }) },
+    'admin_drops_ai_review_resolve'
+  );
+}
+
+export async function fetchDropsAnalytics(sessionUserId: string): Promise<DropAnalytics> {
+  const data = await adminFetch(sessionUserId, '/api/admin/drops/analytics', undefined, 'admin_drops_analytics');
+  return {
+    engagement: (data.engagement || {}) as DropAnalytics['engagement'],
+    topCreators: Array.isArray(data.topCreators) ? (data.topCreators as DropAnalytics['topCreators']) : [],
+  };
+}
+
+export async function fetchAdminAuditLogs(sessionUserId: string, limit = 80): Promise<AuditLogItem[]> {
+  const data = await adminFetch(
+    sessionUserId,
+    `/api/admin/audit-logs?limit=${encodeURIComponent(String(limit))}`,
+    undefined,
+    'admin_audit_logs'
+  );
+  return Array.isArray(data.items) ? (data.items as AuditLogItem[]) : [];
+}
+
+export async function fetchAdminCircles(
+  sessionUserId: string,
+  opts?: { search?: string; limit?: number }
+): Promise<CircleAdminRow[]> {
+  const q = new URLSearchParams();
+  if (opts?.search) q.set('search', opts.search);
+  if (opts?.limit != null) q.set('limit', String(opts.limit));
+  const data = await adminFetch(
+    sessionUserId,
+    `/api/admin/circles${q.toString() ? `?${q}` : ''}`,
+    undefined,
+    'admin_circles'
+  );
+  return Array.isArray(data.circles) ? (data.circles as CircleAdminRow[]) : [];
+}
+
+export async function createAdminCircle(
+  sessionUserId: string,
+  payload: {
+    id?: string;
+    slug?: string;
+    title: string;
+    sortOrder?: number;
+    iconUrl?: string | null;
+    bannerUrl?: string | null;
+    rulesText?: string | null;
+  }
+): Promise<CircleAdminRow | null> {
+  const data = await adminFetch(
+    sessionUserId,
+    '/api/admin/circles',
+    { method: 'POST', body: JSON.stringify(payload) },
+    'admin_circle_create'
+  );
+  return (data.circle || null) as CircleAdminRow | null;
+}
+
+export async function updateAdminCircle(
+  sessionUserId: string,
+  circleId: string,
+  payload: {
+    slug?: string;
+    title?: string;
+    sortOrder?: number;
+    iconUrl?: string | null;
+    bannerUrl?: string | null;
+    rulesText?: string | null;
+  }
+): Promise<CircleAdminRow | null> {
+  const data = await adminFetch(
+    sessionUserId,
+    `/api/admin/circles/${encodeURIComponent(circleId)}`,
+    { method: 'PUT', body: JSON.stringify(payload) },
+    'admin_circle_update'
+  );
+  return (data.circle || null) as CircleAdminRow | null;
+}
+
+export async function deleteAdminCircle(sessionUserId: string, circleId: string): Promise<void> {
+  await adminFetch(
+    sessionUserId,
+    `/api/admin/circles/${encodeURIComponent(circleId)}`,
+    { method: 'DELETE' },
+    'admin_circle_delete'
+  );
+}
+
+export async function fetchCircleAdmins(
+  sessionUserId: string,
+  circleId: string
+): Promise<CircleBoundAdmin[]> {
+  const data = await adminFetch(
+    sessionUserId,
+    `/api/admin/circles/${encodeURIComponent(circleId)}/admins`,
+    undefined,
+    'admin_circle_admins'
+  );
+  return Array.isArray(data.admins) ? (data.admins as CircleBoundAdmin[]) : [];
+}
+
+export async function fetchCircleAdminCandidates(
+  sessionUserId: string,
+  circleId: string,
+  opts?: { search?: string; limit?: number }
+): Promise<CircleAdminCandidate[]> {
+  const q = new URLSearchParams();
+  if (opts?.search) q.set('search', opts.search);
+  if (opts?.limit != null) q.set('limit', String(opts.limit));
+  const data = await adminFetch(
+    sessionUserId,
+    `/api/admin/circles/${encodeURIComponent(circleId)}/admin-candidates${q.toString() ? `?${q}` : ''}`,
+    undefined,
+    'admin_circle_admin_candidates'
+  );
+  return Array.isArray(data.users) ? (data.users as CircleAdminCandidate[]) : [];
+}
+
+export async function bindCircleAdmin(
+  sessionUserId: string,
+  circleId: string,
+  userId: string,
+  badgeLabel = 'Circle Admin'
+): Promise<CircleBoundAdmin | null> {
+  const data = await adminFetch(
+    sessionUserId,
+    `/api/admin/circles/${encodeURIComponent(circleId)}/admins/${encodeURIComponent(userId)}`,
+    { method: 'POST', body: JSON.stringify({ badgeLabel }) },
+    'admin_circle_bind_admin'
+  );
+  return (data.admin || null) as CircleBoundAdmin | null;
+}
+
+export async function unbindCircleAdmin(
+  sessionUserId: string,
+  circleId: string,
+  userId: string
+): Promise<void> {
+  await adminFetch(
+    sessionUserId,
+    `/api/admin/circles/${encodeURIComponent(circleId)}/admins/${encodeURIComponent(userId)}`,
+    { method: 'DELETE' },
+    'admin_circle_unbind_admin'
+  );
+}
+
+export async function fetchAdminUserDropsStats(
+  sessionUserId: string,
+  userId: string
+): Promise<AdminUserDropsStats> {
+  const data = await adminFetch(
+    sessionUserId,
+    `/api/admin/users/${encodeURIComponent(userId)}/drops-stats`,
+    undefined,
+    'admin_user_drops_stats'
+  );
+  return (data.stats || {}) as AdminUserDropsStats;
+}
+
+export async function fetchAdminUserStorageUsage(
+  sessionUserId: string,
+  userId: string
+): Promise<AdminUserStorageUsage> {
+  const data = await adminFetch(
+    sessionUserId,
+    `/api/admin/users/${encodeURIComponent(userId)}/storage-usage`,
+    undefined,
+    'admin_user_storage_usage'
+  );
+  return (data.stats || {}) as AdminUserStorageUsage;
+}
+
+export async function fetchAdminDownloadLinks(sessionUserId: string): Promise<AdminDownloadLink[]> {
+  const data = await adminFetch(
+    sessionUserId,
+    '/api/admin/content/download-links',
+    undefined,
+    'admin_download_links'
+  );
+  return Array.isArray(data.links) ? (data.links as AdminDownloadLink[]) : [];
+}
+
+export async function updateAdminDownloadLinks(
+  sessionUserId: string,
+  links: AdminDownloadLink[]
+): Promise<AdminDownloadLink[]> {
+  const data = await adminFetch(
+    sessionUserId,
+    '/api/admin/content/download-links',
+    { method: 'PUT', body: JSON.stringify({ links }) },
+    'admin_update_download_links'
+  );
+  return Array.isArray(data.links) ? (data.links as AdminDownloadLink[]) : [];
+}
+
+export async function fetchAdminCmsBlogPosts(
+  sessionUserId: string,
+  opts?: { search?: string; limit?: number }
+): Promise<AdminCmsBlogPost[]> {
+  const q = new URLSearchParams();
+  if (opts?.search) q.set('search', opts.search);
+  if (opts?.limit != null) q.set('limit', String(opts.limit));
+  const data = await adminFetch(
+    sessionUserId,
+    `/api/admin/content/blog-posts${q.toString() ? `?${q}` : ''}`,
+    undefined,
+    'admin_blog_posts'
+  );
+  return Array.isArray(data.items) ? (data.items as AdminCmsBlogPost[]) : [];
+}
+
+export async function createAdminCmsBlogPost(
+  sessionUserId: string,
+  payload: {
+    slug?: string;
+    title: string;
+    category?: string;
+    excerpt?: string;
+    dek?: string | null;
+    bodyHtml: string;
+    coverImageUrl?: string | null;
+    featured?: boolean;
+  }
+): Promise<AdminCmsBlogPost | null> {
+  const data = await adminFetch(
+    sessionUserId,
+    '/api/admin/content/blog-posts',
+    { method: 'POST', body: JSON.stringify(payload) },
+    'admin_blog_post_create'
+  );
+  return (data.post || null) as AdminCmsBlogPost | null;
+}
+
+export async function updateAdminCmsBlogPost(
+  sessionUserId: string,
+  slug: string,
+  payload: {
+    slug?: string;
+    title?: string;
+    category?: string;
+    excerpt?: string;
+    dek?: string | null;
+    bodyHtml?: string;
+    coverImageUrl?: string | null;
+    featured?: boolean;
+  }
+): Promise<AdminCmsBlogPost | null> {
+  const data = await adminFetch(
+    sessionUserId,
+    `/api/admin/content/blog-posts/${encodeURIComponent(slug)}`,
+    { method: 'PUT', body: JSON.stringify(payload) },
+    'admin_blog_post_update'
+  );
+  return (data.post || null) as AdminCmsBlogPost | null;
+}
+
+export async function deleteAdminCmsBlogPost(sessionUserId: string, slug: string): Promise<void> {
+  await adminFetch(
+    sessionUserId,
+    `/api/admin/content/blog-posts/${encodeURIComponent(slug)}`,
+    { method: 'DELETE' },
+    'admin_blog_post_delete'
+  );
+}
+
+/** Super-admin only. Uses server DeepSeek (`DEEPSEEK_API_KEY`) to turn draft notes into HTML for the post body. */
+export async function adminGenerateBlogHtmlFromDraft(
+  sessionUserId: string,
+  payload: { sourceText: string; title?: string; dek?: string; excerpt?: string }
+): Promise<string> {
+  const data = await adminFetch(
+    sessionUserId,
+    '/api/admin/content/blog-html-ai',
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        sourceText: payload.sourceText,
+        title: payload.title,
+        dek: payload.dek,
+        excerpt: payload.excerpt,
+      }),
+    },
+    'admin_blog_html_ai'
+  );
+  const html = data.html;
+  if (typeof html !== 'string' || !html.trim()) {
+    throw new Error('AI returned no HTML. Try again or shorten the draft.');
+  }
+  return html.trim();
+}
+
+export async function fetchAdminPricingPlans(sessionUserId: string): Promise<AdminPricingPlan[]> {
+  const data = await adminFetch(
+    sessionUserId,
+    '/api/admin/content/pricing-plans',
+    undefined,
+    'admin_pricing_plans'
+  );
+  return Array.isArray(data.plans) ? (data.plans as AdminPricingPlan[]) : [];
+}
+
+export async function updateAdminPricingPlans(
+  sessionUserId: string,
+  plans: AdminPricingPlan[]
+): Promise<AdminPricingPlan[]> {
+  const data = await adminFetch(
+    sessionUserId,
+    '/api/admin/content/pricing-plans',
+    { method: 'PUT', body: JSON.stringify({ plans }) },
+    'admin_update_pricing_plans'
+  );
+  return Array.isArray(data.plans) ? (data.plans as AdminPricingPlan[]) : [];
+}
+
+export type AdminFaqItem = { id: string; question: string; answer: string };
+
+export type AdminTeamMember = {
+  id: string;
+  name: string;
+  role: string;
+  bio: string;
+  focus: string;
+  imageSeed?: string;
+  imageUrl?: string;
+};
+
+export type AdminAgentPrompts = {
+  eddieSystemPrompt: string;
+  ghostSystemPrompt: string;
+};
+
+export async function fetchAdminFaqItems(sessionUserId: string): Promise<AdminFaqItem[]> {
+  const data = await adminFetch(sessionUserId, '/api/admin/content/faq-items', undefined, 'admin_faq_items');
+  return Array.isArray(data.items) ? (data.items as AdminFaqItem[]) : [];
+}
+
+export async function updateAdminFaqItems(sessionUserId: string, items: AdminFaqItem[]): Promise<AdminFaqItem[]> {
+  const data = await adminFetch(
+    sessionUserId,
+    '/api/admin/content/faq-items',
+    { method: 'PUT', body: JSON.stringify({ items }) },
+    'admin_update_faq_items'
+  );
+  return Array.isArray(data.items) ? (data.items as AdminFaqItem[]) : [];
+}
+
+export async function fetchAdminTeamMembers(sessionUserId: string): Promise<AdminTeamMember[]> {
+  const data = await adminFetch(sessionUserId, '/api/admin/content/team-members', undefined, 'admin_team_members');
+  return Array.isArray(data.members) ? (data.members as AdminTeamMember[]) : [];
+}
+
+export async function updateAdminTeamMembers(
+  sessionUserId: string,
+  members: AdminTeamMember[]
+): Promise<AdminTeamMember[]> {
+  const data = await adminFetch(
+    sessionUserId,
+    '/api/admin/content/team-members',
+    { method: 'PUT', body: JSON.stringify({ members }) },
+    'admin_update_team_members'
+  );
+  return Array.isArray(data.members) ? (data.members as AdminTeamMember[]) : [];
+}
+
+export async function fetchAdminAgentPrompts(sessionUserId: string): Promise<AdminAgentPrompts> {
+  const data = await adminFetch(sessionUserId, '/api/admin/content/agent-prompts', undefined, 'admin_agent_prompts');
+  return {
+    eddieSystemPrompt: typeof data.eddieSystemPrompt === 'string' ? data.eddieSystemPrompt : '',
+    ghostSystemPrompt: typeof data.ghostSystemPrompt === 'string' ? data.ghostSystemPrompt : '',
+  };
+}
+
+export async function updateAdminAgentPrompts(
+  sessionUserId: string,
+  prompts: AdminAgentPrompts
+): Promise<AdminAgentPrompts> {
+  const data = await adminFetch(
+    sessionUserId,
+    '/api/admin/content/agent-prompts',
+    {
+      method: 'PUT',
+      body: JSON.stringify({
+        eddieSystemPrompt: prompts.eddieSystemPrompt,
+        ghostSystemPrompt: prompts.ghostSystemPrompt,
+      }),
+    },
+    'admin_update_agent_prompts'
+  );
+  return {
+    eddieSystemPrompt: typeof data.eddieSystemPrompt === 'string' ? data.eddieSystemPrompt : '',
+    ghostSystemPrompt: typeof data.ghostSystemPrompt === 'string' ? data.ghostSystemPrompt : '',
+  };
 }

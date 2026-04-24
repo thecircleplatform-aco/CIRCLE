@@ -84,13 +84,13 @@ const styles = StyleSheet.create({
     paddingVertical: 8,
     paddingHorizontal: 8,
   },
-  iconBtn: { padding: 10, borderRadius: 12 },
+  iconBtn: { padding: 10, borderRadius: 8 },
   title: { flex: 1, textAlign: 'center', fontWeight: '900', fontSize: 17 },
   spacer: { width: 42 },
   content: { padding: 16, gap: 10, paddingBottom: 40 },
   empty: {
     borderWidth: 1,
-    borderRadius: 14,
+    borderRadius: 8,
     padding: 16,
     gap: 6,
     alignItems: 'flex-start',
@@ -98,7 +98,7 @@ const styles = StyleSheet.create({
   emptyText: { fontWeight: '800', fontSize: 15 },
   note: { fontWeight: '600' },
   card: {
-    borderRadius: 14,
+    borderRadius: 8,
     borderWidth: 1,
     padding: 12,
     gap: 5,
@@ -108,7 +108,7 @@ const styles = StyleSheet.create({
   cardMeta: { fontSize: 12, fontWeight: '700' },
   error: {
     borderWidth: 1,
-    borderRadius: 10,
+    borderRadius: 7,
     padding: 10,
     fontWeight: '600',
   },

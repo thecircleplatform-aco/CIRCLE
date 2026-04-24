@@ -1,24 +1,22 @@
-import React from 'react';
-import Svg, { Circle } from 'react-native-svg';
+import React, { useId } from 'react';
+import { SvgXml } from 'react-native-svg';
+
+import { appLogoXml } from '../lib/appLogoSvg';
 
 type Props = {
   size?: number;
+  /** Thickness of the ring is part of the asset; kept for call-site compatibility. */
   strokeWidth?: number;
+  /** Ring color (replaces the asset’s #229ed9). */
+  stroke?: string;
 };
 
-/** App logo: centered hollow circle with #229ED9 border. */
-export default function CircleLogo({ size = 40, strokeWidth = 4 }: Props) {
-  const radius = Math.max(0, size / 2 - strokeWidth / 2);
+/**
+ * App logo from `logos and default stickers/logo.svg` (hollow ring, brand blue by default).
+ */
+export default function CircleLogo({ size = 40, stroke = '#229ED9' }: Props) {
+  const uid = useId();
   return (
-    <Svg width={size} height={size} viewBox={`0 0 ${size} ${size}`}>
-      <Circle
-        cx={size / 2}
-        cy={size / 2}
-        r={radius}
-        fill="none"
-        stroke="#229ED9"
-        strokeWidth={strokeWidth}
-      />
-    </Svg>
+    <SvgXml xml={appLogoXml(stroke, `c-logo-${uid}`)} width={size} height={size} />
   );
 }

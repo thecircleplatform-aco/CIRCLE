@@ -6,8 +6,10 @@ import RegisterScreen from '../screens/RegisterScreen';
 import CompleteLegacyAccountScreen from '../screens/CompleteLegacyAccountScreen';
 import WelcomeOnboardingScreen from '../screens/WelcomeOnboardingScreen';
 import type { AuthSuccess } from '../lib/authApi';
+import { resolveAbsoluteCircleMediaUrl } from '../lib/circleApiEnv';
 import { loadStoredAuth, setMemoryAccessToken } from '../lib/circleSession';
 import { setAuthSession } from '../hooks/useAuthStore';
+import { shellPathForTab } from '../lib/chatRoute';
 
 type AuthPhase = 'login' | 'register' | 'legacy' | 'onboarding' | 'ready';
 
@@ -49,8 +51,9 @@ export default function AuthGate({ onAuthenticated }: Props) {
           accessToken: a.accessToken,
           requiresCompletion: a.requiresCompletion,
           needsOnboarding: a.needsOnboarding,
-          avatarUrl: a.avatarUrl,
+          avatarUrl: resolveAbsoluteCircleMediaUrl(a.avatarUrl),
           gender: a.gender,
+          country: a.country,
         });
         if (a.requiresCompletion) {
           setPhase('legacy');
@@ -110,7 +113,7 @@ export default function AuthGate({ onAuthenticated }: Props) {
             return;
           }
           setPhase('ready');
-          pushWeb('/');
+          pushWeb(shellPathForTab('chats'));
           onAuthenticatedRef.current();
         }}
       />
@@ -132,7 +135,7 @@ export default function AuthGate({ onAuthenticated }: Props) {
       <WelcomeOnboardingScreen
         onDone={() => {
           setPhase('ready');
-          pushWeb('/');
+          pushWeb(shellPathForTab('chats'));
           onAuthenticatedRef.current();
         }}
       />
@@ -155,7 +158,7 @@ export default function AuthGate({ onAuthenticated }: Props) {
           return;
         }
         setPhase('ready');
-        pushWeb('/');
+        pushWeb(shellPathForTab('chats'));
         onAuthenticatedRef.current();
       }}
     />

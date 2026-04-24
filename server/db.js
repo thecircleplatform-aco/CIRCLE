@@ -218,6 +218,24 @@ async function runMigrations() {
   `);
   await q(`ALTER TABLE circles ADD COLUMN IF NOT EXISTS sort_order INTEGER NOT NULL DEFAULT 1000`);
   await q(`CREATE INDEX IF NOT EXISTS idx_circles_chat ON circles (chat_id)`);
+  await q(`
+    CREATE TABLE IF NOT EXISTS circle_admin_bindings (
+      circle_id TEXT NOT NULL REFERENCES circles(id) ON DELETE CASCADE,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      badge_label TEXT NOT NULL DEFAULT 'Circle Admin',
+      granted_by_user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+      created_at BIGINT NOT NULL,
+      PRIMARY KEY (circle_id, user_id)
+    )
+  `);
+  await q(
+    `CREATE INDEX IF NOT EXISTS idx_circle_admin_bindings_circle
+      ON circle_admin_bindings (circle_id, created_at DESC)`
+  );
+  await q(
+    `CREATE INDEX IF NOT EXISTS idx_circle_admin_bindings_user
+      ON circle_admin_bindings (user_id, created_at DESC)`
+  );
 
   await q(`
     CREATE TABLE IF NOT EXISTS voice_rooms (
@@ -281,6 +299,23 @@ async function runMigrations() {
   `);
   await q(
     `CREATE UNIQUE INDEX IF NOT EXISTS idx_private_chats_user_pair ON private_chats (user1_id, user2_id)`
+  );
+  await q(`
+    CREATE TABLE IF NOT EXISTS support_threads (
+      chat_id TEXT PRIMARY KEY REFERENCES chats(id) ON DELETE CASCADE,
+      user_id TEXT NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE,
+      created_at BIGINT NOT NULL,
+      updated_at BIGINT NOT NULL
+    )
+  `);
+  await q(
+    `CREATE INDEX IF NOT EXISTS idx_support_threads_updated
+      ON support_threads (updated_at DESC)`
+  );
+  await q(`ALTER TABLE messages ADD COLUMN IF NOT EXISTS authored_by_user_id TEXT REFERENCES users(id) ON DELETE SET NULL`);
+  await q(
+    `ALTER TABLE messages ADD COLUMN IF NOT EXISTS sender_kind TEXT NOT NULL DEFAULT 'member'
+      CHECK (sender_kind IN ('member', 'support', 'system'))`
   );
   await q(`
     INSERT INTO private_chats (chat_id, user1_id, user2_id, created_at, updated_at)
@@ -462,6 +497,17 @@ async function runMigrations() {
   await q(`CREATE INDEX IF NOT EXISTS idx_dm_gifts_chat_created ON dm_gifts (chat_id, created_at DESC)`);
 
   await q(`
+    CREATE TABLE IF NOT EXISTS user_groups (
+      id TEXT PRIMARY KEY,
+      chat_id TEXT NOT NULL UNIQUE REFERENCES chats(id) ON DELETE CASCADE,
+      title TEXT NOT NULL,
+      creator_user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+      created_at BIGINT NOT NULL
+    )
+  `);
+  await q(`CREATE INDEX IF NOT EXISTS idx_user_groups_chat ON user_groups (chat_id)`);
+
+  await q(`
     CREATE TABLE IF NOT EXISTS drop_poll_votes (
       user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       post_id TEXT NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
@@ -536,6 +582,7 @@ async function runMigrations() {
       created_at BIGINT NOT NULL
     )
   `);
+  await q(`ALTER TABLE replies ADD COLUMN IF NOT EXISTS image_url TEXT`);
   await q(`CREATE INDEX IF NOT EXISTS idx_replies_post_created ON replies (post_id, created_at DESC)`);
 
   await q(`
@@ -620,6 +667,132 @@ async function runMigrations() {
   `);
 
   await q(`
+    CREATE TABLE IF NOT EXISTS cms_blog_posts (
+      slug TEXT PRIMARY KEY,
+      title TEXT NOT NULL,
+      published_at BIGINT NOT NULL,
+      updated_at BIGINT,
+      category TEXT NOT NULL,
+      excerpt TEXT NOT NULL,
+      featured SMALLINT NOT NULL DEFAULT 0,
+      dek TEXT,
+      body_json TEXT NOT NULL DEFAULT '[]',
+      body_html TEXT NOT NULL DEFAULT '',
+      cover_image_url TEXT
+    )
+  `);
+  await q(`ALTER TABLE cms_blog_posts ADD COLUMN IF NOT EXISTS body_html TEXT NOT NULL DEFAULT ''`);
+  await q(`ALTER TABLE cms_blog_posts ADD COLUMN IF NOT EXISTS cover_image_url TEXT`);
+
+  await q(`
+    CREATE TABLE IF NOT EXISTS cms_installments (
+      id TEXT PRIMARY KEY,
+      title TEXT NOT NULL,
+      description TEXT NOT NULL,
+      months INTEGER NOT NULL
+    )
+  `);
+
+  await q(`
+    CREATE TABLE IF NOT EXISTS cms_help_articles (
+      id TEXT PRIMARY KEY,
+      title TEXT NOT NULL,
+      answer TEXT NOT NULL
+    )
+  `);
+
+  await q(`
+    CREATE TABLE IF NOT EXISTS cms_shop_categories (
+      id TEXT PRIMARY KEY,
+      label TEXT NOT NULL,
+      icon TEXT NOT NULL
+    )
+  `);
+
+  await q(`
+    CREATE TABLE IF NOT EXISTS cms_shop_products (
+      id TEXT PRIMARY KEY,
+      title TEXT NOT NULL,
+      category_id TEXT NOT NULL,
+      image_seed TEXT,
+      image_urls_json TEXT NOT NULL DEFAULT '[]',
+      price_lkr BIGINT NOT NULL DEFAULT 0,
+      old_price_lkr BIGINT NOT NULL DEFAULT 0,
+      rating DOUBLE PRECISION NOT NULL DEFAULT 0,
+      reviews INTEGER NOT NULL DEFAULT 0,
+      sold_text TEXT NOT NULL DEFAULT '0 sold',
+      free_delivery SMALLINT NOT NULL DEFAULT 1,
+      is_active SMALLINT NOT NULL DEFAULT 1
+    )
+  `);
+
+  await q(`
+    CREATE TABLE IF NOT EXISTS shop_orders (
+      id TEXT PRIMARY KEY,
+      product_id TEXT NOT NULL,
+      buyer_user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+      amount_lkr BIGINT NOT NULL,
+      currency TEXT NOT NULL DEFAULT 'LKR',
+      payment_method TEXT NOT NULL,
+      payment_status TEXT NOT NULL,
+      provider TEXT,
+      provider_ref TEXT,
+      meta_json TEXT NOT NULL DEFAULT '{}',
+      created_at BIGINT NOT NULL,
+      updated_at BIGINT
+    )
+  `);
+  await q(`ALTER TABLE shop_orders ADD COLUMN IF NOT EXISTS updated_at BIGINT`);
+  await q(`CREATE INDEX IF NOT EXISTS idx_shop_orders_buyer_created ON shop_orders (buyer_user_id, created_at DESC)`);
+  await q(`CREATE INDEX IF NOT EXISTS idx_shop_orders_provider_ref ON shop_orders (provider_ref)`);
+
+  await q(`
+    CREATE TABLE IF NOT EXISTS feature_licenses (
+      id TEXT PRIMARY KEY,
+      buyer_user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+      license_key_hash TEXT NOT NULL,
+      features_json TEXT NOT NULL DEFAULT '[]',
+      package_id TEXT,
+      amount_lkr BIGINT NOT NULL DEFAULT 0,
+      currency TEXT NOT NULL DEFAULT 'LKR',
+      created_at BIGINT NOT NULL
+    )
+  `);
+  await q(`CREATE INDEX IF NOT EXISTS idx_feature_licenses_buyer_created ON feature_licenses (buyer_user_id, created_at DESC)`);
+
+  await q(`
+    CREATE TABLE IF NOT EXISTS user_admin_flags (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      reason TEXT NOT NULL DEFAULT '',
+      created_by TEXT REFERENCES users(id) ON DELETE SET NULL,
+      created_at BIGINT NOT NULL,
+      cleared_at BIGINT
+    )
+  `);
+  await q(
+    `CREATE INDEX IF NOT EXISTS idx_user_admin_flags_active ON user_admin_flags (user_id) WHERE cleared_at IS NULL`
+  );
+
+  await q(`
+    CREATE TABLE IF NOT EXISTS user_device_observations (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      observed_at BIGINT NOT NULL,
+      client_platform TEXT NOT NULL DEFAULT 'unknown',
+      device_class TEXT NOT NULL DEFAULT 'unknown',
+      locale_or_lang TEXT,
+      country_hint TEXT,
+      fingerprint_hash TEXT,
+      app_version TEXT,
+      meta_json TEXT NOT NULL DEFAULT '{}'
+    )
+  `);
+  await q(
+    `CREATE INDEX IF NOT EXISTS idx_user_device_obs_user_time ON user_device_observations (user_id, observed_at DESC)`
+  );
+
+  await q(`
     INSERT INTO app_config (key, value_json, updated_by, updated_at)
     VALUES ('ops.maintenance', '{"enabled":false,"message":"Scheduled maintenance."}', NULL, ?)
     ON CONFLICT (key) DO NOTHING
@@ -649,6 +822,20 @@ async function runMigrations() {
     `
     INSERT INTO app_config (key, value_json, updated_by, updated_at)
     VALUES ('drops.trendingBlocklist', '[]', NULL, ?)
+    ON CONFLICT (key) DO NOTHING
+  `,
+    [Date.now()]
+  );
+
+  await q(
+    `
+    INSERT INTO app_config (key, value_json, updated_by, updated_at)
+    VALUES (
+      'commerce.payment',
+      '{"currency":"LKR","defaultMethod":"free","methods":{"free":{"enabled":true},"manual_lk":{"enabled":true,"label":"Sri Lanka manual transfer"},"payhere":{"enabled":false,"merchantId":"","sandbox":true}}}',
+      NULL,
+      ?
+    )
     ON CONFLICT (key) DO NOTHING
   `,
     [Date.now()]

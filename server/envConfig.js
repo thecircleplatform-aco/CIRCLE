@@ -61,6 +61,14 @@ function loadServerEnv() {
       pass: trim(process.env.SMTP_PASS),
       from: trim(process.env.SMTP_FROM),
     },
+    payhere: {
+      merchantId: trim(process.env.PAYHERE_MERCHANT_ID),
+      merchantSecret: trim(process.env.PAYHERE_MERCHANT_SECRET),
+      sandbox: String(process.env.PAYHERE_SANDBOX || '').toLowerCase() !== 'false',
+      notifyUrl: trim(process.env.PAYHERE_NOTIFY_URL),
+      returnUrl: trim(process.env.PAYHERE_RETURN_URL),
+      cancelUrl: trim(process.env.PAYHERE_CANCEL_URL),
+    },
   };
 }
 

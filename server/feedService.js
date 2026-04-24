@@ -16,27 +16,27 @@ async function seedFeedPosts() {
   const t = now();
   const defaults = [
     {
-      title: 'AI builders are shipping daily',
-      subtitle: 'Top Circle creators share how they prototype fast.',
+      title: 'Hatchcore community highlights',
+      subtitle: 'Build, ship, and connect with the Hatchcore circle.',
       kind: 'video',
       media_url: null,
-      circle_slug: 'ai',
+      circle_slug: 'hatchcore',
       trend_score: 0.92,
     },
     {
-      title: 'Global music drops this week',
-      subtitle: 'Discover trending artist communities and fan rooms.',
+      title: 'ACO room drops',
+      subtitle: 'What the ACO circle is talking about this week.',
       kind: 'post',
       media_url: null,
-      circle_slug: 'music',
+      circle_slug: 'aco',
       trend_score: 0.81,
     },
     {
-      title: 'Language swap challenge',
-      subtitle: 'Practice with native speakers in new Circle rooms.',
+      title: 'SplshPro and Friends',
+      subtitle: 'Fan rooms, collabs, and circle energy.',
       kind: 'post',
       media_url: null,
-      circle_slug: 'languages',
+      circle_slug: 'splshpro',
       trend_score: 0.87,
     },
   ];

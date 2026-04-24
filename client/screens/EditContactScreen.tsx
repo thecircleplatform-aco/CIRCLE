@@ -147,13 +147,13 @@ const styles = StyleSheet.create({
   lead: { fontSize: 15, lineHeight: 22, marginBottom: 16, fontWeight: '500' },
   input: {
     minHeight: 160,
-    borderRadius: 16,
+    borderRadius: 10,
     borderWidth: StyleSheet.hairlineWidth,
     padding: 14,
     fontSize: 15,
     lineHeight: 22,
     marginBottom: 20,
   },
-  save: { borderRadius: 14, paddingVertical: 16, alignItems: 'center' },
+  save: { borderRadius: 8, paddingVertical: 16, alignItems: 'center' },
   saveText: { color: '#fff', fontSize: 16, fontWeight: '800' },
 });

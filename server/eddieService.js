@@ -2,6 +2,7 @@ const crypto = require('crypto');
 const { one, many, q } = require('./db');
 const messageService = require('./messageService');
 const moderationService = require('./moderationService');
+const adminService = require('./adminService');
 
 const EDDIE_USER_ID = 'eddie-agent';
 const GHOST_USER_ID = 'ghost-agent';
@@ -20,6 +21,27 @@ function shouldRenderChart(query) {
 function wantsSmallChart(query) {
   const q = String(query || '').toLowerCase();
   return q.includes('small chart') || q.includes('mini chart') || q.includes('compact chart');
+}
+
+const DEFAULT_EDDIE_AGENT_SYSTEM =
+  'You are Eddie, a natural companion for Circle communities. Sound human and conversational. Do not repeatedly introduce yourself or repeat the user name every turn. Never invent data.';
+const DEFAULT_GHOST_AGENT_SYSTEM =
+  'You are Ghost, a security + moderation companion for Circle communities. Sound direct and human, not robotic. Avoid repeating your own name. Never invent data.';
+const CHART_SUFFIX_EDDIE =
+  ' If analytics/chart is requested, append one CHART block in this exact format: [CHART_JSON]{"title":"...","labels":["A","B","C"],"values":[1,2,3],"chartType":"bar","size":"normal"}[/CHART_JSON]';
+const CHART_SUFFIX_GHOST =
+  ' If analytics/chart is requested, append one CHART block in this exact format: [CHART_JSON]{"title":"...","labels":["A","B","C"],"values":[1,2,3],"chartType":"pie","size":"small"}[/CHART_JSON]';
+
+async function resolveAgentSystemPrompt(command) {
+  const isGhost = command === '/ghost';
+  const key = isGhost ? 'agent.ghostSystemPrompt' : 'agent.eddieSystemPrompt';
+  const custom = await adminService.getConfig(key, '');
+  const trimmed = typeof custom === 'string' ? custom.trim() : '';
+  if (trimmed) {
+    if (trimmed.includes('CHART_JSON')) return trimmed;
+    return `${trimmed}${isGhost ? CHART_SUFFIX_GHOST : CHART_SUFFIX_EDDIE}`;
+  }
+  return isGhost ? `${DEFAULT_GHOST_AGENT_SYSTEM}${CHART_SUFFIX_GHOST}` : `${DEFAULT_EDDIE_AGENT_SYSTEM}${CHART_SUFFIX_EDDIE}`;
 }
 
 function buildCircleChartBlock(snapshot, opts = {}) {
@@ -372,10 +394,7 @@ async function requestAgentModel({ command, query, requesterName, snapshot }) {
     query || (command === '/eddie' ? 'Give me a useful live update and greeting.' : 'Give me security status.')
   ).slice(0, MAX_QUERY_CHARS);
   try {
-    const systemPrompt =
-      command === '/ghost'
-        ? 'You are Ghost, a security + moderation companion for Circle communities. Sound direct and human, not robotic. Avoid repeating your own name. Never invent data. If analytics/chart is requested, append one CHART block in this exact format: [CHART_JSON]{"title":"...","labels":["A","B","C"],"values":[1,2,3],"chartType":"pie","size":"small"}[/CHART_JSON]'
-        : 'You are Eddie, a natural companion for Circle communities. Sound human and conversational. Do not repeatedly introduce yourself or repeat the user name every turn. Never invent data. If analytics/chart is requested, append one CHART block in this exact format: [CHART_JSON]{"title":"...","labels":["A","B","C"],"values":[1,2,3],"chartType":"bar","size":"normal"}[/CHART_JSON]';
+    const systemPrompt = await resolveAgentSystemPrompt(command);
     const userPrompt = JSON.stringify(
       {
         agent: command === '/ghost' ? 'ghost' : 'eddie',

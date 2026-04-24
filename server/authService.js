@@ -214,6 +214,9 @@ async function login({ emailOrCircleId, password }) {
   const { refreshRaw } = await issueRefreshPair(row.id);
   const accessToken = signAccess(row.id);
 
+  const countryRaw = row.country != null ? String(row.country).trim() : '';
+  const country = countryRaw ? countryRaw.slice(0, 96) : null;
+
   return {
     accessToken,
     refreshToken: refreshRaw,
@@ -228,6 +231,7 @@ async function login({ emailOrCircleId, password }) {
     needsOnboarding: !Number(row.onboarding_completed),
     avatarUrl: row.avatar_url || null,
     gender: normalizeGender(row.gender, 'other'),
+    country,
   };
 }
 
@@ -268,7 +272,7 @@ async function refresh(refreshToken) {
   const accessToken = signAccess(userId);
 
   const u = await one(
-    'SELECT display_name, email, circle_id, is_verified, account_status, profile_completed, onboarding_completed, avatar_url, gender FROM users WHERE id = ?',
+    'SELECT display_name, email, circle_id, is_verified, account_status, profile_completed, onboarding_completed, avatar_url, gender, country FROM users WHERE id = ?',
     [userId]
   );
   const chatRow = await one(
@@ -276,6 +280,8 @@ async function refresh(refreshToken) {
     [userId]
   );
   const chatId = chatRow?.chat_id || messageService.DEFAULT_CHAT_ID;
+  const countryRaw = u?.country != null ? String(u.country).trim() : '';
+  const country = countryRaw ? countryRaw.slice(0, 96) : null;
   return {
     accessToken,
     refreshToken: refreshRaw,
@@ -290,6 +296,7 @@ async function refresh(refreshToken) {
     needsOnboarding: !Number(u?.onboarding_completed),
     avatarUrl: u?.avatar_url || null,
     gender: normalizeGender(u?.gender, 'other'),
+    country,
   };
 }
 
@@ -601,27 +608,26 @@ async function updateExtendedProfile(userId, body) {
 async function getSavedDrops(userId) {
   const rows = await q(
     `SELECT
-      f.id,
-      f.title,
-      f.subtitle,
-      f.kind,
-      f.media_url,
-      f.circle_slug,
+      p.id,
+      p.text,
+      p.video_url,
+      c.slug AS circle_slug,
       s.saved_at
-    FROM saved_drops s
-    JOIN feed_posts f ON f.id = s.post_id
+    FROM saved_posts s
+    JOIN posts p ON p.id = s.post_id
+    LEFT JOIN circles c ON c.id = p.circle_id
     WHERE s.user_id = ?
     ORDER BY s.saved_at DESC
     LIMIT 200`,
     [userId]
   );
+  const compact = (value, max) => String(value || '').replace(/\s+/g, ' ').trim().slice(0, max);
   return rows.rows.map((r) => ({
     id: r.id,
-    title: r.title,
-    subtitle: r.subtitle || null,
-    kind: r.kind === 'video' ? 'video' : 'post',
-    mediaUrl: r.media_url || null,
-    circleSlug: r.circle_slug || 'general',
+    title: compact(r.text, 88) || 'Untitled drop',
+    subtitle: compact(r.text, 180) || null,
+    kind: r.video_url ? 'video' : 'post',
+    circleSlug: r.circle_slug || 'public',
     savedAt: Number(r.saved_at || 0),
   }));
 }

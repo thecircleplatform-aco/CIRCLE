@@ -12,6 +12,8 @@ type Props = {
   betweenTitleAndSearch?: React.ReactNode;
   /** When set, shown at the end of the title row instead of right/camera actions (e.g. segment tabs). */
   topRowEnd?: React.ReactNode;
+  /** Right side of the title row when `topRowEnd` is set (segment header layout). */
+  topRowTrailing?: React.ReactNode;
   value: string;
   onChange: (next: string) => void;
   placeholder?: string;
@@ -34,6 +36,7 @@ export function SearchHeader({
   subtitle,
   betweenTitleAndSearch,
   topRowEnd,
+  topRowTrailing,
   value,
   onChange,
   placeholder = 'Search',
@@ -108,6 +111,7 @@ export function SearchHeader({
       subtitleNumberOfLines={subtitle ? 2 : undefined}
       layout={topRowEnd ? 'segmentTabs' : 'default'}
       end={topRowEnd ?? endIcons}
+      segmentTrailing={topRowTrailing}
       afterTitle={betweenTitleAndSearch}
       footer={
         <View style={[styles.search, searchSurface]}>
@@ -129,17 +133,17 @@ const styles = StyleSheet.create({
   iconBtn: {
     width: 34,
     height: 34,
-    borderRadius: 9,
+    borderRadius: 6,
     alignItems: 'center',
     justifyContent: 'center',
   },
   circularIconBtn: {
-    borderRadius: 17,
+    borderRadius: 10,
   },
   search: {
     marginTop: 10,
     minHeight: 40,
-    borderRadius: 8,
+    borderRadius: 6,
     flexDirection: 'row',
     alignItems: 'center',
     paddingHorizontal: 12,

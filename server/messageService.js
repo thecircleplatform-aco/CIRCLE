@@ -9,6 +9,34 @@ const GHOST_AGENT_ID = 'ghost-agent';
 const GHOST_MASK_PLACEHOLDER =
   'This Ghost Security reply is only fully visible to the member who used /ghost here. They can reveal it to everyone using the eye toggle on their view of this message.';
 
+const USER_GHOST_CMD_PLACEHOLDER =
+  '/ghost · only you see the full command. Tap the eye next to your message to show it to everyone in this chat.';
+
+function isUserGhostCommandText(text) {
+  return /^\s*\/(?:ghost|ghist)\b/i.test(String(text || ''));
+}
+
+function isUserGhostCommandRow(r) {
+  const sid = String(r.sender_id || '');
+  const gr =
+    typeof r.ghost_requester_id === 'string' && r.ghost_requester_id.trim().length >= 8
+      ? r.ghost_requester_id.trim()
+      : '';
+  return Boolean(sid && gr && sid === gr && isUserGhostCommandText(typeof r.text === 'string' ? r.text : ''));
+}
+
+/** When false, a single broadcast payload is enough; when true, per-socket viewer masking. */
+function messageNeedsPersonalizedReceiveEmit(row) {
+  if (!row) return false;
+  const ghostReq =
+    typeof row.ghost_requester_id === 'string' && row.ghost_requester_id.trim().length >= 8
+      ? row.ghost_requester_id.trim()
+      : null;
+  if (!ghostReq || Number(row.ghost_public || 0) === 1) return false;
+  if (row.sender_id === GHOST_AGENT_ID) return true;
+  return isUserGhostCommandRow(row);
+}
+
 function now() {
   return Date.now();
 }
@@ -82,7 +110,25 @@ async function markChatRead(userId, chatId) {
     `UPDATE chat_members SET last_read_at = ? WHERE chat_id = ? AND user_id = ?`,
     [t, chatId, userId]
   );
-  return r.rowCount > 0;
+  return { ok: r.rowCount > 0, readAt: t };
+}
+
+/** In a 1:1 private chat, the other member's `last_read_at` (for DM read receipts on your outgoing messages). */
+async function getDmPeerLastReadAt(viewerUserId, chatId) {
+  if (typeof viewerUserId !== 'string' || viewerUserId.length < 8) return null;
+  if (typeof chatId !== 'string' || !chatId) return null;
+  const pc = await one('SELECT user1_id, user2_id FROM private_chats WHERE chat_id = ?', [chatId]);
+  if (!pc) return null;
+  const u1 = String(pc.user1_id || '');
+  const u2 = String(pc.user2_id || '');
+  const peer = u1 === viewerUserId ? u2 : u2 === viewerUserId ? u1 : null;
+  if (!peer) return null;
+  const row = await one('SELECT last_read_at FROM chat_members WHERE chat_id = ? AND user_id = ?', [
+    chatId,
+    peer,
+  ]);
+  if (!row) return 0;
+  return Number(row.last_read_at) || 0;
 }
 
 async function isMember(userId, chatId) {
@@ -113,6 +159,22 @@ async function senderProfileForUser(userId) {
   };
 }
 
+async function supportThreadInfo(chatId) {
+  if (!chatId || typeof chatId !== 'string') return null;
+  const row = await one('SELECT chat_id, user_id FROM support_threads WHERE chat_id = ? LIMIT 1', [chatId]);
+  if (!row) return null;
+  return { chatId: String(row.chat_id), targetUserId: String(row.user_id) };
+}
+
+async function isAdminUser(userId) {
+  if (!userId || typeof userId !== 'string') return false;
+  const row = await one(
+    `SELECT 1 AS ok FROM user_roles WHERE user_id = ? AND role IN ('admin', 'superadmin') LIMIT 1`,
+    [userId]
+  );
+  return Boolean(row);
+}
+
 function formatVoiceDurationMs(durationMs) {
   const sec = Math.max(0, Math.round((durationMs || 0) / 1000));
   const m = Math.floor(sec / 60);
@@ -129,6 +191,16 @@ function parseStoredImageAlbum(text) {
     return urls.length >= 2 ? urls : null;
   } catch (_) {
     return null;
+  }
+}
+
+function parseImageStickerMeta(text) {
+  if (typeof text !== 'string' || !text.trim().startsWith('{')) return false;
+  try {
+    const j = JSON.parse(text);
+    return j && j.sticker === true;
+  } catch (_) {
+    return false;
   }
 }
 
@@ -154,12 +226,13 @@ async function buildReplySnapshotFromRow(row) {
   }
   if (r.type === 'image') {
     const album = parseStoredImageAlbum(r.text);
+    const isSticker = !album && parseImageStickerMeta(r.text);
     const thumb = r.thumbnail_url || (album && album[0]) || r.media_url;
     return {
       messageId,
       senderId,
       kind: 'image',
-      previewText: 'Photo',
+      previewText: isSticker ? 'Sticker' : 'Photo',
       ...namePart,
       ...(thumb ? { previewImageUri: thumb } : {}),
     };
@@ -260,7 +333,15 @@ async function rowToPayload(row, overlayNoForward = false, viewerUserId = null) 
     return tombstonePayload(r);
   }
   const replyPart = parseReplyFields(r);
-  const senderProfile = await senderProfileForUser(r.sender_id);
+  const senderKind = String(r.sender_kind || 'member').toLowerCase();
+  const senderProfile =
+    senderKind === 'support'
+      ? { senderDisplayName: 'Support', senderAvatarUrl: undefined }
+      : await senderProfileForUser(r.sender_id);
+  const supportAdminProfile =
+    senderKind === 'support' && typeof r.authored_by_user_id === 'string' && r.authored_by_user_id.trim()
+      ? await senderProfileForUser(r.authored_by_user_id)
+      : null;
   const showNoForward = Boolean(overlayNoForward) || Number(r.no_forward || 0) === 1;
   const base = {
     id: r.id,
@@ -269,6 +350,10 @@ async function rowToPayload(row, overlayNoForward = false, viewerUserId = null) 
     status: r.status,
     ...(senderProfile?.senderDisplayName ? { senderDisplayName: senderProfile.senderDisplayName } : {}),
     ...(senderProfile?.senderAvatarUrl ? { senderAvatarUrl: senderProfile.senderAvatarUrl } : {}),
+    ...(senderKind === 'support' ? { senderKind: 'support' } : {}),
+    ...(supportAdminProfile?.senderDisplayName
+      ? { supportAdminDisplayName: supportAdminProfile.senderDisplayName }
+      : {}),
     ...(showNoForward ? { noForward: true } : {}),
     ...replyPart,
   };
@@ -287,6 +372,7 @@ async function rowToPayload(row, overlayNoForward = false, viewerUserId = null) 
         : null;
     const ghostPub = Number(r.ghost_public || 0) === 1;
     const isGhostSender = r.sender_id === GHOST_AGENT_ID;
+    const userGhostCmd = isUserGhostCommandRow(r);
     let textOut = rawText;
     /** @type {boolean|undefined} */
     let ghostContentHidden;
@@ -294,11 +380,11 @@ async function rowToPayload(row, overlayNoForward = false, viewerUserId = null) 
     let ghostCanTogglePublic;
     /** @type {boolean|undefined} */
     let ghostPublicOut;
-    if (isGhostSender && ghostReq) {
+    if (ghostReq && (isGhostSender || userGhostCmd)) {
       const viewer = typeof viewerUserId === 'string' && viewerUserId.trim().length >= 8 ? viewerUserId.trim() : null;
       const canSeeFull = Boolean(viewer && (viewer === ghostReq || ghostPub));
       if (!canSeeFull) {
-        textOut = GHOST_MASK_PLACEHOLDER;
+        textOut = userGhostCmd ? USER_GHOST_CMD_PLACEHOLDER : GHOST_MASK_PLACEHOLDER;
         ghostContentHidden = true;
       } else {
         ghostPublicOut = ghostPub;
@@ -333,6 +419,7 @@ async function rowToPayload(row, overlayNoForward = false, viewerUserId = null) 
   }
   if (r.type === 'image') {
     const album = parseStoredImageAlbum(r.text);
+    const isSticker = !album && parseImageStickerMeta(r.text);
     const out = {
       ...base,
       kind: 'image',
@@ -340,6 +427,8 @@ async function rowToPayload(row, overlayNoForward = false, viewerUserId = null) 
       thumbnailUrl: r.thumbnail_url || undefined,
       width: r.width ?? undefined,
       height: r.height ?? undefined,
+      ...(r.mime_type && String(r.mime_type).trim() ? { mimeType: r.mime_type } : {}),
+      ...(isSticker ? { sticker: true } : {}),
     };
     if (album) {
       out.mediaUrls = album;
@@ -559,6 +648,13 @@ async function createMessage({ chatId, senderId, body }) {
   const createdAt = now();
   const status = 'sent';
   const rf = await resolveReplyForInsert(chatId, body.replyToMessageId);
+  const supportThread = await supportThreadInfo(chatId);
+  const adminSender = supportThread ? await isAdminUser(senderId) : false;
+  const senderKind = supportThread && adminSender ? 'support' : 'member';
+  const authoredByUserId = senderKind === 'support' ? senderId : null;
+  if (supportThread) {
+    await q('UPDATE support_threads SET updated_at = ? WHERE chat_id = ?', [createdAt, chatId]).catch(() => {});
+  }
 
   if (type === 'text') {
     const text = typeof body.text === 'string' ? body.text.trim().slice(0, 4000) : '';
@@ -567,19 +663,21 @@ async function createMessage({ chatId, senderId, body }) {
       err.code = 'BAD_REQUEST';
       throw err;
     }
+    const userGhostRequester =
+      senderId !== GHOST_AGENT_ID && isUserGhostCommandText(text) ? senderId : null;
     const ghostRequesterIdForInsert =
       senderId === GHOST_AGENT_ID &&
       typeof body.ghostRequesterId === 'string' &&
       body.ghostRequesterId.trim().length >= 8
         ? body.ghostRequesterId.trim()
-        : null;
+        : userGhostRequester;
     await q(
       `INSERT INTO messages (
         id, chat_id, sender_id, type, text, media_url, thumbnail_url,
         duration_ms, mime_type, width, height, inline_audio_base64, voice_transcript,
         client_upload_id, status, created_at, reply_to_message_id, reply_to_snapshot, no_forward,
-        ghost_requester_id, ghost_public
-      ) VALUES (?, ?, ?, 'text', ?, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, ?, ?, ?, ?, ?, ?, ?, 0)`,
+        ghost_requester_id, ghost_public, authored_by_user_id, sender_kind
+      ) VALUES (?, ?, ?, 'text', ?, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
       [
         id,
         chatId,
@@ -592,6 +690,8 @@ async function createMessage({ chatId, senderId, body }) {
         rf.reply_to_snapshot,
         nfBit,
         ghostRequesterIdForInsert,
+        authoredByUserId,
+        senderKind,
       ]
     );
     const overlay = await dmPrefsService.effectiveDisableSharing(chatId);
@@ -628,8 +728,8 @@ async function createMessage({ chatId, senderId, body }) {
         id, chat_id, sender_id, type, text, media_url, thumbnail_url,
         duration_ms, mime_type, width, height, inline_audio_base64, voice_transcript,
         client_upload_id, status, created_at, reply_to_message_id, reply_to_snapshot, no_forward,
-        ghost_requester_id, ghost_public
-      ) VALUES (?, ?, ?, 'voice', NULL, ?, NULL, ?, ?, NULL, NULL, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 0)`,
+        ghost_requester_id, ghost_public, authored_by_user_id, sender_kind
+      ) VALUES (?, ?, ?, 'voice', NULL, ?, NULL, ?, ?, NULL, NULL, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, ?, ?)`,
       [
         id,
         chatId,
@@ -645,6 +745,8 @@ async function createMessage({ chatId, senderId, body }) {
         rf.reply_to_message_id,
         rf.reply_to_snapshot,
         nfBit,
+        authoredByUserId,
+        senderKind,
       ]
     );
     const overlayV = await dmPrefsService.effectiveDisableSharing(chatId);
@@ -666,7 +768,15 @@ async function createMessage({ chatId, senderId, body }) {
       err.code = 'BAD_REQUEST';
       throw err;
     }
-    const albumText = album ? JSON.stringify({ imageAlbum: album }) : null;
+    const stickerBit =
+      !album &&
+      body &&
+      (body.sticker === true || body.sticker === 'true' || body.sticker === 1);
+    const textForRow = album
+      ? JSON.stringify({ imageAlbum: album })
+      : stickerBit
+        ? JSON.stringify({ sticker: true })
+        : null;
     const thumbnailUrl =
       typeof body.thumbnailUrl === 'string' ? body.thumbnailUrl.trim().slice(0, 2048) : null;
     const mimeType =
@@ -683,13 +793,13 @@ async function createMessage({ chatId, senderId, body }) {
         id, chat_id, sender_id, type, text, media_url, thumbnail_url,
         duration_ms, mime_type, width, height, inline_audio_base64, voice_transcript,
         client_upload_id, status, created_at, reply_to_message_id, reply_to_snapshot, no_forward,
-        ghost_requester_id, ghost_public
-      ) VALUES (?, ?, ?, 'image', ?, ?, ?, NULL, ?, ?, ?, NULL, NULL, ?, ?, ?, ?, ?, ?, ?, NULL, 0)`,
+        ghost_requester_id, ghost_public, authored_by_user_id, sender_kind
+      ) VALUES (?, ?, ?, 'image', ?, ?, ?, NULL, ?, ?, ?, NULL, NULL, ?, ?, ?, ?, ?, ?, NULL, 0, ?, ?)`,
       [
         id,
         chatId,
         senderId,
-        albumText,
+        textForRow,
         mediaUrl,
         thumbnailUrl,
         mimeType,
@@ -701,6 +811,8 @@ async function createMessage({ chatId, senderId, body }) {
         rf.reply_to_message_id,
         rf.reply_to_snapshot,
         nfBit,
+        authoredByUserId,
+        senderKind,
       ]
     );
     const overlayI = await dmPrefsService.effectiveDisableSharing(chatId);
@@ -734,8 +846,8 @@ async function createMessage({ chatId, senderId, body }) {
         id, chat_id, sender_id, type, text, media_url, thumbnail_url,
         duration_ms, mime_type, width, height, inline_audio_base64, voice_transcript,
         client_upload_id, status, created_at, reply_to_message_id, reply_to_snapshot, no_forward,
-        ghost_requester_id, ghost_public
-      ) VALUES (?, ?, ?, 'video', NULL, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?, ?, ?, ?, NULL, 0)`,
+        ghost_requester_id, ghost_public, authored_by_user_id, sender_kind
+      ) VALUES (?, ?, ?, 'video', NULL, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?, ?, ?, NULL, 0, ?, ?)`,
       [
         id,
         chatId,
@@ -752,6 +864,8 @@ async function createMessage({ chatId, senderId, body }) {
         rf.reply_to_message_id,
         rf.reply_to_snapshot,
         nfBit,
+        authoredByUserId,
+        senderKind,
       ]
     );
     const overlayVi = await dmPrefsService.effectiveDisableSharing(chatId);
@@ -777,7 +891,12 @@ async function deleteMessageForEveryone({ chatId, messageId, userId }) {
     err.code = 'NOT_FOUND';
     throw err;
   }
-  if (row.sender_id !== userId) {
+  const canDeleteAsSender = row.sender_id === userId;
+  const canDeleteAsSupportAuthor =
+    String(row.sender_kind || '').toLowerCase() === 'support' &&
+    typeof row.authored_by_user_id === 'string' &&
+    row.authored_by_user_id === userId;
+  if (!canDeleteAsSender && !canDeleteAsSupportAuthor) {
     const err = new Error('FORBIDDEN');
     err.code = 'FORBIDDEN';
     throw err;
@@ -903,6 +1022,72 @@ async function listUserSentMedia({ userId, kind = 'image', limit = 100 }) {
   });
 }
 
+/** Same field shape as drops `mapRow` for imageUrl/videoUrl + createdAt (profile "Shared Media" strip). */
+function mapMessageToProfileMediaItem(rowRaw) {
+  const row = nRow(rowRaw);
+  const isVid = String(row.type || '') === 'video';
+  const mediaUrl = String(row.media_url || '').trim();
+  const thumb = row.thumbnail_url ? String(row.thumbnail_url).trim() : '';
+  return {
+    id: `msg-${row.id}`,
+    source: 'message',
+    imageUrl: isVid ? (thumb || null) : (mediaUrl || null),
+    videoUrl: isVid ? (mediaUrl || null) : null,
+    text: null,
+    createdAt: Number(row.created_at || 0),
+  };
+}
+
+/**
+ * All image/video messages the user sent (any chat), for own profile shared media
+ * (complements public Drops, which are separate from chat uploads).
+ */
+async function listOwnSentMessageMediaForProfile({ userId, limit = 40 } = {}) {
+  const uid = String(userId || '').trim();
+  if (!uid) return [];
+  const lim = Math.min(80, Math.max(1, Number(limit) || 40));
+  const rows = await many(
+    `SELECT id, type, media_url, thumbnail_url, created_at
+       FROM messages
+      WHERE sender_id = ?
+        AND type IN ('image', 'video')
+        AND deleted_at IS NULL
+        AND media_url IS NOT NULL
+      ORDER BY created_at DESC
+      LIMIT ?`,
+    [uid, lim]
+  );
+  return rows.map((row) => mapMessageToProfileMediaItem(row));
+}
+
+/**
+ * Image/video messages in the 1:1 DM between the viewer and this profile (when it exists),
+ * for "Shared Media" on someone else's profile.
+ */
+async function listDmSharedMediaBetweenUsers({ viewerUserId, peerUserId, limit = 40 } = {}) {
+  const a = String(viewerUserId || '').trim();
+  const b = String(peerUserId || '').trim();
+  if (!a || !b || a === b) return [];
+  const [u1, u2] = a < b ? [a, b] : [b, a];
+  const pc = await one('SELECT chat_id FROM private_chats WHERE user1_id = ? AND user2_id = ?', [u1, u2]);
+  if (!pc || !pc.chat_id) return [];
+  const chatId = String(pc.chat_id);
+  if (!(await isMember(a, chatId))) return [];
+  const lim = Math.min(80, Math.max(1, Number(limit) || 40));
+  const rows = await many(
+    `SELECT id, type, media_url, thumbnail_url, created_at
+       FROM messages
+      WHERE chat_id = ?
+        AND type IN ('image', 'video')
+        AND deleted_at IS NULL
+        AND media_url IS NOT NULL
+      ORDER BY created_at DESC
+      LIMIT ?`,
+    [chatId, lim]
+  );
+  return rows.map((row) => mapMessageToProfileMediaItem(row));
+}
+
 async function permanentlyDeleteUserMedia({ userId, messageId }) {
   const row = nRow(await one('SELECT * FROM messages WHERE id = ? LIMIT 1', [messageId]));
   if (!row) {
@@ -941,15 +1126,18 @@ async function setGhostMessagePublic({ chatId, messageId, userId, ghostPublic })
     err.code = 'NOT_FOUND';
     throw err;
   }
-  if (row.sender_id !== GHOST_AGENT_ID) {
-    const err = new Error('NOT_FOUND');
-    err.code = 'NOT_FOUND';
-    throw err;
-  }
   const ghostReq =
     typeof row.ghost_requester_id === 'string' && row.ghost_requester_id.trim().length >= 8
       ? row.ghost_requester_id.trim()
       : null;
+  const textRow = typeof row.text === 'string' ? row.text : '';
+  const isAgentGhost = row.sender_id === GHOST_AGENT_ID;
+  const isUserGhostCmd = row.sender_id === userId && ghostReq === userId && isUserGhostCommandText(textRow);
+  if (!isAgentGhost && !isUserGhostCmd) {
+    const err = new Error('NOT_FOUND');
+    err.code = 'NOT_FOUND';
+    throw err;
+  }
   if (!ghostReq || ghostReq !== userId) {
     const err = new Error('FORBIDDEN');
     err.code = 'FORBIDDEN';
@@ -970,10 +1158,7 @@ async function emitReceiveMessageToChatSockets(io, chatId, messageId) {
   const row = nRow(await one('SELECT * FROM messages WHERE id = ? AND chat_id = ?', [messageId, chatId]));
   if (!row) return;
   const overlay = await dmPrefsService.effectiveDisableSharing(chatId);
-  const needsPersonal =
-    row.sender_id === GHOST_AGENT_ID &&
-    typeof row.ghost_requester_id === 'string' &&
-    row.ghost_requester_id.trim().length >= 8;
+  const needsPersonal = messageNeedsPersonalizedReceiveEmit(row);
   if (!needsPersonal) {
     const payload = await rowToPayload(row, overlay, null);
     if (payload) io.to(`chat:${chatId}`).emit('receive_message', payload);
@@ -1028,6 +1213,7 @@ module.exports = {
   bootstrapSession,
   isMember,
   markChatRead,
+  getDmPeerLastReadAt,
   listMessages,
   createMessage,
   createPollMessage,
@@ -1037,6 +1223,8 @@ module.exports = {
   setGhostMessagePublic,
   emitReceiveMessageToChatSockets,
   listUserSentMedia,
+  listOwnSentMessageMediaForProfile,
+  listDmSharedMediaBetweenUsers,
   summarizeUserStorageInChat,
   permanentlyDeleteUserMedia,
   cleanupExpiredMessages,

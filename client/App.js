@@ -10,7 +10,7 @@ import {
   parseProfileShareRoute,
   parseProfileUserRoute,
   parseReportUserRoute,
-  parseShellTabPath,
+  parseShellTabFromAnyPath,
   profilePathForUserId,
   profileSharePathForUserId,
   readInitialChatRoute,
@@ -53,7 +53,7 @@ function replaceShellTabPathFromStore() {
 
 function syncShellTabFromLocationUrl() {
   if (Platform.OS !== 'web' || typeof window === 'undefined') return false;
-  const tab = parseShellTabPath(window.location.pathname);
+  const tab = parseShellTabFromAnyPath(window.location.pathname);
   if (!tab) return false;
   setActiveTab(tab);
   return true;
@@ -64,6 +64,98 @@ function webAuthPhaseForPath() {
   const pathname = (window.location.pathname || '/').replace(/\/$/, '').toLowerCase();
   if (pathname === '/login' || pathname === '/signup' || pathname === '/register') return 'auth';
   return 'auth';
+}
+
+const ADMIN_TABS = new Set(['dashboard', 'reports', 'users', 'content', 'circles', 'web', 'audit']);
+/** /admin/web/{id} — download editor slugs (release + per-platform) and CMS pages */
+const ADMIN_WEB_STATIC = new Set(['release', 'web', 'ios', 'android', 'windows', 'macos', 'apk', 'pricing', 'faq', 'team', 'agents']);
+const ADMIN_USERS_STATIC = new Set([
+  'dashboard',
+  'create',
+  'directory',
+  'banned',
+  'paid',
+  'free',
+  'flagged',
+  'help',
+]);
+
+function parseAdminRoute(pathname) {
+  const base = {
+    tab: 'dashboard',
+    circleId: null,
+    usersSection: 'dashboard',
+    userId: null,
+    webSection: 'release',
+    webPostSlug: null,
+  };
+  if (typeof pathname !== 'string') return base;
+  const p = pathname.replace(/\/+$/, '').toLowerCase();
+  if (p === '/admin') return base;
+  if (!p.startsWith('/admin/')) return base;
+  const segs = p.slice('/admin/'.length).split('/').filter(Boolean);
+  const tab = ADMIN_TABS.has(segs[0]) ? segs[0] : 'dashboard';
+  const circleId = tab === 'circles' && segs[1] ? decodeURIComponent(segs[1]) : null;
+  let usersSection = 'dashboard';
+  let userId = null;
+  if (tab === 'users') {
+    const s = segs[1] || 'dashboard';
+    if (ADMIN_USERS_STATIC.has(s)) {
+      usersSection = s;
+      userId = null;
+    } else {
+      usersSection = 'user';
+      userId = decodeURIComponent(segs[1]);
+    }
+  }
+  let webSection = 'release';
+  let webPostSlug = null;
+  if (tab === 'web') {
+    const w1 = segs[1];
+    if (!w1) {
+      webSection = 'release';
+    } else if (w1 === 'posts') {
+      const w2 = segs[2];
+      if (w2 === 'new') {
+        webSection = 'postNew';
+      } else if (w2) {
+        webSection = 'postEdit';
+        webPostSlug = decodeURIComponent(w2);
+      } else {
+        webSection = 'posts';
+      }
+    } else if (ADMIN_WEB_STATIC.has(w1)) {
+      webSection = w1;
+    } else {
+      webSection = 'release';
+    }
+  }
+  return { tab, circleId, usersSection, userId, webSection, webPostSlug };
+}
+
+function adminPathForTab(tab, circleId = null, usersSection = 'dashboard', userId = null, webSection = 'release', webPostSlug = null) {
+  const safe = ADMIN_TABS.has(String(tab || '').toLowerCase()) ? String(tab).toLowerCase() : 'dashboard';
+  if (safe === 'circles' && circleId) return `/admin/circles/${encodeURIComponent(String(circleId))}`;
+  if (safe === 'users') {
+    if (usersSection === 'user' && userId) return `/admin/users/${encodeURIComponent(String(userId))}`;
+    if (usersSection === 'create') return '/admin/users/create';
+    if (usersSection === 'directory') return '/admin/users/directory';
+    if (usersSection === 'banned') return '/admin/users/banned';
+    if (usersSection === 'paid') return '/admin/users/paid';
+    if (usersSection === 'free') return '/admin/users/free';
+    if (usersSection === 'flagged') return '/admin/users/flagged';
+    if (usersSection === 'help') return '/admin/users/help';
+    return '/admin/users/dashboard';
+  }
+  if (safe === 'web') {
+    const ws = String(webSection || 'release').toLowerCase();
+    if (ws === 'postnew') return '/admin/web/posts/new';
+    if (ws === 'postedit' && webPostSlug) return `/admin/web/posts/${encodeURIComponent(String(webPostSlug))}`;
+    if (ws === 'posts') return '/admin/web/posts';
+    if (ADMIN_WEB_STATIC.has(ws)) return `/admin/web/${ws}`;
+    return '/admin/web/release';
+  }
+  return `/admin/${safe}`;
 }
 
 class RootErrorBoundary extends React.Component {
@@ -97,6 +189,12 @@ class RootErrorBoundary extends React.Component {
 export default function App() {
   const [launchOverlayVisible, setLaunchOverlayVisible] = useState(false);
   const [phase, setPhase] = useState(() => webAuthPhaseForPath());
+  const [adminRoute, setAdminRoute] = useState(() => {
+    if (Platform.OS !== 'web' || typeof window === 'undefined') {
+      return { tab: 'dashboard', circleId: null, usersSection: 'dashboard', userId: null, webSection: 'release', webPostSlug: null };
+    }
+    return parseAdminRoute(window.location.pathname);
+  });
   const [themeMode, setThemeMode] = useState('system');
   const systemColorScheme = useColorScheme();
   const [chatRoute, setChatRoute] = useState(() => readInitialChatRoute());
@@ -182,6 +280,11 @@ export default function App() {
   const onWebAuthenticated = useCallback(() => {
     if (Platform.OS === 'web' && typeof window !== 'undefined') {
       const pathname = window.location.pathname;
+      if (pathname === '/admin' || pathname.startsWith('/admin/')) {
+        setAdminRoute(parseAdminRoute(pathname));
+        setPhase('admin');
+        return;
+      }
       const shareId = parseProfileShareRoute(pathname);
       if (shareId) {
         profileExitRef.current = { type: 'home' };
@@ -206,7 +309,7 @@ export default function App() {
         setPhase('profile');
         return;
       }
-      const shellTabAuth = parseShellTabPath(pathname);
+      const shellTabAuth = parseShellTabFromAnyPath(pathname);
       if (shellTabAuth) setActiveTab(shellTabAuth);
     }
     setPhase('home');
@@ -236,6 +339,11 @@ export default function App() {
           });
           const pathnameBoot =
             Platform.OS === 'web' && typeof window !== 'undefined' ? window.location.pathname : '';
+          if (pathnameBoot === '/admin' || pathnameBoot.startsWith('/admin/')) {
+            setAdminRoute(parseAdminRoute(pathnameBoot));
+            setPhase('admin');
+            return;
+          }
           const shareIdBoot = pathnameBoot ? parseProfileShareRoute(pathnameBoot) : null;
           if (shareIdBoot) {
             profileExitRef.current = { type: 'home' };
@@ -277,6 +385,11 @@ export default function App() {
         if (getMemoryAccessToken()) {
           const pathnameBoot2 =
             Platform.OS === 'web' && typeof window !== 'undefined' ? window.location.pathname : '';
+          if (pathnameBoot2 === '/admin' || pathnameBoot2.startsWith('/admin/')) {
+            setAdminRoute(parseAdminRoute(pathnameBoot2));
+            setPhase('admin');
+            return;
+          }
           const shareIdBoot2 = pathnameBoot2 ? parseProfileShareRoute(pathnameBoot2) : null;
           if (shareIdBoot2) {
             profileExitRef.current = { type: 'home' };
@@ -321,6 +434,11 @@ export default function App() {
         if (getMemoryAccessToken()) {
           const pathnameErr =
             Platform.OS === 'web' && typeof window !== 'undefined' ? window.location.pathname : '';
+          if (pathnameErr === '/admin' || pathnameErr.startsWith('/admin/')) {
+            setAdminRoute(parseAdminRoute(pathnameErr));
+            setPhase('admin');
+            return;
+          }
           const shareIdErr = pathnameErr ? parseProfileShareRoute(pathnameErr) : null;
           if (shareIdErr) {
             profileExitRef.current = { type: 'home' };
@@ -408,6 +526,11 @@ export default function App() {
     if (Platform.OS !== 'web' || typeof window === 'undefined') return undefined;
     const onPop = () => {
       const pathname = window.location.pathname;
+      if (pathname === '/admin' || pathname.startsWith('/admin/')) {
+        setAdminRoute(parseAdminRoute(pathname));
+        setPhase('admin');
+        return;
+      }
       const shareId = parseProfileShareRoute(pathname);
       if (shareId) {
         setProfileShareUserId(shareId);
@@ -433,7 +556,7 @@ export default function App() {
         return;
       }
       setProfileUserId(null);
-      const shellPop = parseShellTabPath(pathname);
+      const shellPop = parseShellTabFromAnyPath(pathname);
       if (shellPop) {
         setActiveTab(shellPop);
         setHasExplicitChatRoute(false);
@@ -772,6 +895,50 @@ export default function App() {
         />
       </ShellThemeProvider>
     );
+  } else if (phase === 'admin') {
+    const AdminWebDashboardScreen = require('./screens/admin/AdminWebDashboardScreen').default;
+    inner = (
+      <ShellThemeProvider mode={resolvedThemeMode} onToggleTheme={toggleTheme} onSetMode={setShellMode}>
+        <AdminWebDashboardScreen
+          routeTab={adminRoute.tab}
+          routeCircleId={adminRoute.circleId}
+          routeUsersSection={adminRoute.usersSection}
+          routeUserId={adminRoute.userId}
+          routeWebSection={adminRoute.webSection}
+          routeWebPostSlug={adminRoute.webPostSlug}
+          onRouteTabChange={(
+            nextTab,
+            nextCircleId = null,
+            nextUsersSection = 'dashboard',
+            nextUserId = null,
+            nextWebSection = 'release',
+            nextWebPostSlug = null
+          ) => {
+            const next = {
+              tab: ADMIN_TABS.has(String(nextTab || '').toLowerCase()) ? String(nextTab).toLowerCase() : 'dashboard',
+              circleId: nextCircleId || null,
+              usersSection: nextUsersSection || 'dashboard',
+              userId: nextUserId || null,
+              webSection: String(nextWebSection || 'release').toLowerCase(),
+              webPostSlug: nextWebPostSlug || null,
+            };
+            setAdminRoute(next);
+            if (Platform.OS === 'web' && typeof window !== 'undefined') {
+              pushWebPath(
+                adminPathForTab(next.tab, next.circleId, next.usersSection, next.userId, next.webSection, next.webPostSlug)
+              );
+            }
+          }}
+          darkMode={resolvedThemeMode === 'dark'}
+          onExit={() => {
+            if (Platform.OS === 'web' && typeof window !== 'undefined') {
+              pushShellTabPathFromStore();
+            }
+            setPhase('home');
+          }}
+        />
+      </ShellThemeProvider>
+    );
   }
 
   return (
@@ -791,7 +958,7 @@ export default function App() {
 const styles = StyleSheet.create({
   root: {
     flex: 1,
-    backgroundColor: '#0f172a',
+    backgroundColor: '#eef2f7',
     ...(Platform.OS === 'web'
       ? {
           minHeight: '100vh',

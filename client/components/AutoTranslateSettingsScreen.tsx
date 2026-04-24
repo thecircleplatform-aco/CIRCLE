@@ -117,7 +117,7 @@ const styles = StyleSheet.create({
   rowTitle: { fontSize: 16, fontWeight: '700', letterSpacing: -0.2 },
   rowSub: { marginTop: 3, fontSize: 13, fontWeight: '500', lineHeight: 18 },
   card: {
-    borderRadius: 16,
+    borderRadius: 10,
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: 'rgba(148, 163, 184, 0.36)',
     backgroundColor: '#ffffff',

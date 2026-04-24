@@ -1,0 +1,134 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import { ActivityIndicator, Alert, Pressable, Text, TextInput, View } from 'react-native';
+import type { AdminAgentPrompts } from '../../../lib/adminApi';
+import { fetchAdminAgentPrompts, updateAdminAgentPrompts } from '../../../lib/adminApi';
+import { webStyles as styles } from './adminWebSharedStyles';
+
+type Colors = {
+  card: string;
+  cardSoft: string;
+  text: string;
+  muted: string;
+  border: string;
+  accent: string;
+  neutralBtn: string;
+};
+
+type Props = {
+  colors: Colors;
+  sessionUserId: string | null;
+  refreshTick: number | null;
+  withRefresh: (fn: () => Promise<void>) => Promise<void>;
+};
+
+export default function AdminWebAgentsScreen({ colors, sessionUserId, refreshTick, withRefresh }: Props) {
+  const [eddie, setEddie] = useState('');
+  const [ghost, setGhost] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [dirty, setDirty] = useState(false);
+
+  const load = useCallback(async () => {
+    if (!sessionUserId) {
+      setEddie('');
+      setGhost('');
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
+    try {
+      const next = await fetchAdminAgentPrompts(sessionUserId);
+      setEddie(next.eddieSystemPrompt);
+      setGhost(next.ghostSystemPrompt);
+      setDirty(false);
+    } catch (e) {
+      Alert.alert('Load failed', e instanceof Error ? e.message : String(e));
+    } finally {
+      setLoading(false);
+    }
+  }, [sessionUserId]);
+
+  useEffect(() => {
+    void load();
+  }, [load, refreshTick]);
+
+  if (loading) {
+    return (
+      <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border, padding: 24 }]}>
+        <ActivityIndicator color={colors.accent} />
+      </View>
+    );
+  }
+
+  return (
+    <View style={styles.stack}>
+      <View style={[styles.quickActionBar, { backgroundColor: colors.card, borderColor: colors.border }]}>
+        <Text style={[styles.panelLabel, { color: colors.muted }]}>Eddie & Ghost system prompts</Text>
+        <Text style={[styles.small, { color: colors.muted }]}>
+          Overrides the default in-app agent instructions. If your text does not include CHART_JSON, the server appends chart
+          formatting rules automatically. Clear both fields and save to use built-in defaults.
+        </Text>
+        <View style={styles.actionsWrap}>
+          <Pressable
+            style={[styles.smallAction, { backgroundColor: colors.neutralBtn }]}
+            onPress={() => {
+              setEddie('');
+              setGhost('');
+              setDirty(true);
+            }}
+          >
+            <Text style={styles.actionText}>Clear fields</Text>
+          </Pressable>
+          <Pressable
+            style={[styles.smallAction, { backgroundColor: colors.accent }]}
+            onPress={() =>
+              sessionUserId
+                ? void withRefresh(async () => {
+                    const next = await updateAdminAgentPrompts(sessionUserId, {
+                      eddieSystemPrompt: eddie,
+                      ghostSystemPrompt: ghost,
+                    });
+                    setEddie(next.eddieSystemPrompt);
+                    setGhost(next.ghostSystemPrompt);
+                    setDirty(false);
+                    Alert.alert('Saved', 'Agent prompts updated.');
+                  })
+                : undefined
+            }
+          >
+            <Text style={styles.actionText}>{dirty ? 'Save prompts' : 'Saved'}</Text>
+          </Pressable>
+        </View>
+      </View>
+
+      <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
+        <Text style={[styles.sectionTitle, { color: colors.text }]}>Eddie (/eddie)</Text>
+        <TextInput
+          placeholder="Custom system prompt prefix…"
+          placeholderTextColor={colors.muted}
+          value={eddie}
+          onChangeText={(v) => {
+            setEddie(v);
+            setDirty(true);
+          }}
+          multiline
+          style={[styles.input, { color: colors.text, backgroundColor: colors.cardSoft, borderColor: colors.border, minHeight: 160, textAlignVertical: 'top' }]}
+        />
+      </View>
+
+      <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
+        <Text style={[styles.sectionTitle, { color: colors.text }]}>Ghost (/ghost)</Text>
+        <TextInput
+          placeholder="Custom system prompt prefix…"
+          placeholderTextColor={colors.muted}
+          value={ghost}
+          onChangeText={(v) => {
+            setGhost(v);
+            setDirty(true);
+          }}
+          multiline
+          style={[styles.input, { color: colors.text, backgroundColor: colors.cardSoft, borderColor: colors.border, minHeight: 160, textAlignVertical: 'top' }]}
+        />
+      </View>
+    </View>
+  );
+}

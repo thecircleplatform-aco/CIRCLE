@@ -33,6 +33,8 @@ const OVERRIDES: Record<string, string> = {
   cannot_ring_self: 'You cannot call yourself.',
   empty_body: 'Nothing to send.',
   proxy_upload_failed: 'Upload failed. Please try again.',
+  cms_ai_disabled: 'Blog AI is off until the server has a valid DEEPSEEK_API_KEY (same as translation).',
+  cms_ai_bad_key: 'The DeepSeek API key on the server is invalid. Update DEEPSEEK_API_KEY and redeploy.',
   invalid_or_expired_upload_token: 'Upload link expired or invalid. Please try again.',
   dm_prefs_missing: 'Chat preferences were missing from the server response. Please try again.',
 };

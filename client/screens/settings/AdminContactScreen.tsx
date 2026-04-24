@@ -79,12 +79,12 @@ const styles = StyleSheet.create({
     paddingVertical: 8,
     paddingHorizontal: 8,
   },
-  iconBtn: { padding: 10, borderRadius: 12 },
+  iconBtn: { padding: 10, borderRadius: 8 },
   title: { flex: 1, textAlign: 'center', fontWeight: '900', fontSize: 17 },
   spacer: { width: 42 },
   content: { padding: 16, paddingBottom: 40 },
   card: {
-    borderRadius: 14,
+    borderRadius: 8,
     borderWidth: 1,
     padding: 14,
   },
@@ -92,7 +92,7 @@ const styles = StyleSheet.create({
   iconBubble: {
     width: 38,
     height: 38,
-    borderRadius: 12,
+    borderRadius: 8,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -104,7 +104,7 @@ const styles = StyleSheet.create({
   infoText: { fontSize: 13, fontWeight: '600', flex: 1 },
   liveChatBtn: {
     marginTop: 10,
-    borderRadius: 11,
+    borderRadius: 7,
     paddingVertical: 12,
     paddingHorizontal: 12,
     flexDirection: 'row',

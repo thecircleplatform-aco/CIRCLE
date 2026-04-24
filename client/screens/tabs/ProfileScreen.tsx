@@ -34,8 +34,7 @@ import {
 } from '../../lib/accountCenterApi';
 import { useAuthStore, setAuthSession } from '../../hooks/useAuthStore';
 import { loadStoredAuth, saveAuthBundle } from '../../lib/circleSession';
-import { APP_UI_STAMP } from '../../lib/appUiStamp';
-import { compressAndUploadPickedImage } from '../../lib/imageSend';
+import { compressAndUploadPickedImage, pickImageAsset } from '../../lib/imageSend';
 import type { AppUiLang } from '../../lib/appUiLang';
 import { appUiLangToTranslationTarget } from '../../lib/appUiLang';
 import { clearAppCacheData, fetchSentMedia, permanentlyDeleteSentMedia, type SentMediaItem } from '../../lib/storageManagerApi';
@@ -47,8 +46,11 @@ import NotificationsScreen from '../settings/NotificationsScreen';
 import AccountCenterScreen from '../settings/AccountCenterScreen';
 import AdminContactScreen from '../settings/AdminContactScreen';
 import AdminModerationReportsScreen from '../AdminModerationReportsScreen';
+import PrivacyPolicyScreen from '../PrivacyPolicyScreen';
 import { fetchAdminMe } from '../../lib/adminApi';
 import { humanizeCircleFetchError } from '../../lib/circleNetworkError';
+import { CIRCLE_PUBLIC_PRIVACY_POLICY_URL } from '../../lib/circlePublicLinks';
+import { SAVED_DROPS_PATH } from '../../lib/chatRoute';
 
 type Props = { onSignOut: () => void; onOpenAdminLiveChat: () => void };
 
@@ -60,10 +62,30 @@ type Page =
   | 'notifications'
   | 'account'
   | 'adminContact'
-  | 'adminModeration';
+  | 'adminModeration'
+  | 'privacyPolicy';
 
 const SQUIRCLE = 40;
-const S_RADIUS = 12;
+const S_RADIUS = 8;
+const YOU_ROOT_PATH = '/you';
+const LEGACY_SAVED_DROPS_PATH = '/you/saveddrops';
+
+function normalizeWebPath(pathname: string): string {
+  return String(pathname || '/').replace(/\/+$/, '').toLowerCase() || '/';
+}
+
+function parseYouSubPage(pathname: string): Extract<Page, 'home' | 'saved'> | null {
+  const path = normalizeWebPath(pathname);
+  if (path === SAVED_DROPS_PATH || path === LEGACY_SAVED_DROPS_PATH) return 'saved';
+  if (path === YOU_ROOT_PATH) return 'home';
+  return null;
+}
+
+function pushYouPath(pathname: string) {
+  if (Platform.OS !== 'web' || typeof window === 'undefined') return;
+  if (window.location.pathname === pathname) return;
+  window.history.pushState({}, '', pathname);
+}
 
 function cardShadowStyle(t: ShellTheme) {
   if (t.mode === 'dark') return {};
@@ -186,6 +208,32 @@ export default function ProfileScreen({ onSignOut, onOpenAdminLiveChat }: Props)
     }
   }, [userId, t]);
 
+  useEffect(() => {
+    if (Platform.OS !== 'web' || typeof window === 'undefined') return;
+    const initialPage = parseYouSubPage(window.location.pathname);
+    if (initialPage === 'saved') {
+      setPage('saved');
+      void loadSaved();
+    }
+  }, [loadSaved]);
+
+  useEffect(() => {
+    if (Platform.OS !== 'web' || typeof window === 'undefined') return undefined;
+    const onPop = () => {
+      const next = parseYouSubPage(window.location.pathname);
+      if (next === 'saved') {
+        setPage('saved');
+        void loadSaved();
+        return;
+      }
+      if (next === 'home' && page === 'saved') {
+        setPage('home');
+      }
+    };
+    window.addEventListener('popstate', onPop);
+    return () => window.removeEventListener('popstate', onPop);
+  }, [page, loadSaved]);
+
   const loadSessions = useCallback(async () => {
     if (!userId) return;
     setLoadingSessions(true);
@@ -302,6 +350,7 @@ export default function ProfileScreen({ onSignOut, onOpenAdminLiveChat }: Props)
         needsOnboarding: session.needsOnboarding,
         avatarUrl: next.avatarUrl ?? session.avatarUrl ?? null,
         gender: session.gender,
+        country: session.country ?? stored.country ?? null,
       });
       setAuthSession({
         ...session,
@@ -315,6 +364,49 @@ export default function ProfileScreen({ onSignOut, onOpenAdminLiveChat }: Props)
 
   const onChangeAvatar = useCallback(async () => {
     if (!userId || !snapshot) return;
+
+    const commitAvatarFromUri = async (uri: string, width: number, height: number) => {
+      const uploaded = await compressAndUploadPickedImage(uri, width, height);
+      const out = await updateAccountProfile(userId, {
+        displayName: snapshot.user.displayName,
+        bio: snapshot.user.bio || '',
+        avatarUrl: uploaded.publicUrl,
+        gender: snapshot.user.gender,
+        profileBannerUrl: snapshot.user.profileBannerUrl ?? null,
+        profileAccent: snapshot.user.profileAccent ?? null,
+        profileLocation: snapshot.user.profileLocation ?? '',
+        profileLanguages: snapshot.user.profileLanguages ?? '',
+        profileInterests: snapshot.user.profileInterests ?? '',
+        profilePurpose: snapshot.user.profilePurpose ?? '',
+        profileOccupation: snapshot.user.profileOccupation ?? '',
+        profileRelationship: snapshot.user.profileRelationship ?? '',
+        profileWebsite: snapshot.user.profileWebsite ?? '',
+      });
+      setSnapshot((prev) =>
+        prev
+          ? {
+              ...prev,
+              user: { ...prev.user, displayName: out.displayName, bio: out.bio, avatarUrl: out.avatarUrl },
+            }
+          : prev
+      );
+      await patchLocalSession({ displayName: out.displayName, avatarUrl: out.avatarUrl, bio: out.bio });
+    };
+
+    // Web: Alert.alert with action buttons is unreliable (non-blocking / missing UI). Open library like Settings.
+    if (Platform.OS === 'web') {
+      void (async () => {
+        try {
+          const picked = await pickImageAsset('library');
+          if (!picked) return;
+          await commitAvatarFromUri(picked.uri, picked.width, picked.height);
+        } catch (e) {
+          Alert.alert('Profile photo', e instanceof Error ? e.message : String(e));
+        }
+      })();
+      return;
+    }
+
     Alert.alert('Profile picture', 'Choose photo source', [
       {
         text: 'Camera',
@@ -329,31 +421,7 @@ export default function ProfileScreen({ onSignOut, onOpenAdminLiveChat }: Props)
             });
             if (result.canceled || !result.assets[0]) return;
             const a = result.assets[0];
-            const uploaded = await compressAndUploadPickedImage(a.uri, a.width || 512, a.height || 512);
-            const out = await updateAccountProfile(userId, {
-              displayName: snapshot.user.displayName,
-              bio: snapshot.user.bio || '',
-              avatarUrl: uploaded.publicUrl,
-              gender: snapshot.user.gender,
-              profileBannerUrl: snapshot.user.profileBannerUrl ?? null,
-              profileAccent: snapshot.user.profileAccent ?? null,
-              profileLocation: snapshot.user.profileLocation ?? '',
-              profileLanguages: snapshot.user.profileLanguages ?? '',
-              profileInterests: snapshot.user.profileInterests ?? '',
-              profilePurpose: snapshot.user.profilePurpose ?? '',
-              profileOccupation: snapshot.user.profileOccupation ?? '',
-              profileRelationship: snapshot.user.profileRelationship ?? '',
-              profileWebsite: snapshot.user.profileWebsite ?? '',
-            });
-            setSnapshot((prev) =>
-              prev
-                ? {
-                    ...prev,
-                    user: { ...prev.user, displayName: out.displayName, bio: out.bio, avatarUrl: out.avatarUrl },
-                  }
-                : prev
-            );
-            await patchLocalSession({ displayName: out.displayName, avatarUrl: out.avatarUrl, bio: out.bio });
+            await commitAvatarFromUri(a.uri, a.width || 512, a.height || 512);
           })().catch((e) => Alert.alert('Profile photo', e instanceof Error ? e.message : String(e)));
         },
       },
@@ -371,31 +439,7 @@ export default function ProfileScreen({ onSignOut, onOpenAdminLiveChat }: Props)
             });
             if (result.canceled || !result.assets[0]) return;
             const a = result.assets[0];
-            const uploaded = await compressAndUploadPickedImage(a.uri, a.width || 512, a.height || 512);
-            const out = await updateAccountProfile(userId, {
-              displayName: snapshot.user.displayName,
-              bio: snapshot.user.bio || '',
-              avatarUrl: uploaded.publicUrl,
-              gender: snapshot.user.gender,
-              profileBannerUrl: snapshot.user.profileBannerUrl ?? null,
-              profileAccent: snapshot.user.profileAccent ?? null,
-              profileLocation: snapshot.user.profileLocation ?? '',
-              profileLanguages: snapshot.user.profileLanguages ?? '',
-              profileInterests: snapshot.user.profileInterests ?? '',
-              profilePurpose: snapshot.user.profilePurpose ?? '',
-              profileOccupation: snapshot.user.profileOccupation ?? '',
-              profileRelationship: snapshot.user.profileRelationship ?? '',
-              profileWebsite: snapshot.user.profileWebsite ?? '',
-            });
-            setSnapshot((prev) =>
-              prev
-                ? {
-                    ...prev,
-                    user: { ...prev.user, displayName: out.displayName, bio: out.bio, avatarUrl: out.avatarUrl },
-                  }
-                : prev
-            );
-            await patchLocalSession({ displayName: out.displayName, avatarUrl: out.avatarUrl, bio: out.bio });
+            await commitAvatarFromUri(a.uri, a.width || 512, a.height || 512);
           })().catch((e) => Alert.alert('Profile photo', e instanceof Error ? e.message : String(e)));
         },
       },
@@ -455,7 +499,6 @@ export default function ProfileScreen({ onSignOut, onOpenAdminLiveChat }: Props)
     return (
       <ScrollView style={{ flex: 1, backgroundColor: theme.bg }} contentContainerStyle={styles.wrap}>
         <Text style={[styles.title, { color: theme.profileTitle }]}>{t('profile.title')}</Text>
-        <Text style={[styles.sub, { color: theme.profileSub }]}>{t('profile.sub')}</Text>
         {loading ? <Text style={[styles.note, { color: theme.profileNote }]}>{t('profile.loading')}</Text> : null}
         {error ? (
           <Text
@@ -473,6 +516,10 @@ export default function ProfileScreen({ onSignOut, onOpenAdminLiveChat }: Props)
         ) : null}
       </ScrollView>
     );
+  }
+
+  if (page === 'privacyPolicy') {
+    return <PrivacyPolicyScreen onBack={() => setPage('home')} theme={theme} />;
   }
 
   if (page === 'edit') {
@@ -531,7 +578,10 @@ export default function ProfileScreen({ onSignOut, onOpenAdminLiveChat }: Props)
   if (page === 'saved') {
     return (
       <SavedDropsScreen
-        onBack={() => setPage('home')}
+        onBack={() => {
+          pushYouPath(YOU_ROOT_PATH);
+          setPage('home');
+        }}
         loading={savedLoading}
         error={savedError}
         items={savedDrops}
@@ -646,8 +696,6 @@ export default function ProfileScreen({ onSignOut, onOpenAdminLiveChat }: Props)
       }}
     >
       <Text style={[styles.title, { color: theme.profileTitle }]}>{t('profile.title')}</Text>
-      <Text style={[styles.sub, { color: theme.profileSub }]}>{t('profile.sub')}</Text>
-      <Text style={[styles.uiStamp, { color: theme.textMuted }]}>UI {APP_UI_STAMP} · You tab</Text>
 
       <Text style={[styles.sectionLabel, { color: theme.accent }]}>{t('profile.appearance')}</Text>
       <View style={cardShell}>
@@ -695,7 +743,10 @@ export default function ProfileScreen({ onSignOut, onOpenAdminLiveChat }: Props)
               pressed && { opacity: 0.92 },
             ]}
             onPress={() => {
-              if (item.id === 'saved') void loadSaved();
+              if (item.id === 'saved') {
+                pushYouPath(SAVED_DROPS_PATH);
+                void loadSaved();
+              }
               if (item.id === 'account') void loadSessions();
               setPage(item.id);
             }}
@@ -726,6 +777,8 @@ export default function ProfileScreen({ onSignOut, onOpenAdminLiveChat }: Props)
         onDataStorageNavigate={() => {
           scrollRef.current?.scrollTo({ y: Math.max(0, storageSectionY - 12), animated: true });
         }}
+        onPrivacyPolicyPress={() => setPage('privacyPolicy')}
+        privacyPolicySubtitleOverride={CIRCLE_PUBLIC_PRIVACY_POLICY_URL}
       />
 
       {isModerator ? (
@@ -859,14 +912,6 @@ export default function ProfileScreen({ onSignOut, onOpenAdminLiveChat }: Props)
 const styles = StyleSheet.create({
   wrap: { padding: 16, paddingBottom: 120, gap: 8 },
   title: { fontSize: 30, fontWeight: '900' },
-  sub: { fontSize: 14, fontWeight: '500', marginBottom: 4 },
-  uiStamp: {
-    fontSize: 11,
-    fontWeight: '700',
-    textAlign: 'center',
-    marginBottom: 8,
-    letterSpacing: 0.3,
-  },
   sectionLabel: {
     fontSize: 15,
     fontWeight: '700',
@@ -876,7 +921,7 @@ const styles = StyleSheet.create({
     letterSpacing: -0.2,
   },
   cardShell: {
-    borderRadius: 22,
+    borderRadius: 10,
     overflow: 'hidden',
     marginBottom: 14,
   },
@@ -892,7 +937,7 @@ const styles = StyleSheet.create({
   note: { fontWeight: '600' },
   error: {
     borderWidth: 1,
-    borderRadius: 10,
+    borderRadius: 7,
     padding: 10,
     fontWeight: '600',
   },
@@ -950,7 +995,7 @@ const styles = StyleSheet.create({
   mediaTile: {
     width: 84,
     height: 84,
-    borderRadius: 10,
+    borderRadius: 7,
     overflow: 'hidden',
     position: 'relative',
     backgroundColor: '#e2e8f0',
@@ -965,13 +1010,13 @@ const styles = StyleSheet.create({
     right: 5,
     width: 24,
     height: 24,
-    borderRadius: 12,
+    borderRadius: 8,
     alignItems: 'center',
     justifyContent: 'center',
   },
   signOutBtn: {
     marginTop: 8,
-    borderRadius: 18,
+    borderRadius: 10,
     alignItems: 'center',
     paddingVertical: 15,
     borderWidth: StyleSheet.hairlineWidth,

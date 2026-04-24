@@ -1,25 +1,23 @@
 import * as Clipboard from 'expo-clipboard';
+import { StatusBar } from 'expo-status-bar';
 import { ChevronLeft, Copy } from 'lucide-react-native';
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  ActivityIndicator,
-  Animated,
-  Alert,
-  Easing,
-  Platform,
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  Text,
-  View,
-} from 'react-native';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { ActivityIndicator, Alert, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import QRCode from 'react-native-qrcode-svg';
 
-import { BlurChrome } from '../components/ui/BlurChrome';
 import { fetchUserPublicProfileApi, type PublicUserProfile } from '../lib/circleSpacesApi';
 import { userProfileShareLink } from '../lib/circleShareLink';
 import { ensureSession } from '../lib/circleSession';
+
+const C = {
+  page: '#ffffff',
+  text: '#0f172a',
+  muted: '#64748b',
+  border: '#e2e8f0',
+  surface: '#ffffff',
+  inputTint: '#f8fafc',
+} as const;
 
 export type UserAccountShareScreenProps = {
   targetUserId: string;
@@ -27,47 +25,12 @@ export type UserAccountShareScreenProps = {
   onBack: () => void;
 };
 
-export default function UserAccountShareScreen({
-  targetUserId,
-  darkMode = false,
-  onBack,
-}: UserAccountShareScreenProps) {
-  const bg = '#060714';
-  const text = '#f5f7ff';
-  const muted = '#b8c1e8';
-  const border = 'rgba(146, 164, 255, 0.45)';
-  const surface = 'rgba(20, 24, 52, 0.86)';
-  const accent = '#45f2ff';
-
+export default function UserAccountShareScreen({ targetUserId, onBack }: UserAccountShareScreenProps) {
   const [profile, setProfile] = useState<PublicUserProfile | null>(null);
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState<string | null>(null);
-  const pulseAnim = useRef(new Animated.Value(0)).current;
 
   const shareUrl = useMemo(() => userProfileShareLink(targetUserId), [targetUserId]);
-
-  useEffect(() => {
-    const pulseLoop = Animated.loop(
-      Animated.sequence([
-        Animated.timing(pulseAnim, {
-          toValue: 1,
-          duration: 3000,
-          easing: Easing.inOut(Easing.cubic),
-          useNativeDriver: true,
-        }),
-        Animated.timing(pulseAnim, {
-          toValue: 0,
-          duration: 3000,
-          easing: Easing.inOut(Easing.cubic),
-          useNativeDriver: true,
-        }),
-      ]),
-    );
-    pulseLoop.start();
-    return () => {
-      pulseLoop.stop();
-    };
-  }, [pulseAnim]);
 
   useEffect(() => {
     let cancelled = false;
@@ -119,96 +82,69 @@ export default function UserAccountShareScreen({
   }, [displayName]);
 
   return (
-    <SafeAreaView style={[styles.safe, { backgroundColor: bg }]} edges={['top', 'left', 'right']}>
-      <View pointerEvents="none" style={styles.bgLayer}>
-        <View style={styles.neonBandTop} />
-        <View style={styles.neonBandBottom} />
-        <Animated.View
-          style={[
-            styles.neonBandCenter,
-            {
-              opacity: pulseAnim.interpolate({ inputRange: [0, 1], outputRange: [0.45, 0.85] }),
-              transform: [{ scale: pulseAnim.interpolate({ inputRange: [0, 1], outputRange: [0.98, 1.02] }) }],
-            },
-          ]}
-        />
-      </View>
-      <BlurChrome
-        intensity={48}
-        tint="dark"
-        style={[styles.header, { borderBottomColor: 'rgba(121, 92, 255, 0.6)' }]}
-      >
+    <SafeAreaView style={[styles.safe, { backgroundColor: C.page }]} edges={['top', 'left', 'right']}>
+      <StatusBar style="dark" />
+      <View style={[styles.header, { backgroundColor: C.page, borderBottomColor: C.border }]}>
         <Pressable
           onPress={onBack}
           hitSlop={12}
           accessibilityRole="button"
           accessibilityLabel="Go back"
-          style={({ pressed }) => [styles.backBtn, pressed && { opacity: 0.7 }]}
+          style={({ pressed }) => [styles.backBtn, pressed && { opacity: 0.6 }]}
         >
-          <ChevronLeft color={text} size={28} strokeWidth={2.2} />
+          <ChevronLeft color={C.text} size={28} strokeWidth={2.2} />
         </Pressable>
-        <Text style={[styles.headerTitle, { color: text }]} numberOfLines={1}>
+        <Text style={[styles.headerTitle, { color: C.text }]} numberOfLines={1}>
           Share profile
         </Text>
         <View style={styles.headerSpacer} />
-      </BlurChrome>
+      </View>
 
       <ScrollView contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false}>
         {loading ? (
           <View style={styles.center}>
-            <ActivityIndicator color={accent} size="large" />
+            <ActivityIndicator color="#334155" size="large" />
           </View>
         ) : err ? (
-          <Text style={[styles.err, { color: darkMode ? '#fecaca' : '#b91c1c' }]}>{err}</Text>
+          <Text style={styles.err}>{err}</Text>
         ) : (
           <>
-            <Text style={[styles.heroName, { color: text }]} numberOfLines={2}>
+            <Text style={[styles.heroName, { color: C.text }]} numberOfLines={2}>
               {displayName}
             </Text>
-            <Text style={[styles.heroHandle, { color: muted }]} numberOfLines={1}>
+            <Text style={[styles.heroHandle, { color: C.muted }]} numberOfLines={1}>
               @{handle}
             </Text>
 
-            <Text style={[styles.section, { color: muted }]}>Share pass</Text>
-            <BlurChrome
-              intensity={60}
-              tint="dark"
+            <Text style={[styles.section, { color: C.muted }]}>Share pass</Text>
+            <View
               style={[
                 styles.card,
-                {
-                  backgroundColor: surface,
-                  borderColor: border,
-                  transform: [
-                    { translateY: pulseAnim.interpolate({ inputRange: [0, 1], outputRange: [0, -4] }) },
-                    { scale: pulseAnim.interpolate({ inputRange: [0, 1], outputRange: [1, 1.015] }) },
-                  ],
-                },
+                { backgroundColor: C.surface, borderColor: C.border, ...Platform.select({ web: { boxShadow: '0 1px 3px rgba(0,0,0,0.08)' } }) },
               ]}
             >
-              <View style={styles.cardSheenTop} />
-              <View style={styles.cardSheenBottom} />
               <View style={styles.cardHead}>
-                <Text style={[styles.cardBrand, { color: '#cfd8ff' }]}>CIRCLE PASS</Text>
-                <View style={[styles.avatarBadge, { backgroundColor: 'rgba(122, 92, 255, 0.35)' }]}>
-                  <Text style={[styles.avatarBadgeText, { color: text }]}>{initials}</Text>
+                <Text style={[styles.cardBrand, { color: C.muted }]}>CIRCLE PASS</Text>
+                <View style={[styles.avatarBadge, { backgroundColor: C.inputTint, borderColor: C.border, borderWidth: 1 }]}>
+                  <Text style={[styles.avatarBadgeText, { color: C.text }]}>{initials}</Text>
                 </View>
               </View>
               <View style={styles.cardInfoRow}>
                 <View style={styles.cardInfoCol}>
-                  <Text style={[styles.cardLabel, { color: muted }]}>Name</Text>
-                  <Text style={[styles.cardValue, { color: text }]} numberOfLines={1}>
+                  <Text style={[styles.cardLabel, { color: C.muted }]}>Name</Text>
+                  <Text style={[styles.cardValue, { color: C.text }]} numberOfLines={1}>
                     {displayName}
                   </Text>
-                  <Text style={[styles.cardLabel, styles.cardLabelGap, { color: muted }]}>Circle ID</Text>
-                  <Text style={[styles.cardValue, { color: text }]} numberOfLines={1}>
+                  <Text style={[styles.cardLabel, styles.cardLabelGap, { color: C.muted }]}>Circle ID</Text>
+                  <Text style={[styles.cardValue, { color: C.text }]} numberOfLines={1}>
                     @{handle}
                   </Text>
                 </View>
-                <View style={[styles.qrWrap, { backgroundColor: '#f8fbff' }]}>
-                  <QRCode value={shareUrl} size={132} color="#171a34" backgroundColor="transparent" />
+                <View style={[styles.qrWrap, { backgroundColor: C.page, borderColor: C.border, borderWidth: 1 }]}>
+                  <QRCode value={shareUrl} size={132} color={C.text} backgroundColor="transparent" />
                 </View>
               </View>
-              <Text style={[styles.linkText, { color: text }]} selectable numberOfLines={2}>
+              <Text style={[styles.linkText, { color: C.text }]} selectable numberOfLines={2}>
                 {shareUrl}
               </Text>
               <Pressable
@@ -216,19 +152,19 @@ export default function UserAccountShareScreen({
                 style={({ pressed }) => [
                   styles.copyRow,
                   {
-                    backgroundColor: 'rgba(38, 48, 98, 0.78)',
-                    borderColor: border,
-                    opacity: pressed ? 0.84 : 1,
+                    backgroundColor: C.inputTint,
+                    borderColor: C.border,
+                    opacity: pressed ? 0.92 : 1,
                   },
                 ]}
               >
-                <Copy size={18} color={text} strokeWidth={2.2} />
-                <Text style={[styles.copyLabel, { color: text }]}>Copy profile link</Text>
+                <Copy size={18} color={C.text} strokeWidth={2.2} />
+                <Text style={[styles.copyLabel, { color: C.text }]}>Copy profile link</Text>
               </Pressable>
-              <Text style={[styles.qrHint, { color: muted }]}>
+              <Text style={[styles.qrHint, { color: C.muted }]}>
                 Scan to open this profile{profile?.isSelf ? ' (your account)' : ''}
               </Text>
-            </BlurChrome>
+            </View>
           </>
         )}
       </ScrollView>
@@ -237,45 +173,13 @@ export default function UserAccountShareScreen({
 }
 
 const styles = StyleSheet.create({
-  safe: { flex: 1, position: 'relative' },
-  bgLayer: {
-    ...StyleSheet.absoluteFillObject,
-    overflow: 'hidden',
-  },
-  neonBandTop: {
-    position: 'absolute',
-    top: -10,
-    left: -30,
-    right: -30,
-    height: 200,
-    backgroundColor: 'rgba(132, 0, 255, 0.24)',
-    transform: [{ rotate: '-4deg' }],
-  },
-  neonBandCenter: {
-    position: 'absolute',
-    top: 190,
-    left: -20,
-    right: -20,
-    height: 220,
-    backgroundColor: 'rgba(161, 86, 255, 0.2)',
-    transform: [{ rotate: '3deg' }],
-  },
-  neonBandBottom: {
-    position: 'absolute',
-    bottom: -40,
-    left: -20,
-    right: -20,
-    height: 260,
-    backgroundColor: 'rgba(69, 242, 255, 0.16)',
-    transform: [{ rotate: '-3deg' }],
-  },
+  safe: { flex: 1, backgroundColor: C.page },
   header: {
     flexDirection: 'row',
     alignItems: 'center',
     paddingHorizontal: 8,
     paddingVertical: 6,
     borderBottomWidth: 1,
-    backgroundColor: 'rgba(11, 14, 35, 0.62)',
   },
   backBtn: {
     paddingVertical: 4,
@@ -285,8 +189,8 @@ const styles = StyleSheet.create({
     flex: 1,
     textAlign: 'center',
     fontSize: 17,
-    fontWeight: '900',
-    letterSpacing: 0.4,
+    fontWeight: '800',
+    letterSpacing: 0.2,
   },
   headerSpacer: { width: 36 },
   scroll: {
@@ -302,6 +206,7 @@ const styles = StyleSheet.create({
     fontSize: 15,
     fontWeight: '600',
     textAlign: 'center',
+    color: '#b91c1c',
   },
   heroName: {
     fontSize: 30,
@@ -319,37 +224,24 @@ const styles = StyleSheet.create({
   section: {
     fontSize: 12,
     fontWeight: '800',
-    letterSpacing: 0.8,
+    letterSpacing: 0.6,
     marginBottom: 12,
     textTransform: 'uppercase',
   },
   card: {
-    borderRadius: 24,
+    borderRadius: 10,
     borderWidth: 1,
     padding: 18,
-    overflow: 'hidden',
-    backgroundColor: 'rgba(20, 24, 52, 0.55)',
-    shadowColor: '#a156ff',
-    shadowOpacity: 0.26,
-    shadowRadius: 22,
-    shadowOffset: { width: 0, height: 14 },
-    elevation: 8,
-  },
-  cardSheenTop: {
-    position: 'absolute',
-    top: 0,
-    left: 0,
-    right: 0,
-    height: 72,
-    backgroundColor: 'rgba(209, 180, 255, 0.1)',
-  },
-  cardSheenBottom: {
-    position: 'absolute',
-    bottom: -10,
-    left: 0,
-    right: 0,
-    height: 88,
-    backgroundColor: 'rgba(69, 242, 255, 0.08)',
+    ...Platform.select({
+      android: { elevation: 2 },
+      ios: {
+        shadowColor: '#000',
+        shadowOpacity: 0.06,
+        shadowRadius: 12,
+        shadowOffset: { width: 0, height: 4 },
+      },
+      default: {},
+    }),
   },
   cardHead: {
     flexDirection: 'row',
@@ -358,14 +250,14 @@ const styles = StyleSheet.create({
     marginBottom: 16,
   },
   cardBrand: {
-    fontSize: 14,
-    fontWeight: '900',
-    letterSpacing: 1,
+    fontSize: 13,
+    fontWeight: '800',
+    letterSpacing: 0.8,
   },
   avatarBadge: {
     width: 42,
     height: 42,
-    borderRadius: 21,
+    borderRadius: 10,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -385,7 +277,7 @@ const styles = StyleSheet.create({
   cardLabel: {
     fontSize: 11,
     fontWeight: '700',
-    letterSpacing: 0.5,
+    letterSpacing: 0.4,
     textTransform: 'uppercase',
   },
   cardLabelGap: {
@@ -409,7 +301,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     gap: 8,
     paddingVertical: 12,
-    borderRadius: 12,
+    borderRadius: 8,
     borderWidth: StyleSheet.hairlineWidth,
   },
   copyLabel: {
@@ -419,7 +311,7 @@ const styles = StyleSheet.create({
   qrWrap: {
     width: 146,
     height: 146,
-    borderRadius: 18,
+    borderRadius: 10,
     alignItems: 'center',
     justifyContent: 'center',
   },

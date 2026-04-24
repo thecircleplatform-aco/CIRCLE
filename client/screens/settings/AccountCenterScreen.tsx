@@ -181,12 +181,12 @@ const styles = StyleSheet.create({
     paddingVertical: 8,
     paddingHorizontal: 8,
   },
-  iconBtn: { padding: 10, borderRadius: 12 },
+  iconBtn: { padding: 10, borderRadius: 8 },
   title: { flex: 1, textAlign: 'center', fontWeight: '900', fontSize: 17 },
   spacer: { width: 42 },
   content: { padding: 16, gap: 12, paddingBottom: 42 },
   card: {
-    borderRadius: 14,
+    borderRadius: 8,
     borderWidth: 1,
     padding: 12,
     gap: 8,
@@ -194,7 +194,7 @@ const styles = StyleSheet.create({
   blockTitle: { fontWeight: '800', fontSize: 14 },
   input: {
     borderWidth: 1,
-    borderRadius: 12,
+    borderRadius: 8,
     paddingHorizontal: 12,
     paddingVertical: 11,
     fontWeight: '600',
@@ -206,13 +206,13 @@ const styles = StyleSheet.create({
     }),
   },
   primaryBtn: {
-    borderRadius: 12,
+    borderRadius: 8,
     alignItems: 'center',
     paddingVertical: 12,
   },
   primaryText: { fontWeight: '800' },
   sessionRow: {
-    borderRadius: 10,
+    borderRadius: 7,
     borderWidth: 1,
     padding: 10,
     gap: 3,
@@ -220,7 +220,7 @@ const styles = StyleSheet.create({
   sessionTitle: { fontWeight: '700', fontSize: 13 },
   sessionMeta: { fontWeight: '600', fontSize: 12 },
   warnBtn: {
-    borderRadius: 12,
+    borderRadius: 8,
     borderWidth: 1,
     borderColor: '#7f1d1d',
     backgroundColor: '#450a0a',

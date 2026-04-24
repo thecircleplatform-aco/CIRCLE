@@ -69,11 +69,11 @@ export default function CircleCard({ item, joining, onOpen, onInfoPress }: Props
             <View style={[styles.chatLine, styles.chatLineMid]} />
           </View>
         </View>
-        <View>
-          <Text style={styles.title} numberOfLines={2}>
+        <View style={styles.textBlock}>
+          <Text style={styles.title} numberOfLines={1}>
             {item.title}
           </Text>
-          <Text style={styles.subtitle} numberOfLines={2}>
+          <Text style={styles.subtitle} numberOfLines={1}>
             {subtitle}
           </Text>
         </View>
@@ -122,8 +122,9 @@ const styles = StyleSheet.create({
     position: 'relative',
     width: '100%',
     alignSelf: 'stretch',
-    aspectRatio: 4 / 4.8,
-    borderRadius: 16,
+    /** Was 4/4.8 (~tall poster); wider ratio keeps cards readable but much shorter. */
+    aspectRatio: 1.85,
+    borderRadius: 10,
     overflow: 'hidden',
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: 'rgba(15, 23, 42, 0.1)',
@@ -140,8 +141,8 @@ const styles = StyleSheet.create({
   content: {
     flex: 1,
     justifyContent: 'space-between',
-    paddingHorizontal: 12,
-    paddingVertical: 11,
+    paddingHorizontal: 11,
+    paddingVertical: 8,
     position: 'relative',
   },
   liveChatBackdrop: {
@@ -149,19 +150,19 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingHorizontal: 12,
-    paddingVertical: 12,
-    opacity: 0.38,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    opacity: 0.32,
   },
   liveChatColumn: {
-    gap: 7,
+    gap: 5,
     width: '46%',
   },
   liveChatColumnMirror: {
     transform: [{ scaleX: -1 }],
   },
   chatLine: {
-    height: 7,
+    height: 5,
     borderRadius: 999,
     backgroundColor: 'rgba(241, 245, 249, 0.62)',
   },
@@ -174,33 +175,41 @@ const styles = StyleSheet.create({
   chatLineShort: {
     width: '56%',
   },
+  textBlock: { minWidth: 0, flexShrink: 1, paddingRight: 6 },
   title: {
     color: '#fff',
-    fontSize: 17,
+    fontSize: 15,
     fontWeight: '700',
     letterSpacing: -0.2,
-    lineHeight: 21,
+    lineHeight: 19,
   },
   subtitle: {
     color: 'rgba(241, 245, 249, 0.88)',
-    fontSize: 12,
+    fontSize: 11,
     fontWeight: '500',
-    marginTop: 4,
-    lineHeight: 16,
+    marginTop: 2,
+    lineHeight: 14,
   },
-  bottomRow: { gap: 8 },
+  bottomRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+  },
   meta: {
+    flex: 1,
+    minWidth: 0,
     color: 'rgba(203, 213, 225, 0.92)',
     fontWeight: '600',
-    fontSize: 11,
-    letterSpacing: 0.1,
+    fontSize: 10,
+    letterSpacing: 0.08,
   },
   button: {
-    alignSelf: 'stretch',
+    flexShrink: 0,
     backgroundColor: 'rgba(255,255,255,0.16)',
-    borderRadius: 9,
-    paddingHorizontal: 12,
-    paddingVertical: 9,
+    borderRadius: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
     borderWidth: 1,
     borderColor: 'rgba(255,255,255,0.26)',
     alignItems: 'center',
@@ -219,8 +228,8 @@ const styles = StyleSheet.create({
   buttonText: {
     color: '#fff',
     fontWeight: '700',
-    fontSize: 12,
-    letterSpacing: 0.2,
+    fontSize: 11,
+    letterSpacing: 0.15,
   },
   infoFab: {
     position: 'absolute',
@@ -229,7 +238,7 @@ const styles = StyleSheet.create({
     zIndex: 4,
     width: 36,
     height: 36,
-    borderRadius: 10,
+    borderRadius: 7,
     alignItems: 'center',
     justifyContent: 'center',
     backgroundColor: 'rgba(15, 23, 42, 0.45)',

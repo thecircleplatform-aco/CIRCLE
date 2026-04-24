@@ -41,7 +41,7 @@ const styles = StyleSheet.create({
   backdrop: { ...StyleSheet.absoluteFillObject, backgroundColor: 'rgba(2, 6, 23, 0.45)' },
   card: {
     backgroundColor: '#ffffff',
-    borderRadius: 14,
+    borderRadius: 8,
     padding: 14,
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: 'rgba(148, 163, 184, 0.35)',
@@ -56,7 +56,7 @@ const styles = StyleSheet.create({
     paddingVertical: 8,
     paddingHorizontal: 12,
     backgroundColor: '#f1f5f9',
-    borderRadius: 9,
+    borderRadius: 6,
   },
   closeText: { color: '#0f172a', fontWeight: '700' },
 });

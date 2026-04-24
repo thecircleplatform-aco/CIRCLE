@@ -782,7 +782,7 @@ const styles = StyleSheet.create({
   },
   searchInput: {
     backgroundColor: '#ffffff',
-    borderRadius: 12,
+    borderRadius: 8,
     paddingHorizontal: 12,
     paddingVertical: 8,
     fontSize: 14,
@@ -803,7 +803,7 @@ const styles = StyleSheet.create({
     width: 38,
     height: 38,
     marginRight: 5,
-    borderRadius: 12,
+    borderRadius: 8,
     backgroundColor: '#ffffff',
     alignItems: 'center',
     justifyContent: 'center',
@@ -851,7 +851,7 @@ const styles = StyleSheet.create({
   },
   emojiCellPressed: {
     backgroundColor: 'rgba(94, 92, 230, 0.08)',
-    borderRadius: 10,
+    borderRadius: 7,
   },
   emojiGlyph: {
     fontSize: 24,
@@ -912,7 +912,7 @@ const styles = StyleSheet.create({
   stickerGlyph: {
     width: 56,
     height: 56,
-    borderRadius: 10,
+    borderRadius: 7,
     alignItems: 'center',
     justifyContent: 'center',
     marginBottom: 4,
@@ -946,7 +946,7 @@ const styles = StyleSheet.create({
   packIcon: {
     width: 40,
     height: 40,
-    borderRadius: 12,
+    borderRadius: 8,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -992,7 +992,7 @@ const styles = StyleSheet.create({
   asideCta: {
     marginTop: 16,
     backgroundColor: '#5E5CE6',
-    borderRadius: 12,
+    borderRadius: 8,
     paddingVertical: 14,
     paddingHorizontal: 18,
     alignItems: 'center',
@@ -1022,7 +1022,7 @@ const styles = StyleSheet.create({
   },
   ghostSelfCard: {
     marginTop: 10,
-    borderRadius: 12,
+    borderRadius: 8,
     backgroundColor: '#ffffff',
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: '#dbe2ea',
@@ -1074,7 +1074,7 @@ const styles = StyleSheet.create({
   },
   ghostAlertCard: {
     backgroundColor: '#ffffff',
-    borderRadius: 12,
+    borderRadius: 8,
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: '#dbe2ea',
     padding: 10,

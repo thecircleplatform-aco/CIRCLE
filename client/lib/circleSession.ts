@@ -15,6 +15,7 @@ const STORAGE_REQUIRES_COMPLETION = 'circle_requires_completion_v1';
 const STORAGE_NEEDS_ONBOARDING = 'circle_needs_onboarding_v1';
 const STORAGE_AVATAR_URL = 'circle_avatar_url_v1';
 const STORAGE_GENDER = 'circle_gender_v1';
+const STORAGE_COUNTRY = 'circle_country_v1';
 
 /** In-memory token for API modules that call `sessionHeaders(userId)` without passing the token each time. */
 let memoryAccessToken: string | null = null;
@@ -40,6 +41,7 @@ export type CircleSession = {
   needsOnboarding?: boolean;
   avatarUrl?: string | null;
   gender?: 'male' | 'female' | 'other';
+  country?: string | null;
 };
 
 export async function loadStoredUser(): Promise<{
@@ -64,6 +66,7 @@ export async function loadStoredAuth(): Promise<{
   needsOnboarding: boolean;
   avatarUrl: string | null;
   gender: 'male' | 'female' | 'other';
+  country: string | null;
 }> {
   const [
     userId,
@@ -78,6 +81,7 @@ export async function loadStoredAuth(): Promise<{
     needsOnboarding,
     avatarUrl,
     gender,
+    country,
   ] = await Promise.all([
     AsyncStorage.getItem(STORAGE_USER),
     AsyncStorage.getItem(STORAGE_NAME),
@@ -91,6 +95,7 @@ export async function loadStoredAuth(): Promise<{
     AsyncStorage.getItem(STORAGE_NEEDS_ONBOARDING),
     AsyncStorage.getItem(STORAGE_AVATAR_URL),
     AsyncStorage.getItem(STORAGE_GENDER),
+    AsyncStorage.getItem(STORAGE_COUNTRY),
   ]);
   memoryAccessToken = accessToken;
   return {
@@ -106,6 +111,7 @@ export async function loadStoredAuth(): Promise<{
     needsOnboarding: needsOnboarding === '1',
     avatarUrl: avatarUrl || null,
     gender: gender === 'male' || gender === 'female' ? gender : 'other',
+    country: country?.trim() || null,
   };
 }
 
@@ -122,6 +128,7 @@ export async function saveAuthBundle(s: {
   needsOnboarding?: boolean;
   avatarUrl?: string | null;
   gender?: 'male' | 'female' | 'other';
+  country?: string | null;
 }) {
   await AsyncStorage.multiSet([
     [STORAGE_USER, s.userId],
@@ -136,6 +143,7 @@ export async function saveAuthBundle(s: {
     [STORAGE_NEEDS_ONBOARDING, s.needsOnboarding ? '1' : '0'],
     [STORAGE_AVATAR_URL, s.avatarUrl ?? ''],
     [STORAGE_GENDER, s.gender ?? 'other'],
+    [STORAGE_COUNTRY, s.country?.trim() ? s.country.trim().slice(0, 96) : ''],
   ]);
   memoryAccessToken = s.accessToken;
 }
@@ -155,6 +163,7 @@ export async function clearAuthBundle() {
     STORAGE_NEEDS_ONBOARDING,
     STORAGE_AVATAR_URL,
     STORAGE_GENDER,
+    STORAGE_COUNTRY,
   ]);
 }
 
@@ -176,6 +185,7 @@ export async function ensureSession(displayName?: string): Promise<CircleSession
       needsOnboarding: stored.needsOnboarding,
       avatarUrl: stored.avatarUrl,
       gender: stored.gender,
+      country: stored.country,
     };
   }
 
@@ -226,6 +236,7 @@ export async function ensureSession(displayName?: string): Promise<CircleSession
     needsOnboarding: false,
     avatarUrl: null,
     gender: 'other',
+    country: null,
   };
 }
 

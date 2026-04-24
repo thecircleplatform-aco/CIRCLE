@@ -96,13 +96,9 @@ const styles = StyleSheet.create({
     paddingTop: 8,
     ...Platform.select({
       web: { boxShadow: '0 -12px 40px rgba(0,0,0,0.25)' },
-      default: {
-        shadowColor: '#000',
-        shadowOpacity: 0.3,
-        shadowRadius: 20,
-        shadowOffset: { width: 0, height: -6 },
-        elevation: 18,
-      },
+      ios: { boxShadow: '0 -10px 28px rgba(0,0,0,0.28)' },
+      android: { elevation: 18 },
+      default: {},
     }),
   },
   sidebar: {

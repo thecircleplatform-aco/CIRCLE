@@ -59,7 +59,7 @@ export function PollMessageCard({ poll, onVote, disabled = false }: Props) {
 
 const styles = StyleSheet.create({
   card: {
-    borderRadius: 12,
+    borderRadius: 8,
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: 'rgba(148,163,184,0.45)',
     backgroundColor: '#ffffff',
@@ -82,7 +82,7 @@ const styles = StyleSheet.create({
   optionWrap: {
     position: 'relative',
     overflow: 'hidden',
-    borderRadius: 10,
+    borderRadius: 7,
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: 'rgba(148,163,184,0.45)',
     backgroundColor: '#f8fafc',

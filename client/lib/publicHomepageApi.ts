@@ -33,7 +33,12 @@ const DEFAULT_CONTENT: PublicHomepageContent = {
     { label: 'Use on Web', url: '/login' },
   ],
   contacts: [
-    { type: 'email', label: 'Email', value: 'support@circle.app', url: 'mailto:support@circle.app' },
+    {
+      type: 'in_app',
+      label: 'Circle app',
+      value: 'You tab → Help → Admin contact',
+      url: '#',
+    },
     { type: 'whatsapp', label: 'WhatsApp', value: '+0000000000', url: '#' },
     { type: 'instagram', label: 'Instagram', value: '@circle', url: '#' },
     { type: 'x', label: 'X', value: '@circle', url: '#' },

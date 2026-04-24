@@ -5,6 +5,7 @@ import {
   Link2,
   MessageCircle,
   MoreHorizontal,
+  Share2,
   UserRoundPlus,
   Volume2,
   VolumeX,
@@ -28,6 +29,9 @@ import type { DropPost } from '../../lib/dropsApi';
 import { reportDropApi, voteDropPollApi } from '../../lib/dropsApi';
 import { MessageActionsMenu } from '../MessageActionsMenu';
 import DropCommentsSheet from './DropCommentsSheet';
+import { parseInlineRichText } from '../../src/shared/composer/richText';
+import { MediaViewer } from '../mediaViewer/MediaViewer';
+import type { WebGalleryItem } from '../mediaViewer/types';
 
 type Props = {
   item: DropPost;
@@ -38,6 +42,8 @@ type Props = {
   onLike: (postId: string) => void;
   onSave: (postId: string) => void;
   onRedrop: (postId: string) => void;
+  onEdit: (postId: string, currentText: string) => void;
+  onDelete: (postId: string) => void;
   onJoinCircle: (postId: string, circleId: string) => void;
   onTranslate: (postId: string, text: string) => void;
   onFollowChange: (authorUserId: string, following: boolean) => void;
@@ -45,6 +51,7 @@ type Props = {
   onCommentPosted: (postId: string) => void;
   /** When set, the reply affordance opens full-screen replies instead of the bottom sheet. */
   onOpenReplies?: (post: DropPost) => void;
+  onOpenCreator?: (authorUserId: string) => void;
 };
 
 function timeAgoShort(ts: number) {
@@ -74,6 +81,7 @@ function carouselUrls(item: DropPost): string[] {
   return [];
 }
 
+
 const REPORT_REASONS: { code: string; label: string }[] = [
   { code: 'spam', label: 'Spam' },
   { code: 'scam', label: 'Scam' },
@@ -94,12 +102,15 @@ export default function DropCard({
   onLike,
   onSave,
   onRedrop,
+  onEdit,
+  onDelete,
   onJoinCircle,
   onTranslate,
   onFollowChange,
   onFollowRequest,
   onCommentPosted,
   onOpenReplies,
+  onOpenCreator,
 }: Props) {
   const { theme } = useShellTheme();
   const isDark = theme.mode === 'dark';
@@ -114,6 +125,8 @@ export default function DropCard({
   const [carouselIndex, setCarouselIndex] = useState(0);
   const [pollBusy, setPollBusy] = useState(false);
   const [pollVoteThanks, setPollVoteThanks] = useState(false);
+  const [mediaViewerOpen, setMediaViewerOpen] = useState(false);
+  const [mediaViewerIndex, setMediaViewerIndex] = useState(0);
   const pollThanksTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const screenW = Dimensions.get('window').width;
@@ -155,6 +168,19 @@ export default function DropCard({
 
   const slides = useMemo(() => carouselUrls(item), [item]);
   const isCarousel = item.postType === 'carousel' && slides.length > 1;
+  const imageGallery = useMemo<WebGalleryItem[]>(() => {
+    if (slides.length > 0) {
+      return slides.map((uri, idx) => ({
+        messageId: `${item.id}:${idx}`,
+        imageUrl: uri,
+        thumbnailUrl: uri,
+      }));
+    }
+    if (item.imageUrl) {
+      return [{ messageId: `${item.id}:0`, imageUrl: item.imageUrl, thumbnailUrl: item.imageUrl }];
+    }
+    return [];
+  }, [slides, item.id, item.imageUrl]);
   const pollOptions = useMemo(() => {
     if (item.postType !== 'poll') return [];
     const p = item.payload || {};
@@ -165,28 +191,53 @@ export default function DropCard({
     const u = String((item.payload as { url?: string })?.url || '').trim();
     return u;
   }, [item.postType, item.payload]);
+  const hasRenderableMedia =
+    Boolean(item.videoUrl) ||
+    isCarousel ||
+    Boolean(item.imageUrl || slides[0]) ||
+    (item.postType === 'link' && Boolean(linkHref)) ||
+    (item.postType === 'poll' && pollOptions.length >= 2);
 
   const captionFull = (item.originalText || item.text || '').trim();
+  const advancedTitle = String((item.payload as { title?: string } | undefined)?.title || '').trim();
   const captionShortLen = 160;
   const captionNeedsMore = captionFull.length > captionShortLen;
   const captionShown =
     captionExpanded || !captionNeedsMore ? captionFull : `${captionFull.slice(0, captionShortLen)}…`;
+  const captionTokens = useMemo(() => parseInlineRichText(captionShown), [captionShown]);
 
   const maxMediaH = Math.min(Dimensions.get('window').height * 0.52, 520);
+  const dropPermalink = useMemo(() => {
+    const postPath = `/drops?post=${encodeURIComponent(item.id)}`;
+    if (typeof window !== 'undefined' && window.location?.origin) {
+      return `${window.location.origin}${postPath}`;
+    }
+    return `https://home.thecircleplatform.org${postPath}`;
+  }, [item.id]);
 
   const onShare = useCallback(async () => {
-    const url = item.videoUrl || item.imageUrl || linkHref || '';
+    const mediaUrl = item.videoUrl || item.imageUrl || linkHref || '';
+    const text = (item.originalText || item.text || '').trim();
+    const payload = `${item.authorName}\n${text}${dropPermalink ? `\n${dropPermalink}` : ''}${
+      mediaUrl ? `\n${mediaUrl}` : ''
+    }`;
     try {
       await Share.share({
-        message: `${item.authorName}\n${item.text}${url ? `\n${url}` : ''}`,
-        url: url || undefined,
+        message: payload,
+        url: dropPermalink || mediaUrl || undefined,
       });
     } catch {
       /* user dismissed */
     }
-  }, [item.authorName, item.text, item.videoUrl, item.imageUrl, linkHref]);
+  }, [item.authorName, item.originalText, item.text, item.videoUrl, item.imageUrl, linkHref, dropPermalink]);
 
   const isSelf = Boolean(viewerUserId && viewerUserId === item.authorUserId);
+  const creatorStatsParts = [
+    item.authorTotalViews > 0 ? `${fmtCount(item.authorTotalViews)} total views` : null,
+    item.authorTotalLikes > 0 ? `${fmtCount(item.authorTotalLikes)} total likes` : null,
+    item.authorCirclesGained > 0 ? `${fmtCount(item.authorCirclesGained)} total circled` : null,
+    item.authorWeeklyGrowth > 0 ? `+${fmtCount(item.authorWeeklyGrowth)} new this week` : null,
+  ].filter(Boolean);
 
   const toggleCircle = async () => {
     if (!item.authorUserId || isSelf || followBusy) return;
@@ -301,11 +352,21 @@ export default function DropCard({
               setCarouselIndex(Math.max(0, Math.min(slides.length - 1, i)));
             }}
             renderItem={({ item: uri }) => (
-              <Image
-                source={{ uri }}
-                style={[styles.carouselSlide, { width: carouselSlideW, maxHeight: maxMediaH }]}
-                contentFit="cover"
-              />
+              <Pressable
+                onPress={() => {
+                  const idx = slides.findIndex((s) => s === uri);
+                  setMediaViewerIndex(idx >= 0 ? idx : 0);
+                  setMediaViewerOpen(true);
+                }}
+                accessibilityRole="button"
+                accessibilityLabel="Open image viewer"
+              >
+                <Image
+                  source={{ uri }}
+                  style={[styles.carouselSlide, { width: carouselSlideW, maxHeight: maxMediaH }]}
+                  contentFit="cover"
+                />
+              </Pressable>
             )}
           />
           <View
@@ -327,7 +388,18 @@ export default function DropCard({
     }
     if (item.imageUrl || slides[0]) {
       const uri = item.imageUrl || slides[0];
-      return <Image source={{ uri }} style={[styles.video, { maxHeight: maxMediaH }]} contentFit="cover" />;
+      return (
+        <Pressable
+          onPress={() => {
+            setMediaViewerIndex(0);
+            setMediaViewerOpen(true);
+          }}
+          accessibilityRole="button"
+          accessibilityLabel="Open image viewer"
+        >
+          <Image source={{ uri }} style={[styles.video, { maxHeight: maxMediaH }]} contentFit="cover" />
+        </Pressable>
+      );
     }
     if (item.postType === 'link' && linkHref) {
       return (
@@ -397,14 +469,26 @@ export default function DropCard({
       ]}
     >
       <View style={styles.topRow}>
-        {item.authorAvatarUrl ? (
-          <Image source={{ uri: item.authorAvatarUrl }} style={styles.avatar} />
-        ) : (
-          <View style={[styles.avatarPh, { backgroundColor: theme.dropCardAvatarBg }]}>
-            <Text style={[styles.avatarLetter, { color: theme.dropCardAvatarText }]}>{initials(item.authorName)}</Text>
-          </View>
-        )}
-        <View style={styles.topMeta}>
+        <Pressable
+          onPress={() => item.authorUserId && onOpenCreator?.(item.authorUserId)}
+          style={styles.authorTap}
+          accessibilityRole="button"
+          accessibilityLabel={`Open ${item.authorName} profile`}
+        >
+          {item.authorAvatarUrl ? (
+            <Image source={{ uri: item.authorAvatarUrl }} style={styles.avatar} />
+          ) : (
+            <View style={[styles.avatarPh, { backgroundColor: theme.dropCardAvatarBg }]}>
+              <Text style={[styles.avatarLetter, { color: theme.dropCardAvatarText }]}>{initials(item.authorName)}</Text>
+            </View>
+          )}
+        </Pressable>
+        <Pressable
+          style={styles.topMeta}
+          onPress={() => item.authorUserId && onOpenCreator?.(item.authorUserId)}
+          accessibilityRole="button"
+          accessibilityLabel={`Open ${item.authorName} profile`}
+        >
           <View style={styles.nameRow}>
             <Text style={[styles.authorTitle, { color: theme.dropCardName }]} numberOfLines={1}>
               {item.authorName}
@@ -416,7 +500,12 @@ export default function DropCard({
             {item.circleTitle}
             {item.viewCount > 0 ? ` · ${fmtCount(item.viewCount)} views` : ''}
           </Text>
-        </View>
+          {creatorStatsParts.length ? (
+            <Text style={[styles.creatorLine, { color: theme.accent }]} numberOfLines={1}>
+              Creator stats · {creatorStatsParts.join(' · ')}
+            </Text>
+          ) : null}
+        </Pressable>
         <Pressable
           style={styles.menuHit}
           hitSlop={10}
@@ -440,8 +529,26 @@ export default function DropCard({
 
       {captionFull ? (
         <View style={styles.captionBlock}>
+          {advancedTitle ? (
+            <Text style={[styles.advancedTitle, { color: theme.dropCardName }]} numberOfLines={2}>
+              {advancedTitle}
+            </Text>
+          ) : null}
           <Text style={[styles.caption, { color: theme.dropCardBody }]}>
-            {captionShown}
+            {captionTokens.map((tok, idx) => (
+              <Text
+                key={`${tok.text}-${idx}`}
+                style={[
+                  tok.bold ? styles.captionBold : null,
+                  tok.italic ? styles.captionItalic : null,
+                  tok.strike ? styles.captionStrike : null,
+                  tok.mono ? styles.captionMono : null,
+                  tok.link ? [styles.captionLink, { color: theme.accent }] : null,
+                ]}
+              >
+                {tok.text}
+              </Text>
+            ))}
             {captionNeedsMore && !captionExpanded ? (
               <Pressable
                 accessibilityRole="button"
@@ -459,14 +566,16 @@ export default function DropCard({
         </View>
       ) : null}
 
-      <View
-        style={[
-          styles.mediaBox,
-          { maxHeight: maxMediaH, backgroundColor: isDark ? '#0a0a0a' : theme.surface2 },
-        ]}
-      >
-        {renderMedia()}
-      </View>
+      {hasRenderableMedia ? (
+        <View
+          style={[
+            styles.mediaBox,
+            { maxHeight: maxMediaH, backgroundColor: isDark ? '#0a0a0a' : theme.surface2 },
+          ]}
+        >
+          {renderMedia()}
+        </View>
+      ) : null}
 
       <View style={styles.engageRow}>
         <Pressable
@@ -530,6 +639,18 @@ export default function DropCard({
         <Pressable
           style={styles.engageItem}
           accessibilityRole="button"
+          accessibilityLabel="Share drop"
+          onPress={() => {
+            uiImpactLight();
+            void onShare();
+          }}
+          hitSlop={6}
+        >
+          <Share2 size={21} color={theme.dropCardActionIcon} />
+        </Pressable>
+        <Pressable
+          style={styles.engageItem}
+          accessibilityRole="button"
           accessibilityLabel={item.savedByMe ? 'Remove from saved' : 'Save drop'}
           onPress={() => {
             uiImpactLight();
@@ -550,6 +671,12 @@ export default function DropCard({
           { key: 'share', label: 'Share…', onPress: () => void onShare() },
           { key: 'redrop', label: 'Redrop', onPress: () => onRedrop(item.id) },
           { key: 'save', label: item.savedByMe ? 'Unsave' : 'Save', onPress: () => onSave(item.id) },
+          ...(isSelf
+            ? [
+                { key: 'edit', label: 'Edit post', onPress: () => onEdit(item.id, item.originalText || item.text) },
+                { key: 'delete', label: 'Delete post', destructive: true, onPress: () => onDelete(item.id) },
+              ]
+            : []),
           ...(item.circleId
             ? [
                 {
@@ -559,9 +686,7 @@ export default function DropCard({
                 },
               ]
             : []),
-          ...(isSelf
-            ? []
-            : [{ key: 'report', label: 'Report…', destructive: true, onPress: () => openReportReasons() }]),
+          ...(isSelf ? [] : [{ key: 'report', label: 'Report…', destructive: true, onPress: () => openReportReasons() }]),
         ]}
         onClose={() => setMenuOpen(false)}
       />
@@ -578,6 +703,37 @@ export default function DropCard({
           onReplied={() => onCommentPosted(item.id)}
         />
       ) : null}
+      {imageGallery.length ? (
+        <MediaViewer
+          visible={mediaViewerOpen}
+          imageUrl={imageGallery[Math.min(mediaViewerIndex, imageGallery.length - 1)]?.imageUrl || imageGallery[0].imageUrl}
+          thumbnailUrl={imageGallery[Math.min(mediaViewerIndex, imageGallery.length - 1)]?.thumbnailUrl}
+          senderName={item.authorName}
+          createdAt={item.createdAt}
+          messageId={imageGallery[Math.min(mediaViewerIndex, imageGallery.length - 1)]?.messageId || `${item.id}:0`}
+          galleryItems={imageGallery}
+          imageIndex={mediaViewerIndex + 1}
+          imageTotal={imageGallery.length}
+          onClose={() => setMediaViewerOpen(false)}
+          onGoToMessage={() => setMediaViewerOpen(false)}
+          onReply={() => {
+            setMediaViewerOpen(false);
+            if (onOpenReplies) onOpenReplies(item);
+            else setCommentsOpen(true);
+          }}
+          onReact={() => {}}
+          onStar={() => {}}
+          onPin={() => {}}
+          onForward={() => {}}
+          onDownload={async (_messageId, imageUrl) => {
+            try {
+              await Linking.openURL(imageUrl);
+            } catch {
+              Alert.alert('Download', 'Could not open media URL.');
+            }
+          }}
+        />
+      ) : null}
     </View>
   );
 }
@@ -585,7 +741,7 @@ export default function DropCard({
 const styles = StyleSheet.create({
   card: {
     marginBottom: 16,
-    borderRadius: 16,
+    borderRadius: 10,
     borderWidth: StyleSheet.hairlineWidth,
     overflow: 'hidden',
   },
@@ -597,6 +753,7 @@ const styles = StyleSheet.create({
     paddingBottom: 8,
     gap: 10,
   },
+  authorTap: { borderRadius: 999 },
   avatar: { width: 40, height: 40, borderRadius: 20 },
   avatarPh: {
     width: 40,
@@ -612,18 +769,25 @@ const styles = StyleSheet.create({
   metaDot: { fontSize: 14 },
   timeShort: { fontSize: 13, fontWeight: '600' },
   circleLine: { fontSize: 12, marginTop: 2, fontWeight: '500' },
+  creatorLine: { fontSize: 11, marginTop: 2, fontWeight: '700' },
   menuHit: { padding: 4 },
   limitedBanner: {
     marginHorizontal: 14,
     marginBottom: 8,
     paddingVertical: 8,
     paddingHorizontal: 10,
-    borderRadius: 10,
+    borderRadius: 7,
     fontSize: 12,
     fontWeight: '600',
   },
   captionBlock: { paddingHorizontal: 14, paddingBottom: 8 },
   caption: { fontSize: 15, lineHeight: 21, fontWeight: '400' },
+  advancedTitle: { fontSize: 18, lineHeight: 23, fontWeight: '900', marginBottom: 6 },
+  captionBold: { fontWeight: '800' },
+  captionItalic: { fontStyle: 'italic' },
+  captionStrike: { textDecorationLine: 'line-through' },
+  captionMono: { fontFamily: 'monospace' },
+  captionLink: { textDecorationLine: 'underline' },
   more: { fontWeight: '700', fontSize: 15 },
   mediaBox: {
     width: '100%',
@@ -662,7 +826,7 @@ const styles = StyleSheet.create({
     marginHorizontal: 14,
     marginVertical: 12,
     padding: 16,
-    borderRadius: 12,
+    borderRadius: 8,
     borderWidth: StyleSheet.hairlineWidth,
     gap: 8,
   },
@@ -672,12 +836,12 @@ const styles = StyleSheet.create({
     marginHorizontal: 14,
     marginVertical: 12,
     padding: 12,
-    borderRadius: 12,
+    borderRadius: 8,
     borderWidth: StyleSheet.hairlineWidth,
     gap: 8,
   },
   pollOption: {
-    borderRadius: 10,
+    borderRadius: 7,
     borderWidth: StyleSheet.hairlineWidth,
     paddingVertical: 12,
     paddingHorizontal: 14,

@@ -358,7 +358,7 @@ const styles = StyleSheet.create({
     flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
-    borderRadius: 22,
+    borderRadius: 10,
     borderWidth: StyleSheet.hairlineWidth,
     paddingLeft: 14,
     paddingRight: 6,
@@ -375,7 +375,7 @@ const styles = StyleSheet.create({
   inlinePost: {
     paddingHorizontal: 10,
     paddingVertical: 6,
-    borderRadius: 8,
+    borderRadius: 6,
     marginRight: 4,
   },
   inlinePostOff: { opacity: 0.35 },

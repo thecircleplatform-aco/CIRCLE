@@ -22,9 +22,9 @@ function loadEnvFile() {
     ) {
       v = v.slice(1, -1);
     }
-    if (process.env[k] === undefined || process.env[k] === '') {
-      process.env[k] = v;
-    }
+    // Always prefer values from client/.env so local dev wins over stale shell / user env
+    // (e.g. EXPO_PUBLIC_FORCE_LOCAL_API=true left in the environment would otherwise force localhost:3004).
+    process.env[k] = v;
   }
 }
 

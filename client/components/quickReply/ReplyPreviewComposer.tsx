@@ -213,7 +213,7 @@ const styles = StyleSheet.create({
     marginHorizontal: 0,
     paddingVertical: 11,
     paddingHorizontal: 12,
-    borderRadius: 16,
+    borderRadius: 10,
     backgroundColor: '#ffffff',
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: 'rgba(15, 23, 42, 0.09)',
@@ -254,7 +254,7 @@ const styles = StyleSheet.create({
   thumbShell: {
     width: THUMB,
     height: THUMB,
-    borderRadius: 12,
+    borderRadius: 8,
     overflow: 'hidden',
     backgroundColor: '#e2e8f0',
     borderWidth: StyleSheet.hairlineWidth,

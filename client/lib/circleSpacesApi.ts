@@ -83,8 +83,12 @@ export type OpenDmResult = {
   peerDisplayName: string;
   peerAvatarUrl?: string | null;
   peerGender?: string;
+  /** Peer’s saved country (display name or ISO2), when present. */
+  peerCountry?: string | null;
   isSecret?: boolean;
   dmPrefs?: DmPrefsSummary | null;
+  isSupportThread?: boolean;
+  supportTargetUserId?: string;
 };
 
 export type PrivateDmChat = {
@@ -97,6 +101,8 @@ export type PrivateDmChat = {
   lastMessageText: string;
   /** Messages from others after your read cursor (server); absent on older responses → 0. */
   unreadCount?: number;
+  isSupportThread?: boolean;
+  supportTargetUserId?: string;
 };
 
 export type LiveVoiceRoom = {
@@ -141,6 +147,9 @@ export async function discoverCirclesApi(
   });
   const data = await readJsonObjectSafe(res, 'circles_discover');
   if (!res.ok) {
+    if (res.status === 404 && String(data.error).trim() === 'not_found') {
+      return [];
+    }
     throw new Error(
       apiErrorOrHttpFallback(typeof data.error === 'string' ? data.error : undefined, `discover HTTP ${res.status}`)
     );
@@ -554,6 +563,7 @@ export async function fetchDmPrefsApi(
     peerDisplayName: String(data.peerDisplayName ?? 'User'),
     peerAvatarUrl: data.peerAvatarUrl != null ? String(data.peerAvatarUrl) : null,
     peerGender: String(data.peerGender ?? 'other'),
+    peerCountry: data.peerCountry != null ? String(data.peerCountry) : null,
     isSecret: Boolean(data.isSecret),
     dmPrefs: (data.dmPrefs as DmPrefsSummary) || null,
   };
@@ -783,10 +793,16 @@ export async function openPrivateChatByCircleIdApi(
 
 export async function openDmApi(userId: string, peerUserId: string): Promise<OpenDmResult> {
   const api = circleApiBaseUrl();
-  const res = await fetch(`${api}/api/dm/open`, {
+  const normalizedPeer = String(peerUserId || '').trim();
+  const isSupportTarget = normalizedPeer.startsWith('support:');
+  const endpoint = isSupportTarget ? '/api/support/open' : '/api/dm/open';
+  const requestBody = isSupportTarget
+    ? { targetUserId: normalizedPeer.slice('support:'.length).trim() }
+    : { peerUserId: normalizedPeer };
+  const res = await fetch(`${api}${endpoint}`, {
     method: 'POST',
     headers: sessionHeaders(userId),
-    body: JSON.stringify({ peerUserId }),
+    body: JSON.stringify(requestBody),
   });
   const data = await readJsonObjectSafe(res, 'dm_open');
   if (!res.ok) {
@@ -800,8 +816,11 @@ export async function openDmApi(userId: string, peerUserId: string): Promise<Ope
     peerDisplayName: String(data.peerDisplayName ?? 'User'),
     peerAvatarUrl: data.peerAvatarUrl != null ? String(data.peerAvatarUrl) : null,
     peerGender: String(data.peerGender ?? 'other'),
+    peerCountry: data.peerCountry != null ? String(data.peerCountry) : null,
     isSecret: Boolean(data.isSecret),
     dmPrefs: (data.dmPrefs as DmPrefsSummary) || null,
+    isSupportThread: Boolean(data.isSupportThread),
+    supportTargetUserId: data.supportTargetUserId != null ? String(data.supportTargetUserId) : undefined,
   };
 }
 
@@ -819,6 +838,9 @@ export async function listPrivateDmChatsApi(
   });
   const data = await readJsonObjectSafe(res, 'dm_list');
   if (!res.ok) {
+    if (res.status === 404 && String(data.error).trim() === 'not_found') {
+      return [];
+    }
     throw new Error(
       apiErrorOrHttpFallback(typeof data.error === 'string' ? data.error : undefined, `dm_list HTTP ${res.status}`)
     );
@@ -835,6 +857,8 @@ export async function listPrivateDmChatsApi(
       lastActivityAt: Number(r.lastActivityAt ?? 0),
       lastMessageText: String(r.lastMessageText ?? ''),
       unreadCount: Math.max(0, Math.floor(Number(r.unreadCount ?? r.unread_count ?? 0))),
+      isSupportThread: Boolean(r.isSupportThread),
+      supportTargetUserId: r.supportTargetUserId != null ? String(r.supportTargetUserId) : undefined,
     };
   });
 }
@@ -853,6 +877,135 @@ export async function markChatReadApi(userId: string, chatId: string): Promise<v
   if (!res.ok) {
     throw new Error(
       apiErrorOrHttpFallback(typeof data.error === 'string' ? data.error : undefined, `mark_read HTTP ${res.status}`)
+    );
+  }
+}
+
+export type UserGroupListItem = {
+  groupId: string;
+  chatId: string;
+  title: string;
+  memberCount: number;
+  lastActivityAt: number;
+  lastMessageText: string;
+  unreadCount: number;
+};
+
+export type UserGroupContext = {
+  groupId: string;
+  chatId: string;
+  title: string;
+  memberCount: number;
+  isMember: boolean;
+};
+
+export async function listUserGroupsApi(userId: string, opts?: { limit?: number }): Promise<UserGroupListItem[]> {
+  const api = circleApiBaseUrl();
+  const params = new URLSearchParams();
+  if (opts?.limit) params.set('limit', String(opts.limit));
+  const qs = params.toString();
+  const res = await fetch(`${api}/api/user-groups${qs ? `?${qs}` : ''}`, {
+    headers: sessionHeaders(userId),
+  });
+  const data = await readJsonObjectSafe(res, 'user_groups_list');
+  if (!res.ok) {
+    if (res.status === 404 && String(data.error).trim() === 'not_found') {
+      return [];
+    }
+    throw new Error(
+      apiErrorOrHttpFallback(typeof data.error === 'string' ? data.error : undefined, `user_groups HTTP ${res.status}`)
+    );
+  }
+  const rows = Array.isArray(data.groups) ? data.groups : [];
+  return rows.map((row) => {
+    const r = row as Record<string, unknown>;
+    return {
+      groupId: String(r.groupId ?? r.group_id ?? ''),
+      chatId: String(r.chatId ?? r.chat_id ?? ''),
+      title: String(r.title ?? 'Group'),
+      memberCount: Number(r.memberCount ?? r.member_count ?? 0),
+      lastActivityAt: Number(r.lastActivityAt ?? r.last_activity_at ?? 0),
+      lastMessageText: String(r.lastMessageText ?? r.last_message_text ?? ''),
+      unreadCount: Math.max(0, Math.floor(Number(r.unreadCount ?? r.unread_count ?? 0))),
+    };
+  });
+}
+
+export async function fetchUserGroupContextApi(userId: string, chatId: string): Promise<UserGroupContext> {
+  const api = circleApiBaseUrl();
+  const res = await fetch(`${api}/api/user-groups/by-chat/${encodeURIComponent(chatId)}/context`, {
+    headers: sessionHeaders(userId),
+  });
+  const data = await readJsonObjectSafe(res, 'user_group_context');
+  if (!res.ok) {
+    throw new Error(
+      apiErrorOrHttpFallback(typeof data.error === 'string' ? data.error : undefined, `group ctx HTTP ${res.status}`)
+    );
+  }
+  return {
+    groupId: String(data.groupId ?? ''),
+    chatId: String(data.chatId ?? ''),
+    title: String(data.title ?? 'Group'),
+    memberCount: Number(data.memberCount ?? 0),
+    isMember: Boolean(data.isMember),
+  };
+}
+
+export async function createUserGroupApi(
+  userId: string,
+  body: { title: string; memberCircleIds: string[] }
+): Promise<{ groupId: string; chatId: string; title: string; memberCount: number }> {
+  const api = circleApiBaseUrl();
+  const res = await fetch(`${api}/api/user-groups`, {
+    method: 'POST',
+    headers: { ...sessionHeaders(userId), 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  const data = await readJsonObjectSafe(res, 'user_groups_create');
+  if (!res.ok) {
+    throw new Error(
+      apiErrorOrHttpFallback(typeof data.error === 'string' ? data.error : undefined, `create group HTTP ${res.status}`)
+    );
+  }
+  return {
+    groupId: String(data.groupId ?? ''),
+    chatId: String(data.chatId ?? ''),
+    title: String(data.title ?? 'Group'),
+    memberCount: Number(data.memberCount ?? 0),
+  };
+}
+
+export async function addUserGroupMemberByCircleIdApi(
+  userId: string,
+  chatId: string,
+  circleId: string
+): Promise<{ memberCount: number }> {
+  const api = circleApiBaseUrl();
+  const res = await fetch(`${api}/api/user-groups/by-chat/${encodeURIComponent(chatId)}/members`, {
+    method: 'POST',
+    headers: { ...sessionHeaders(userId), 'Content-Type': 'application/json' },
+    body: JSON.stringify({ circleId }),
+  });
+  const data = await readJsonObjectSafe(res, 'user_groups_add');
+  if (!res.ok) {
+    throw new Error(
+      apiErrorOrHttpFallback(typeof data.error === 'string' ? data.error : undefined, `add member HTTP ${res.status}`)
+    );
+  }
+  return { memberCount: Number(data.memberCount ?? 0) };
+}
+
+export async function leaveUserGroupApi(userId: string, chatId: string): Promise<void> {
+  const api = circleApiBaseUrl();
+  const res = await fetch(`${api}/api/user-groups/by-chat/${encodeURIComponent(chatId)}/leave`, {
+    method: 'POST',
+    headers: sessionHeaders(userId),
+    body: '{}',
+  });
+  const data = await readJsonObjectSafe(res, 'user_groups_leave');
+  if (!res.ok) {
+    throw new Error(
+      apiErrorOrHttpFallback(typeof data.error === 'string' ? data.error : undefined, `leave group HTTP ${res.status}`)
     );
   }
 }

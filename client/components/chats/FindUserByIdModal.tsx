@@ -312,7 +312,7 @@ const styles = StyleSheet.create({
   },
   label: { fontSize: 13, fontWeight: '600', marginTop: 8, marginBottom: 6 },
   input: {
-    borderRadius: 12,
+    borderRadius: 8,
     borderWidth: StyleSheet.hairlineWidth,
     paddingHorizontal: 14,
     paddingVertical: Platform.OS === 'ios' ? 12 : 10,
@@ -323,7 +323,7 @@ const styles = StyleSheet.create({
   fieldError: { marginTop: 6, fontSize: 13, fontWeight: '600' },
   searchBtn: {
     marginTop: 12,
-    borderRadius: 12,
+    borderRadius: 8,
     minHeight: 48,
     alignItems: 'center',
     justifyContent: 'center',
@@ -332,14 +332,14 @@ const styles = StyleSheet.create({
   searchBtnText: { fontSize: 16, fontWeight: '700' },
   errorBanner: {
     marginTop: 12,
-    borderRadius: 12,
+    borderRadius: 8,
     borderWidth: StyleSheet.hairlineWidth,
     padding: 10,
   },
   errorBannerText: { fontSize: 13, fontWeight: '600' },
   scroll: { marginTop: 16, maxHeight: 320 },
   card: {
-    borderRadius: 14,
+    borderRadius: 8,
     borderWidth: StyleSheet.hairlineWidth,
     padding: 14,
     gap: 14,
@@ -362,7 +362,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     gap: 8,
-    borderRadius: 12,
+    borderRadius: 8,
     minHeight: 48,
   },
   messageBtnText: { fontSize: 16, fontWeight: '700' },

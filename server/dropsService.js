@@ -349,6 +349,10 @@ function mapRow(r, topicOverride) {
     viewCount: Number(r.view_count || 0),
     aiRiskScore: Number(r.ai_risk_score || 0),
     videoDurationMs: r.video_duration_ms != null ? Number(r.video_duration_ms) : null,
+    authorTotalViews: Number(r.author_total_views || 0),
+    authorTotalLikes: Number(r.author_total_likes || 0),
+    authorCirclesGained: Number(r.author_circles_gained || 0),
+    authorWeeklyGrowth: Number(r.author_weekly_growth || 0),
   };
 }
 
@@ -374,6 +378,28 @@ async function fetchPostRows({ userId, extraWhere, params, orderBy, limit }) {
             p.view_count,
             p.ai_risk_score,
             p.video_duration_ms,
+            COALESCE((
+              SELECT SUM(ap.view_count)::bigint
+              FROM posts ap
+              WHERE ap.author_user_id = p.author_user_id
+            ), 0)::bigint AS author_total_views,
+            COALESCE((
+              SELECT COUNT(*)::bigint
+              FROM likes lk
+              JOIN posts lp ON lp.id = lk.post_id
+              WHERE lp.author_user_id = p.author_user_id
+            ), 0)::bigint AS author_total_likes,
+            COALESCE((
+              SELECT COUNT(*)::bigint
+              FROM follows ff
+              WHERE ff.target_user_id = p.author_user_id
+            ), 0)::bigint AS author_circles_gained,
+            COALESCE((
+              SELECT COUNT(*)::bigint
+              FROM follows fw
+              WHERE fw.target_user_id = p.author_user_id
+                AND fw.created_at > ?
+            ), 0)::bigint AS author_weekly_growth,
             u.display_name,
             u.avatar_url,
             c.slug AS circle_slug,
@@ -398,7 +424,7 @@ async function fetchPostRows({ userId, extraWhere, params, orderBy, limit }) {
        ${extraWhere}
      ${orderBy}
      LIMIT ?`,
-    [userId, userId, userId, ...params, limit]
+    [now() - 7 * 24 * 3_600_000, userId, userId, userId, ...params, limit]
   );
 }
 
@@ -459,49 +485,127 @@ function forYouScore(post, topicWeights, followingSet, userLang) {
   return freshness * 0.22 + engagement * 0.24 + quality * 0.12 + interest * 0.26 + circledBoost * 0.16;
 }
 
+function topicTag(post) {
+  const first = Array.isArray(post.detectedTopics) && post.detectedTopics.length ? post.detectedTopics[0] : post.topic;
+  return dropsRecommendation.normalizeTopic(first) || 'general';
+}
+
+function creatorPenalty(creatorCount) {
+  if (creatorCount <= 0) return 1;
+  if (creatorCount === 1) return 0.8;
+  return 0.45;
+}
+
 function mixForYouFeed(candidates, { lim, topicWeights, followingSet, userLang, velocityMap, limits, blocklist }) {
   const scored = candidates
     .filter((p) => !blocklist.has(p.id))
-    .map((p) => ({
-      post: p,
-      personal: forYouScore(p, topicWeights, followingSet, userLang),
-      trending: trendingHotness(p, velocityMap, limits),
-      circled: followingSet.has(p.authorUserId) ? 1 : 0,
-      fresh: dropsRecommendation.scoreFreshAuthor(p._authorPostCount),
-    }));
-  const circledPool = scored.filter((s) => s.circled > 0).sort((a, b) => b.personal - a.personal);
+    .map((p) => {
+      const topic = topicTag(p);
+      const text = String(p.originalText || p.text || '').toLowerCase();
+      const isFunny = topic === 'funny' || /\b(meme|lol|joke|lmao|funny)\b/.test(text);
+      const isUseful = topic === 'study' || topic === 'news' || topic === 'tech' || /\b(how to|guide|tips|learn|study)\b/.test(text);
+      return {
+        post: p,
+        topic,
+        personal: forYouScore(p, topicWeights, followingSet, userLang),
+        trending: trendingHotness(p, velocityMap, limits),
+        circled: followingSet.has(p.authorUserId) ? 1 : 0,
+        fresh: dropsRecommendation.scoreFreshAuthor(p._authorPostCount),
+        isFunny,
+        isUseful,
+      };
+    });
+  const personalPool = [...scored].sort((a, b) => b.personal - a.personal);
   const trendPool = [...scored].sort((a, b) => b.trending - a.trending);
   const freshPool = scored.filter((s) => s.fresh > 1).sort((a, b) => b.personal - a.personal);
-  const personalPool = [...scored].sort((a, b) => b.personal - a.personal);
-
-  const n = lim;
-  const qPersonal = Math.round(n * 0.4);
-  const qCircled = Math.round(n * 0.25);
-  const qTrend = Math.round(n * 0.2);
-  const qFresh = Math.max(0, n - qPersonal - qCircled - qTrend);
+  const funnyPool = scored.filter((s) => s.isFunny).sort((a, b) => b.personal - a.personal);
+  const usefulPool = scored.filter((s) => s.isUseful).sort((a, b) => b.personal - a.personal);
 
   const out = [];
   const used = new Set();
-  const take = (pool, q, key) => {
-    let c = 0;
+  const creatorHits = new Map();
+  const topicHits = new Map();
+  const canTake = (post) => {
+    const c = creatorHits.get(post.authorUserId) || 0;
+    if (out.length < 10 && c >= 2) return false;
+    return true;
+  };
+  const record = (post, topic) => {
+    used.add(post.id);
+    out.push(post);
+    creatorHits.set(post.authorUserId, (creatorHits.get(post.authorUserId) || 0) + 1);
+    topicHits.set(topic, (topicHits.get(topic) || 0) + 1);
+  };
+  const takeTop = (pool, q) => {
+    let count = 0;
     for (const s of pool) {
-      if (c >= q) break;
+      if (count >= q) break;
       if (used.has(s.post.id)) continue;
-      used.add(s.post.id);
-      out.push(s.post);
-      c += 1;
+      if (!canTake(s.post)) continue;
+      record(s.post, s.topic);
+      count += 1;
     }
   };
-  take(personalPool, qPersonal, 'p');
-  take(circledPool, qCircled, 'c');
-  take(trendPool, qTrend, 't');
-  take(freshPool, qFresh, 'f');
-  for (const s of personalPool) {
-    if (out.length >= n) break;
-    if (!used.has(s.post.id)) {
-      used.add(s.post.id);
-      out.push(s.post);
+  const takeDiscovery = (q) => {
+    let count = 0;
+    const pool = [...personalPool].sort((a, b) => b.fresh - a.fresh || b.personal - a.personal);
+    for (const s of pool) {
+      if (count >= q) break;
+      if (used.has(s.post.id)) continue;
+      if (!canTake(s.post)) continue;
+      if ((creatorHits.get(s.post.authorUserId) || 0) > 0) continue;
+      record(s.post, s.topic);
+      count += 1;
     }
+  };
+  const takeSurprise = (q) => {
+    let count = 0;
+    const pool = [...personalPool].sort((a, b) => {
+      const at = topicHits.get(a.topic) || 0;
+      const bt = topicHits.get(b.topic) || 0;
+      return at - bt || b.personal - a.personal;
+    });
+    for (const s of pool) {
+      if (count >= q) break;
+      if (used.has(s.post.id)) continue;
+      if (!canTake(s.post)) continue;
+      if ((topicHits.get(s.topic) || 0) > 0) continue;
+      record(s.post, s.topic);
+      count += 1;
+    }
+  };
+
+  const firstWindow = Math.min(10, lim);
+  if (firstWindow > 0) {
+    takeTop(personalPool, 3);
+    takeTop(trendPool, 2);
+    takeDiscovery(2);
+    takeTop(funnyPool, 1);
+    takeTop(usefulPool, 1);
+    takeSurprise(1);
+    for (const s of personalPool) {
+      if (out.length >= firstWindow) break;
+      if (used.has(s.post.id)) continue;
+      if (!canTake(s.post)) continue;
+      record(s.post, s.topic);
+    }
+  }
+
+  const n = lim;
+  const adaptivePool = [...personalPool].sort((a, b) => {
+    const aCreator = creatorPenalty(creatorHits.get(a.post.authorUserId) || 0);
+    const bCreator = creatorPenalty(creatorHits.get(b.post.authorUserId) || 0);
+    const aTopic = 1 / (1 + (topicHits.get(a.topic) || 0));
+    const bTopic = 1 / (1 + (topicHits.get(b.topic) || 0));
+    const aScore = a.personal * 0.62 + a.trending * 0.32 + aCreator * 0.04 + aTopic * 0.02;
+    const bScore = b.personal * 0.62 + b.trending * 0.32 + bCreator * 0.04 + bTopic * 0.02;
+    return bScore - aScore;
+  });
+  for (const s of adaptivePool) {
+    if (out.length >= n) break;
+    if (used.has(s.post.id)) continue;
+    if (!canTake(s.post)) continue;
+    record(s.post, s.topic);
   }
   return out.slice(0, n);
 }
@@ -569,6 +673,28 @@ async function listDropsFeed({ userId, mode = 'for_you', topic = null, limit = 2
             p.view_count,
             p.ai_risk_score,
             p.video_duration_ms,
+            COALESCE((
+              SELECT SUM(ap.view_count)::bigint
+              FROM posts ap
+              WHERE ap.author_user_id = p.author_user_id
+            ), 0)::bigint AS author_total_views,
+            COALESCE((
+              SELECT COUNT(*)::bigint
+              FROM likes lk
+              JOIN posts lp ON lp.id = lk.post_id
+              WHERE lp.author_user_id = p.author_user_id
+            ), 0)::bigint AS author_total_likes,
+            COALESCE((
+              SELECT COUNT(*)::bigint
+              FROM follows ff
+              WHERE ff.target_user_id = p.author_user_id
+            ), 0)::bigint AS author_circles_gained,
+            COALESCE((
+              SELECT COUNT(*)::bigint
+              FROM follows fw
+              WHERE fw.target_user_id = p.author_user_id
+                AND fw.created_at > ?
+            ), 0)::bigint AS author_weekly_growth,
             u.display_name,
             u.avatar_url,
             c.slug AS circle_slug,
@@ -594,7 +720,7 @@ async function listDropsFeed({ userId, mode = 'for_you', topic = null, limit = 2
        ${topicFilter}
      ORDER BY p.created_at DESC
      LIMIT ?`,
-      [userId, userId, userId, userId, ...cursorParams, ...topicParams, lim * 2]
+      [now() - 7 * 24 * 3_600_000, userId, userId, userId, userId, ...cursorParams, ...topicParams, lim * 2]
     );
   } else if (modeNorm === 'latest') {
     rows = await fetchPostRows({
@@ -690,19 +816,70 @@ async function toggleSave({ userId, postId }) {
   return { saved: true };
 }
 
-async function addReply({ userId, postId, body }) {
-  const safe = String(body || '').trim().slice(0, 240);
-  if (!safe) {
+async function updateDrop({ userId, postId, text }) {
+  const nextText = String(text || '').trim().slice(0, 5000);
+  if (!nextText) {
     const err = new Error('BAD_REQUEST');
     err.code = 'BAD_REQUEST';
     throw err;
   }
+  const post = await one(`SELECT id, author_user_id FROM posts WHERE id = ? LIMIT 1`, [postId]);
+  if (!post) {
+    const err = new Error('NOT_FOUND');
+    err.code = 'NOT_FOUND';
+    throw err;
+  }
+  if (String(post.author_user_id || '') !== String(userId || '')) {
+    const err = new Error('FORBIDDEN');
+    err.code = 'FORBIDDEN';
+    throw err;
+  }
+  await q(
+    `UPDATE posts
+     SET text = ?, original_text = ?, detected_topics_json = ?, updated_at = ?
+     WHERE id = ?`,
+    [nextText, nextText, JSON.stringify(dropsRecommendation.detectTopics(nextText)), now(), postId]
+  );
+  return { ok: true };
+}
+
+async function deleteDrop({ userId, postId }) {
+  const post = await one(`SELECT id, author_user_id FROM posts WHERE id = ? LIMIT 1`, [postId]);
+  if (!post) {
+    const err = new Error('NOT_FOUND');
+    err.code = 'NOT_FOUND';
+    throw err;
+  }
+  if (String(post.author_user_id || '') !== String(userId || '')) {
+    const err = new Error('FORBIDDEN');
+    err.code = 'FORBIDDEN';
+    throw err;
+  }
+  await q(`DELETE FROM likes WHERE post_id = ?`, [postId]);
+  await q(`DELETE FROM replies WHERE post_id = ?`, [postId]);
+  await q(`DELETE FROM saved_posts WHERE post_id = ?`, [postId]);
+  await q(`DELETE FROM feed_signals WHERE post_id = ?`, [postId]);
+  await q(`DELETE FROM moderation_reports WHERE target_type = 'post' AND target_id = ?`, [postId]);
+  await q(`DELETE FROM posts WHERE id = ?`, [postId]);
+  return { ok: true };
+}
+
+async function addReply({ userId, postId, body, imageUrl }) {
+  const safe = String(body || '').trim().slice(0, 240);
+  const safeImageUrl = String(imageUrl || '').trim().slice(0, 2000);
+  if (!safe && !safeImageUrl) {
+    const err = new Error('BAD_REQUEST');
+    err.code = 'BAD_REQUEST';
+    throw err;
+  }
+  const finalBody = safe || '[image]';
   const id = newId();
-  await q(`INSERT INTO replies (id, post_id, user_id, body, created_at) VALUES (?, ?, ?, ?, ?)`, [
+  await q(`INSERT INTO replies (id, post_id, user_id, body, image_url, created_at) VALUES (?, ?, ?, ?, ?, ?)`, [
     id,
     postId,
     userId,
-    safe,
+    finalBody,
+    safeImageUrl || null,
     now(),
   ]);
   await addSignal({ userId, postId, signalType: 'reply', value: 1.2 });
@@ -719,6 +896,7 @@ async function listReplies({ postId, limit = 80 }) {
   const rows = await many(
     `SELECT r.id,
             r.body,
+            r.image_url,
             r.created_at,
             r.user_id,
             u.display_name,
@@ -734,6 +912,7 @@ async function listReplies({ postId, limit = 80 }) {
     id: r.id,
     userId: r.user_id,
     body: r.body,
+    imageUrl: r.image_url || null,
     createdAt: Number(r.created_at || 0),
     authorName: r.display_name || 'Circle user',
     authorAvatarUrl: r.avatar_url || null,
@@ -921,6 +1100,8 @@ module.exports = {
   listDropsFeed,
   toggleLike,
   toggleSave,
+  updateDrop,
+  deleteDrop,
   addReply,
   redrop,
   listReplies,

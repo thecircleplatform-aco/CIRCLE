@@ -156,7 +156,7 @@ const styles = StyleSheet.create({
     marginBottom: 6,
     paddingVertical: 10,
     paddingHorizontal: 10,
-    borderRadius: 18,
+    borderRadius: 10,
     backgroundColor: '#ffffff',
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: 'rgba(15, 23, 42, 0.08)',
@@ -223,7 +223,7 @@ const styles = StyleSheet.create({
   iconBtn: {
     width: 42,
     height: 42,
-    borderRadius: 21,
+    borderRadius: 10,
     alignItems: 'center',
     justifyContent: 'center',
     backgroundColor: '#f1f5f9',

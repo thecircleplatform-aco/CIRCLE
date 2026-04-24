@@ -55,6 +55,7 @@ export default function CompleteLegacyAccountScreen({ onDone }: Props) {
         needsOnboarding: next.needsOnboarding,
         avatarUrl: next.avatarUrl,
         gender: next.gender,
+        country: next.country ?? stored.country ?? null,
       });
       onDone();
     } catch (e) {
@@ -90,12 +91,12 @@ const styles = StyleSheet.create({
   scroll: { flexGrow: 1, justifyContent: 'center', padding: 20 },
   title: { color: '#fff', fontWeight: '900', fontSize: 30 },
   sub: { color: '#94a3b8', marginTop: 8, marginBottom: 16, fontWeight: '500' },
-  err: { color: '#fecaca', marginBottom: 10, backgroundColor: '#450a0a', padding: 10, borderRadius: 10 },
+  err: { color: '#fecaca', marginBottom: 10, backgroundColor: '#450a0a', padding: 10, borderRadius: 7 },
   input: {
     backgroundColor: '#020617',
     borderWidth: 1,
     borderColor: 'rgba(148,163,184,0.35)',
-    borderRadius: 12,
+    borderRadius: 8,
     color: '#e2e8f0',
     paddingHorizontal: 12,
     paddingVertical: 12,
@@ -107,6 +108,6 @@ const styles = StyleSheet.create({
       default: null,
     }),
   },
-  btn: { marginTop: 8, backgroundColor: '#5E5CE6', borderRadius: 12, paddingVertical: 14, alignItems: 'center' },
+  btn: { marginTop: 8, backgroundColor: '#5E5CE6', borderRadius: 8, paddingVertical: 14, alignItems: 'center' },
   btnText: { color: '#fff', fontWeight: '800', fontSize: 15 },
 });

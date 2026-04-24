@@ -4,7 +4,8 @@ import { Platform } from 'react-native';
 
 import type { PresignPayload } from './r2Upload';
 import { uploadBytesAfterPresign } from './r2Upload';
-import { circleApiBaseUrl } from './circleApiEnv';
+import { circleApiBaseUrl, localCircleApiFallbackCandidates } from './circleApiEnv';
+import { beginDropUpload, completeDropUpload, failDropUpload, updateDropUpload } from './dropsUploadProgress';
 
 /** Gallery clips longer than this cannot be selected where the platform supports `videoMaxDuration` (seconds). */
 export const VIDEO_PICK_MAX_DURATION_SEC = 60;
@@ -42,32 +43,47 @@ function isNativeStreamingUri(uri: string): boolean {
 }
 
 async function presignVideoSlot(contentType: string, ext: string): Promise<PresignPayload> {
-  const api = circleApiBaseUrl();
-  const meta = await fetch(`${api}/api/r2/presign`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ kind: 'video', ext, contentType }),
-  });
-  if (meta.status === 503) {
-    throw new Error('R2_NOT_CONFIGURED');
+  const primary = circleApiBaseUrl();
+  const candidates = [primary, ...localCircleApiFallbackCandidates(primary)];
+  let lastNetworkErr: unknown = null;
+  for (const api of candidates) {
+    try {
+      const meta = await fetch(`${api}/api/r2/presign`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ kind: 'video', ext, contentType }),
+      });
+      if (meta.status === 503) {
+        throw new Error('R2_NOT_CONFIGURED');
+      }
+      if (!meta.ok) {
+        const t = await meta.text();
+        throw new Error(t || `presign HTTP ${meta.status}`);
+      }
+      const data = (await meta.json()) as {
+        uploadUrl?: string;
+        publicUrl?: string;
+        proxyUploadUrl?: string;
+      };
+      if (!data.uploadUrl || !data.publicUrl) {
+        throw new Error('Bad presign response');
+      }
+      return {
+        uploadUrl: data.uploadUrl,
+        publicUrl: data.publicUrl,
+        proxyUploadUrl: data.proxyUploadUrl,
+      };
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      if (/failed to fetch|network request failed|load failed|networkerror/i.test(msg)) {
+        lastNetworkErr = e;
+        continue;
+      }
+      throw e;
+    }
   }
-  if (!meta.ok) {
-    const t = await meta.text();
-    throw new Error(t || `presign HTTP ${meta.status}`);
-  }
-  const data = (await meta.json()) as {
-    uploadUrl?: string;
-    publicUrl?: string;
-    proxyUploadUrl?: string;
-  };
-  if (!data.uploadUrl || !data.publicUrl) {
-    throw new Error('Bad presign response');
-  }
-  return {
-    uploadUrl: data.uploadUrl,
-    publicUrl: data.publicUrl,
-    proxyUploadUrl: data.proxyUploadUrl,
-  };
+  if (lastNetworkErr instanceof Error) throw lastNetworkErr;
+  throw new Error('network_unreachable');
 }
 
 /**
@@ -119,37 +135,58 @@ export async function uploadPickedVideo(picked: PickedVideo): Promise<{
   publicUrl: string;
   contentType: string;
 }> {
+  const uploadId = beginDropUpload('Uploading video', 0, {
+    retry: () => uploadPickedVideo(picked),
+  });
   const presign = await presignVideoSlot(picked.mimeType, picked.ext);
   const proxyUrl = presign.proxyUploadUrl?.trim();
   const useProxyPost = Platform.OS === 'web' && Boolean(proxyUrl);
 
-  if (useProxyPost && proxyUrl) {
-    const body = await (await fetch(picked.uri)).arrayBuffer();
-    const { publicUrl } = await uploadBytesAfterPresign(
-      {
-        uploadUrl: presign.uploadUrl,
-        publicUrl: presign.publicUrl,
-        proxyUploadUrl: presign.proxyUploadUrl,
-      },
-      picked.mimeType,
-      body
-    );
-    return { publicUrl, contentType: picked.mimeType };
-  }
-
-  if (Platform.OS !== 'web' && isNativeStreamingUri(picked.uri)) {
-    const out = await uploadAsync(presign.uploadUrl, picked.uri, {
-      httpMethod: 'PUT',
-      headers: { 'Content-Type': picked.mimeType },
-      uploadType: FileSystemUploadType.BINARY_CONTENT,
-    });
-    if (out.status < 200 || out.status >= 300) {
-      throw new Error(`Video upload failed (HTTP ${out.status})`);
+  try {
+    if (useProxyPost && proxyUrl) {
+      const body = await (await fetch(picked.uri)).arrayBuffer();
+      updateDropUpload(uploadId, 0, body.byteLength || 1, 'preparing');
+      const { publicUrl } = await uploadBytesAfterPresign(
+        {
+          uploadUrl: presign.uploadUrl,
+          publicUrl: presign.publicUrl,
+          proxyUploadUrl: presign.proxyUploadUrl,
+        },
+        picked.mimeType,
+        body,
+        {
+          onProgress: (loaded, total) => updateDropUpload(uploadId, loaded, total || body.byteLength || 1, 'uploading'),
+        }
+      );
+      completeDropUpload(uploadId);
+      return { publicUrl, contentType: picked.mimeType };
     }
-    return { publicUrl: presign.publicUrl, contentType: picked.mimeType };
-  }
 
-  const body = await (await fetch(picked.uri)).arrayBuffer();
-  const { publicUrl } = await uploadBytesAfterPresign(presign, picked.mimeType, body);
-  return { publicUrl, contentType: picked.mimeType };
+    if (Platform.OS !== 'web' && isNativeStreamingUri(picked.uri)) {
+      // Native uploadAsync does not expose byte progress events; report coarse stages.
+      updateDropUpload(uploadId, 1, 100, 'uploading');
+      const out = await uploadAsync(presign.uploadUrl, picked.uri, {
+        httpMethod: 'PUT',
+        headers: { 'Content-Type': picked.mimeType },
+        uploadType: FileSystemUploadType.BINARY_CONTENT,
+      });
+      if (out.status < 200 || out.status >= 300) {
+        throw new Error(`Video upload failed (HTTP ${out.status})`);
+      }
+      updateDropUpload(uploadId, 95, 100, 'processing');
+      completeDropUpload(uploadId);
+      return { publicUrl: presign.publicUrl, contentType: picked.mimeType };
+    }
+
+    const body = await (await fetch(picked.uri)).arrayBuffer();
+    updateDropUpload(uploadId, 0, body.byteLength || 1, 'preparing');
+    const { publicUrl } = await uploadBytesAfterPresign(presign, picked.mimeType, body, {
+      onProgress: (loaded, total) => updateDropUpload(uploadId, loaded, total || body.byteLength || 1, 'uploading'),
+    });
+    completeDropUpload(uploadId);
+    return { publicUrl, contentType: picked.mimeType };
+  } catch (e) {
+    failDropUpload(uploadId, e instanceof Error ? e.message : String(e));
+    throw e;
+  }
 }

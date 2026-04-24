@@ -15,8 +15,10 @@ type Props = {
   audioBase64?: string;
   /** First letter / glyph for avatar placeholder */
   senderInitial?: string;
-  /** Wall-clock send time (bottom-right) + ticks when outgoing */
+  /** Wall-clock send time (bottom-right) + optional DM read-receipt dot when outgoing */
   sentTimeLabel?: string;
+  /** 1:1 DMs: red / blue / green read receipt in front of the time */
+  receiptDotColor?: string;
   tone?: 'incoming' | 'outgoing';
   /** Stretch waveform to bubble width (e.g. under a reply strip) */
   fillWidth?: boolean;
@@ -197,12 +199,20 @@ export function VoiceMessageBubble(props: Props) {
             {formatClipDur(durationMs)}
           </Text>
           <View style={styles.footerSpacer} />
+          {outgoing && props.receiptDotColor ? (
+            <View
+              style={[
+                styles.receiptDot,
+                { backgroundColor: props.receiptDotColor },
+              ]}
+            />
+          ) : null}
           <Text
             style={[styles.sentTime, outgoing ? styles.sentTimeOutgoing : styles.sentTimeIncoming]}
           >
             {props.sentTimeLabel}
           </Text>
-          {outgoing ? (
+          {outgoing && !props.receiptDotColor ? (
             <Text style={styles.readTicks} accessibilityLabel="Read">
               {'\u00A0'}
               {'✓✓'}
@@ -275,7 +285,7 @@ const styles = StyleSheet.create({
     bottom: -2,
     width: 20,
     height: 20,
-    borderRadius: 10,
+    borderRadius: 7,
     backgroundColor: '#5E5CE6',
     alignItems: 'center',
     justifyContent: 'center',
@@ -365,6 +375,12 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     letterSpacing: -3,
     color: CHAT_BUBBLE.readTickBlue,
+  },
+  receiptDot: {
+    width: 7,
+    height: 7,
+    borderRadius: 4,
+    marginRight: 1,
   },
   pressed: {
     opacity: 0.75,

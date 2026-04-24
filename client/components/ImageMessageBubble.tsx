@@ -13,6 +13,7 @@ import {
   View,
 } from 'react-native';
 
+import { CHAT_BUBBLE } from '../lib/chatBubbleTheme';
 import { replyHapticLight } from '../lib/haptics';
 import { sanitizePublicMediaUrl } from '../lib/sanitizeMediaUrl';
 
@@ -40,9 +41,13 @@ type Props = {
    * Second tap within the window triggers quick reply instead of opening the viewer.
    */
   onQuickReplyDoubleTap?: () => void;
-  /** Shown bottom-right on the image (e.g. sent time), like common chat apps */
+  /** Shown on the image (default) or beneath it when `displayMode` is `sticker`. */
   timeOverlay?: string;
   timeOverlayVariant?: 'incoming' | 'outgoing';
+  /** 1:1 DMs, outgoing: read-receipt color dot before the time */
+  receiptDotColor?: string;
+  /** Sticker: transparent chrome (no grey fill); sits on chat wallpaper */
+  displayMode?: 'default' | 'sticker';
 };
 
 const DEFAULT_MAX_W = 260;
@@ -79,6 +84,7 @@ function ChatImage({
   if (Platform.OS === 'web') {
     return (
       <RNImage
+        pointerEvents="none"
         source={{ uri }}
         style={style}
         resizeMode="contain"
@@ -92,6 +98,7 @@ function ChatImage({
   }
   return (
     <ExpoImage
+      pointerEvents="none"
       source={{ uri }}
       style={style}
       contentFit="contain"
@@ -116,6 +123,8 @@ export function ImageMessageBubble({
   onQuickReplyDoubleTap,
   timeOverlay,
   timeOverlayVariant = 'incoming',
+  receiptDotColor,
+  displayMode = 'default',
 }: Props) {
   const slides = useMemo(() => {
     const g = galleryUris?.filter((u) => typeof u === 'string' && u.trim()) ?? [];
@@ -211,6 +220,10 @@ export function ImageMessageBubble({
     [boxW, slides]
   );
 
+  const isSticker = displayMode === 'sticker';
+  const wrapStyle = [styles.wrap, { width: boxW, height: boxH }, isSticker && styles.wrapSticker];
+  const imgStyle = [styles.img, isSticker && styles.imgSticker, { opacity: loaded ? 1 : 0 }];
+
   if (failed) {
     return (
       <View style={[styles.wrap, styles.errorWrap, { width: boxW, height: boxH }]}>
@@ -229,7 +242,7 @@ export function ImageMessageBubble({
 
   if (slides && slides.length >= 2) {
     return (
-      <View style={[styles.wrap, { width: boxW, height: boxH }]}>
+      <View style={[wrapStyle]}>
         <ScrollView
           horizontal
           pagingEnabled
@@ -277,6 +290,9 @@ export function ImageMessageBubble({
         ) : null}
         {timeOverlay && !sendingOverlay ? (
           <View style={[styles.timeChip, styles.overlayNoPointer]} pointerEvents="none">
+            {receiptDotColor ? (
+              <View style={[styles.receiptDot, { backgroundColor: receiptDotColor }]} />
+            ) : null}
             <Text
               style={[
                 styles.timeChipText,
@@ -299,60 +315,121 @@ export function ImageMessageBubble({
     );
   }
 
-  return (
+  const showTimeBelowSticker =
+    isSticker && !sendingOverlay && (Boolean(timeOverlay) || Boolean(receiptDotColor));
+  const overlayTimeChip =
+    !showTimeBelowSticker && timeOverlay && !sendingOverlay ? (
+      <View style={[styles.timeChip, styles.overlayNoPointer]} pointerEvents="none">
+        {receiptDotColor ? (
+          <View style={[styles.receiptDot, { backgroundColor: receiptDotColor }]} />
+        ) : null}
+        <Text
+          style={[
+            styles.timeChipText,
+            timeOverlayVariant === 'outgoing' && styles.timeChipTextOutgoing,
+          ]}
+        >
+          {timeOverlay}
+        </Text>
+      </View>
+    ) : null;
+
+  const imagePressable = (
     <Pressable
-      style={[styles.wrap, { width: boxW, height: boxH }]}
+      style={wrapStyle}
       onPress={handlePress}
       accessibilityRole="button"
       accessibilityLabel={onOpen ? 'View image' : 'Image'}
     >
-      {!loaded ? <View style={styles.loader} /> : null}
+      {!loaded ? <View style={[styles.loader, isSticker && styles.loaderSticker]} /> : null}
       <ChatImage
         uri={safeUri}
-        style={[styles.img, { opacity: loaded ? 1 : 0 }]}
+        style={imgStyle}
         onLoad={() => setLoaded(true)}
         onError={() => setFailed(true)}
       />
       {sendingOverlay ? (
-        <View style={[styles.overlay, styles.overlayNoPointer]}>
+        <View style={[styles.overlay, styles.overlayNoPointer, styles.overlayAboveMedia]}>
           <View style={styles.overlayTint} />
           <View style={styles.overlayCenter}>
             <Text style={styles.overlayLabel}>Sending…</Text>
           </View>
         </View>
       ) : null}
-      {timeOverlay && !sendingOverlay ? (
-        <View style={[styles.timeChip, styles.overlayNoPointer]} pointerEvents="none">
-          <Text
-            style={[
-              styles.timeChipText,
-              timeOverlayVariant === 'outgoing' && styles.timeChipTextOutgoing,
-            ]}
-          >
-            {timeOverlay}
-          </Text>
-        </View>
-      ) : null}
+      {overlayTimeChip}
     </Pressable>
   );
+
+  if (showTimeBelowSticker) {
+    return (
+      <View
+        style={[
+          styles.stickerColumn,
+          {
+            width: boxW,
+            alignSelf: timeOverlayVariant === 'outgoing' ? 'flex-end' : 'flex-start',
+          },
+        ]}
+      >
+        {imagePressable}
+        <View
+          pointerEvents="none"
+          style={[
+            styles.stickerMetaRow,
+            timeOverlayVariant === 'outgoing'
+              ? styles.stickerMetaRowOutgoing
+              : styles.stickerMetaRowIncoming,
+          ]}
+        >
+          {receiptDotColor ? (
+            <View style={[styles.stickerMetaDot, { backgroundColor: receiptDotColor }]} />
+          ) : null}
+          {timeOverlay ? (
+            <Text
+              numberOfLines={1}
+              style={[
+                styles.stickerMetaText,
+                timeOverlayVariant === 'outgoing' && styles.stickerMetaTextOutgoing,
+              ]}
+            >
+              {timeOverlay}
+            </Text>
+          ) : null}
+        </View>
+      </View>
+    );
+  }
+
+  return imagePressable;
 }
 
 const styles = StyleSheet.create({
   wrap: {
     position: 'relative',
-    borderRadius: 8,
+    borderRadius: 6,
     overflow: 'hidden',
     backgroundColor: '#f1f5f9',
+  },
+  wrapSticker: {
+    backgroundColor: 'transparent',
+    borderRadius: 0,
+    overflow: 'visible',
   },
   img: {
     ...StyleSheet.absoluteFillObject,
     backgroundColor: '#f1f5f9',
+  },
+  imgSticker: {
+    backgroundColor: 'transparent',
   },
   loader: {
     ...StyleSheet.absoluteFillObject,
     alignItems: 'center',
     justifyContent: 'center',
     backgroundColor: '#f1f5f9',
+  },
+  loaderSticker: {
+    backgroundColor: 'transparent',
   },
   errorWrap: {
     borderWidth: 1,
@@ -393,6 +470,10 @@ const styles = StyleSheet.create({
   overlayNoPointer: {
     pointerEvents: 'none',
   },
+  /** Web: keep “Sending…” above the image layer inside small sticker tiles. */
+  overlayAboveMedia: {
+    zIndex: 4,
+  },
   overlayTint: {
     ...StyleSheet.absoluteFillObject,
     backgroundColor: 'rgba(15, 23, 42, 0.45)',
@@ -418,6 +499,14 @@ const styles = StyleSheet.create({
     paddingVertical: 3,
     borderRadius: 6,
     backgroundColor: 'rgba(11, 20, 26, 0.42)',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+  },
+  receiptDot: {
+    width: 7,
+    height: 7,
+    borderRadius: 4,
   },
   timeChipText: {
     fontSize: 11,
@@ -453,5 +542,37 @@ const styles = StyleSheet.create({
     width: 6,
     height: 6,
     borderRadius: 3,
+  },
+  stickerColumn: {
+    flexDirection: 'column',
+    alignItems: 'stretch',
+  },
+  stickerMetaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginTop: 3,
+    gap: 4,
+    minHeight: 13,
+  },
+  stickerMetaRowIncoming: {
+    justifyContent: 'flex-start',
+  },
+  stickerMetaRowOutgoing: {
+    justifyContent: 'flex-end',
+  },
+  stickerMetaDot: {
+    width: 5,
+    height: 5,
+    borderRadius: 3,
+  },
+  stickerMetaText: {
+    fontSize: 10,
+    fontWeight: '500',
+    color: CHAT_BUBBLE.metaIncoming,
+    letterSpacing: 0.02,
+    fontVariant: ['tabular-nums'],
+  },
+  stickerMetaTextOutgoing: {
+    color: CHAT_BUBBLE.metaOutgoing,
   },
 });

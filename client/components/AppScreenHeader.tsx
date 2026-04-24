@@ -8,7 +8,7 @@ export type AppScreenHeaderProps = {
   /** When set, passed to `Text` `numberOfLines` for the subtitle. Omit for no limit (e.g. Rooms explainer). */
   subtitleNumberOfLines?: number;
   /**
-   * `segmentTabs`: matches Chats header when `topRowEnd` is set — centered row, compact title width.
+   * `segmentTabs`: title left, segment control grows in the middle, optional `segmentTrailing` on the right.
    * `default`: title + optional icon actions on the right.
    */
   layout?: 'default' | 'segmentTabs';
@@ -17,6 +17,8 @@ export type AppScreenHeaderProps = {
   afterTitle?: React.ReactNode;
   /** Inserted at the bottom of the padded shell (e.g. search field). */
   footer?: React.ReactNode;
+  /** Right column when `layout="segmentTabs"` (balances title left / segment center). */
+  segmentTrailing?: React.ReactNode;
   style?: StyleProp<ViewStyle>;
 };
 
@@ -32,6 +34,7 @@ export function AppScreenHeader({
   end,
   afterTitle,
   footer,
+  segmentTrailing,
   style,
 }: AppScreenHeaderProps) {
   const { theme } = useShellTheme();
@@ -40,30 +43,45 @@ export function AppScreenHeader({
 
   return (
     <View style={[styles.wrap, { backgroundColor: theme.bg }, style]}>
-      <View style={[styles.topRow, segmentTabs && hasEnd ? styles.topRowWithEnd : null]}>
-        <View style={[styles.titleBlock, segmentTabs && hasEnd ? styles.titleBlockWhenEnd : null]}>
-          <Text
-            style={[styles.title, { color: theme.text }]}
-            numberOfLines={segmentTabs && hasEnd ? 1 : undefined}
-          >
-            {title}
-          </Text>
-          {subtitle ? (
-            <Text
-              style={[styles.subtitle, { color: theme.textMuted }]}
-              {...(subtitleNumberOfLines !== undefined ? { numberOfLines: subtitleNumberOfLines } : {})}
-            >
-              {subtitle}
-            </Text>
-          ) : null}
-        </View>
-        {hasEnd ? (
-          segmentTabs ? (
-            <View style={styles.topRowEnd}>{end}</View>
-          ) : (
-            <View style={styles.topActions}>{end}</View>
-          )
-        ) : null}
+      <View style={[styles.topRow, segmentTabs && hasEnd ? styles.topRowSegment : null]}>
+        {segmentTabs && hasEnd ? (
+          <>
+            <View style={styles.segmentLeading}>
+              <Text
+                style={[styles.title, { color: theme.text }]}
+                numberOfLines={1}
+                ellipsizeMode="tail"
+              >
+                {title}
+              </Text>
+              {subtitle ? (
+                <Text
+                  style={[styles.subtitle, { color: theme.textMuted }]}
+                  {...(subtitleNumberOfLines !== undefined ? { numberOfLines: subtitleNumberOfLines } : {})}
+                >
+                  {subtitle}
+                </Text>
+              ) : null}
+            </View>
+            <View style={styles.segmentCenterSlot}>{end}</View>
+            <View style={styles.segmentTrailing}>{segmentTrailing}</View>
+          </>
+        ) : (
+          <>
+            <View style={styles.titleBlock}>
+              <Text style={[styles.title, { color: theme.text }]}>{title}</Text>
+              {subtitle ? (
+                <Text
+                  style={[styles.subtitle, { color: theme.textMuted }]}
+                  {...(subtitleNumberOfLines !== undefined ? { numberOfLines: subtitleNumberOfLines } : {})}
+                >
+                  {subtitle}
+                </Text>
+              ) : null}
+            </View>
+            {hasEnd ? <View style={styles.topActions}>{end}</View> : null}
+          </>
+        )}
       </View>
       {afterTitle ? <View style={styles.afterTitle}>{afterTitle}</View> : null}
       {footer}
@@ -85,16 +103,36 @@ const styles = StyleSheet.create({
     paddingBottom: appScreenHeaderChrome.wrapPaddingBottom,
   },
   topRow: { flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'space-between' },
-  topRowWithEnd: { alignItems: 'center' },
-  topRowEnd: { flex: 1, minWidth: 0, marginLeft: 8, justifyContent: 'center' },
+  /** Title + segment fills middle + trailing actions (segment stretches between columns). */
+  topRowSegment: { alignItems: 'center', justifyContent: 'space-between' },
   topActions: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   titleBlock: { flex: 1, paddingRight: 8, minWidth: 0 },
-  titleBlockWhenEnd: {
-    flex: 0,
+  segmentLeading: {
+    flexGrow: 0,
+    flexShrink: 1,
+    minWidth: 0,
+    maxWidth: '42%',
+    paddingRight: 6,
+    alignItems: 'flex-start',
+    alignSelf: 'center',
+  },
+  segmentCenterSlot: {
+    flexGrow: 1,
+    flexShrink: 1,
+    minWidth: 72,
+    paddingHorizontal: 4,
+    justifyContent: 'center',
+    alignItems: 'stretch',
+    alignSelf: 'stretch',
+  },
+  segmentTrailing: {
     flexGrow: 0,
     flexShrink: 0,
-    minWidth: 96,
-    paddingRight: 8,
+    minWidth: 0,
+    paddingLeft: 6,
+    alignItems: 'flex-end',
+    justifyContent: 'center',
+    alignSelf: 'center',
   },
   title: { fontSize: 29, fontWeight: '800', letterSpacing: -0.4 },
   subtitle: {

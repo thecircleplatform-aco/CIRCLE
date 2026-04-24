@@ -1,4 +1,14 @@
-import { Mail, UserRound, Lock, Eye, EyeOff, Mars, Venus, CircleDot, ChevronRight } from 'lucide-react-native';
+import {
+  Mail,
+  UserRound,
+  Lock,
+  Eye,
+  EyeOff,
+  Mars,
+  Venus,
+  ChevronRight,
+  Globe,
+} from 'lucide-react-native';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Alert,
@@ -29,16 +39,10 @@ type Props = {
   onRegister: (
     values: Omit<RegisterFieldValues, 'confirmPassword'> & {
       country: string;
-      humanCheckId: string;
-      humanCheckAnswer: string;
     }
   ) => Promise<void>;
   onGoSignIn: () => void;
   busy: boolean;
-  humanCheck: { challengeId: string; prompt: string; choices: string[] } | null;
-  humanCheckLoading?: boolean;
-  humanCheckError?: string | null;
-  onReloadHumanCheck: () => Promise<void>;
 };
 
 const emailOk = (s: string) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s.trim());
@@ -75,10 +79,6 @@ export function RegisterForm({
   onRegister,
   onGoSignIn,
   busy,
-  humanCheck,
-  humanCheckLoading = false,
-  humanCheckError = null,
-  onReloadHumanCheck,
 }: Props) {
   const { theme } = useShellTheme();
   const { t } = useAppUiLocale();
@@ -93,7 +93,6 @@ export function RegisterForm({
   const [formError, setFormError] = useState<string | null>(null);
   const [country, setCountry] = useState<CountryOption | null>(null);
   const [countryPickerOpen, setCountryPickerOpen] = useState(false);
-  const [humanAnswer, setHumanAnswer] = useState('');
   const [emailConfirmed, setEmailConfirmed] = useState(false);
 
   const pwScore = useMemo(() => passwordScore(password), [password]);
@@ -126,10 +125,6 @@ export function RegisterForm({
       setFormError('Please choose your country.');
       return;
     }
-    if (!humanCheck?.challengeId || !humanAnswer.trim()) {
-      setFormError('Human Check Required');
-      return;
-    }
     if (suspiciousEmail && !emailConfirmed) {
       Alert.alert(
         'Confirm email',
@@ -157,8 +152,6 @@ export function RegisterForm({
         password,
         gender,
         country: country.name,
-        humanCheckId: humanCheck.challengeId,
-        humanCheckAnswer: humanAnswer.trim(),
       });
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
@@ -182,29 +175,13 @@ export function RegisterForm({
       else if (msg === 'server_misconfigured')
         setFormError('Server configuration error. Ask the admin to check server/.env (e.g. DATABASE_URL, JWT_SECRET).');
       else if (msg === 'circle_id_exhausted') setFormError('Could not allocate a Circle ID. Try again in a moment.');
-      else if (msg === 'human_check_required') setFormError('Human Check Required');
-      else if (msg === 'human_check_expired' || msg === 'human_check_failed') {
-        setFormError('Human Check Required');
-        setHumanAnswer('');
-        void onReloadHumanCheck();
-      }
       else setFormError(msg || 'Something went wrong. Try again.');
     }
-  }, [displayName, email, password, pwScore, confirm, gender, country, suspiciousEmail, emailConfirmed, onRegister, humanCheck, humanAnswer, onReloadHumanCheck]);
+  }, [displayName, email, password, pwScore, confirm, gender, country, suspiciousEmail, emailConfirmed, onRegister]);
 
   return (
     <>
     <View style={styles.card}>
-      <View style={styles.brandRow}>
-        <View style={styles.brandIcon}>
-          <CircleLogo size={26} strokeWidth={3} />
-        </View>
-        <View>
-          <Text style={styles.brandTitle}>{t('auth.register.joinCircle')}</Text>
-          <Text style={styles.brandSub}>{t('auth.register.createFast')}</Text>
-        </View>
-      </View>
-
       {formError ? (
         <View style={styles.errorBanner}>
           <Text style={styles.errorText}>{formError}</Text>
@@ -290,11 +267,13 @@ export function RegisterForm({
       <View style={styles.field}>
         <Text style={styles.label}>{t('auth.gender')}</Text>
         <View style={styles.genderRow}>
-          {[
-            { key: 'male' as const, label: t('auth.gender.male'), icon: Mars },
-            { key: 'female' as const, label: t('auth.gender.female'), icon: Venus },
-            { key: 'other' as const, label: t('auth.gender.other'), icon: CircleDot },
-          ].map((item) => (
+          {(
+            [
+              { key: 'male' as const, label: t('auth.gender.male'), Icon: Mars },
+              { key: 'female' as const, label: t('auth.gender.female'), Icon: Venus },
+              { key: 'other' as const, label: t('auth.gender.other'), Icon: null },
+            ] as const
+          ).map((item) => (
             <Pressable
               key={item.key}
               onPress={() => setGender(item.key)}
@@ -306,10 +285,18 @@ export function RegisterForm({
               accessibilityLabel={`Select ${item.label}`}
             >
               <View style={styles.genderBtnInner}>
-                <item.icon
-                  size={14}
-                  color={gender === item.key ? theme.text : theme.textSecondary}
-                />
+                {item.Icon ? (
+                  <item.Icon
+                    size={14}
+                    color={gender === item.key ? theme.text : theme.textSecondary}
+                  />
+                ) : (
+                  <CircleLogo
+                    size={14}
+                    strokeWidth={2.2}
+                    stroke={gender === item.key ? theme.text : theme.textSecondary}
+                  />
+                )}
                 <Text
                   style={[
                     styles.genderBtnText,
@@ -340,44 +327,11 @@ export function RegisterForm({
             <Image source={countryFlagSource(country.code)} style={styles.countryFlagIcon} />
           ) : (
             <View style={styles.countryFlagPlaceholder}>
-              <Text style={styles.countryFlagPlaceholderText}>--</Text>
+              <Globe size={14} color={theme.textMuted} />
             </View>
           )}
           <ChevronRight size={18} color={theme.textMuted} />
         </Pressable>
-      </View>
-
-      <View style={styles.field}>
-        <Text style={styles.label}>{t('auth.humanCheck')}</Text>
-        <View style={[styles.inputWrap, { padding: 10, minHeight: 0, flexDirection: 'column', alignItems: 'stretch' }]}>
-          <Text style={[styles.hint, { marginTop: 0, marginBottom: 8 }]}>
-            {humanCheck?.prompt || (humanCheckLoading ? t('auth.humanCheck.loading') : t('auth.humanCheck.unavailable'))}
-          </Text>
-          {humanCheckError ? <Text style={styles.errorText}>{humanCheckError}</Text> : null}
-          <View style={styles.genderRow}>
-            {(humanCheck?.choices || []).map((choice) => {
-              const active = humanAnswer === choice;
-              return (
-                <Pressable
-                  key={choice}
-                  style={[styles.genderBtn, active && styles.genderBtnActive]}
-                  onPress={() => setHumanAnswer(choice)}
-                >
-                  <Text style={[styles.genderBtnText, active && styles.genderBtnTextActive]}>{choice}</Text>
-                </Pressable>
-              );
-            })}
-          </View>
-          <Pressable
-            style={({ pressed }) => [styles.secondaryWrap, pressed && { opacity: 0.8 }, { marginTop: 8 }]}
-            onPress={() => void onReloadHumanCheck()}
-            disabled={busy || humanCheckLoading}
-          >
-            <Text style={styles.secondaryBold}>
-              {humanCheckLoading ? t('auth.humanCheck.loading') : t('auth.humanCheck.reload')}
-            </Text>
-          </Pressable>
-        </View>
       </View>
 
       <View style={styles.field}>
@@ -443,7 +397,7 @@ function makeStyles(theme: ReturnType<typeof useShellTheme>['theme']) {
     maxWidth: 420,
     alignSelf: 'center',
     backgroundColor: theme.surface,
-    borderRadius: 20,
+    borderRadius: 10,
     borderWidth: 1,
     borderColor: theme.border,
     paddingHorizontal: 22,
@@ -461,37 +415,9 @@ function makeStyles(theme: ReturnType<typeof useShellTheme>['theme']) {
       },
     }),
   },
-  brandRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 14,
-    marginBottom: 22,
-  },
-  brandIcon: {
-    width: 48,
-    height: 48,
-    borderRadius: 14,
-    backgroundColor: theme.inputBg,
-    borderWidth: 1,
-    borderColor: theme.accent,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  brandTitle: {
-    fontSize: 22,
-    fontWeight: '800',
-    color: theme.text,
-    letterSpacing: -0.4,
-  },
-  brandSub: {
-    fontSize: 14,
-    color: theme.textMuted,
-    fontWeight: '500',
-    marginTop: 2,
-  },
   errorBanner: {
     backgroundColor: theme.errorBg,
-    borderRadius: 12,
+    borderRadius: 8,
     paddingVertical: 10,
     paddingHorizontal: 12,
     marginBottom: 14,
@@ -517,7 +443,7 @@ function makeStyles(theme: ReturnType<typeof useShellTheme>['theme']) {
     flexDirection: 'row',
     alignItems: 'center',
     backgroundColor: theme.inputBg,
-    borderRadius: 14,
+    borderRadius: 8,
     borderWidth: 1,
     borderColor: theme.inputBorder,
     minHeight: 50,
@@ -574,7 +500,7 @@ function makeStyles(theme: ReturnType<typeof useShellTheme>['theme']) {
   genderBtn: {
     flex: 1,
     minHeight: 42,
-    borderRadius: 12,
+    borderRadius: 8,
     borderWidth: 1,
     borderColor: theme.inputBorder,
     alignItems: 'center',
@@ -599,7 +525,7 @@ function makeStyles(theme: ReturnType<typeof useShellTheme>['theme']) {
     color: theme.text,
   },
   countryBtn: {
-    borderRadius: 12,
+    borderRadius: 8,
     minHeight: 52,
     borderWidth: 1,
     borderColor: theme.inputBorder,
@@ -627,19 +553,13 @@ function makeStyles(theme: ReturnType<typeof useShellTheme>['theme']) {
     alignItems: 'center',
     justifyContent: 'center',
   },
-  countryFlagPlaceholderText: {
-    color: theme.textMuted,
-    fontSize: 10,
-    fontWeight: '700',
-    letterSpacing: 0.5,
-  },
   countryTextWrap: { flex: 1 },
   countryText: { color: theme.text, fontSize: 14, fontWeight: '700' },
   countryCode: { color: theme.textMuted, fontSize: 12 },
   primaryBtn: {
     marginTop: 8,
     backgroundColor: theme.accent,
-    borderRadius: 14,
+    borderRadius: 8,
     paddingVertical: 15,
     alignItems: 'center',
     justifyContent: 'center',

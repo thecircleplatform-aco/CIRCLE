@@ -41,6 +41,24 @@ async function removeExpoPushToken(userId, expoPushToken) {
   return { ok: true };
 }
 
+async function listUserPushTokens(userId) {
+  const uid = String(userId || '').trim();
+  if (!uid) return [];
+  const rows = await many(
+    `SELECT expo_push_token, platform, updated_at
+       FROM push_device_tokens
+      WHERE user_id = ?
+      ORDER BY updated_at DESC
+      LIMIT 20`,
+    [uid]
+  );
+  return rows.map((r) => ({
+    expoPushToken: String(r.expo_push_token || ''),
+    platform: r.platform ? String(r.platform) : null,
+    updatedAt: Number(r.updated_at || 0),
+  }));
+}
+
 async function listPushTokensForUserIds(userIds) {
   const ids = [...new Set(userIds.filter((u) => typeof u === 'string' && u.length >= 8))];
   if (!ids.length) return [];
@@ -67,6 +85,10 @@ async function userIdsWithSocketInChat(io, chatId) {
 }
 
 async function chatNavHintsForRecipient(chatId, recipientUserId) {
+  const support = await one(`SELECT user_id FROM support_threads WHERE chat_id = ? LIMIT 1`, [chatId]);
+  if (support) {
+    return { chatMode: 'dm', targetId: `support:${String(support.user_id || '')}` };
+  }
   const dm = await one(
     `SELECT user1_id, user2_id FROM private_chats WHERE chat_id = ? LIMIT 1`,
     [chatId]
@@ -95,6 +117,8 @@ async function chatNavHintsForRecipient(chatId, recipientUserId) {
 }
 
 async function notificationTitleForChat(chatId) {
+  const support = await one(`SELECT 1 AS ok FROM support_threads WHERE chat_id = ? LIMIT 1`, [chatId]);
+  if (support) return 'Support';
   const dm = await one(`SELECT 1 AS ok FROM private_chats WHERE chat_id = ? LIMIT 1`, [chatId]);
   if (dm) return 'Direct message';
   const row = await one(
@@ -121,6 +145,14 @@ function bodyPreviewFromRow(row, { forUserId } = {}) {
   const ghostPublic = Number(r.ghost_public || 0) === 1;
   if (senderGhost && ghostReq && !ghostPublic && forUserId && forUserId !== ghostReq) {
     return 'New secured Ghost reply';
+  }
+  const userGhostCmd =
+    !senderGhost &&
+    ghostReq &&
+    String(r.sender_id || '') === ghostReq &&
+    /^\s*\/(?:ghost|ghist)\b/i.test(String(r.text || ''));
+  if (userGhostCmd && !ghostPublic && forUserId && forUserId !== String(r.sender_id || '')) {
+    return 'Secured /ghost command';
   }
   if (type === 'text') {
     const text = String(r.text || '')
@@ -214,16 +246,29 @@ async function notifyNewChatMessage(io, chatId, messageId) {
   const title = await notificationTitleForChat(chatId);
   const pollQ = await pollQuestionForMessage(messageId);
   const senderRow = await one(`SELECT display_name FROM users WHERE id = ? LIMIT 1`, [row.sender_id]);
+  const supportAdminRow =
+    typeof row.authored_by_user_id === 'string' && row.authored_by_user_id.trim()
+      ? await one(`SELECT display_name FROM users WHERE id = ? LIMIT 1`, [row.authored_by_user_id])
+      : null;
+  const senderKind = String(row.sender_kind || 'member').toLowerCase();
   const senderName =
-    senderRow && typeof senderRow.display_name === 'string' && senderRow.display_name.trim()
+    senderKind === 'support'
+      ? 'Support'
+      : senderRow && typeof senderRow.display_name === 'string' && senderRow.display_name.trim()
       ? senderRow.display_name.trim().slice(0, 64)
       : 'Someone';
+  const supportAdminName =
+    supportAdminRow && typeof supportAdminRow.display_name === 'string' && supportAdminRow.display_name.trim()
+      ? supportAdminRow.display_name.trim().slice(0, 64)
+      : null;
 
   const messages = [];
   for (const tr of rowsWithTokens) {
     const expoToken = String(tr.expo_push_token || '').trim();
     const ownerId = tr.user_id ? String(tr.user_id) : null;
-    const bodyLine = pollQ ? `Poll: ${pollQ}` : bodyPreviewFromRow(row, { forUserId: ownerId });
+    const bodyBase = pollQ ? `Poll: ${pollQ}` : bodyPreviewFromRow(row, { forUserId: ownerId });
+    const bodyLine =
+      senderKind === 'support' && supportAdminName ? `[${supportAdminName}] ${bodyBase}` : bodyBase;
     const nav = ownerId ? await chatNavHintsForRecipient(chatId, ownerId) : { chatMode: 'circle', targetId: 'main' };
     messages.push({
       to: expoToken,
@@ -250,5 +295,6 @@ async function notifyNewChatMessage(io, chatId, messageId) {
 module.exports = {
   upsertExpoPushToken,
   removeExpoPushToken,
+  listUserPushTokens,
   notifyNewChatMessage,
 };

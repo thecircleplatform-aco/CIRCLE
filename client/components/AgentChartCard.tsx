@@ -126,7 +126,7 @@ export function AgentChartCard({
 const styles = StyleSheet.create({
   wrap: {
     marginTop: 8,
-    borderRadius: 12,
+    borderRadius: 8,
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: 'rgba(148,163,184,0.45)',
     paddingHorizontal: 8,

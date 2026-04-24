@@ -17,6 +17,7 @@ type AuthSnapshot = {
     | 'needsOnboarding'
     | 'avatarUrl'
     | 'gender'
+    | 'country'
   > | null;
 };
 
@@ -45,6 +46,7 @@ export function setAuthSession(
     | 'needsOnboarding'
     | 'avatarUrl'
     | 'gender'
+    | 'country'
   > | null
 ) {
   snapshot = { session: next };

@@ -71,6 +71,7 @@ export default function SignInScreen({ onBack, onComplete }: Props) {
         needsOnboarding: r.needsOnboarding,
         avatarUrl: r.avatarUrl,
         gender: r.gender,
+        country: r.country ?? null,
       });
       setMemoryAccessToken(r.accessToken);
       setAuthSession({
@@ -85,6 +86,7 @@ export default function SignInScreen({ onBack, onComplete }: Props) {
         needsOnboarding: r.needsOnboarding,
         avatarUrl: r.avatarUrl,
         gender: r.gender,
+        country: r.country ?? null,
       });
       onComplete(r);
     } catch (e) {
@@ -290,7 +292,7 @@ function makeStyles(theme: ReturnType<typeof useShellTheme>['theme']) {
     backgroundColor: theme.errorBg,
     borderColor: theme.errorBorder,
     borderWidth: 1,
-    borderRadius: 12,
+    borderRadius: 8,
     padding: 12,
     marginBottom: 14,
   },
@@ -299,7 +301,7 @@ function makeStyles(theme: ReturnType<typeof useShellTheme>['theme']) {
     backgroundColor: theme.surface,
     borderWidth: 1,
     borderColor: theme.border,
-    borderRadius: 20,
+    borderRadius: 10,
     padding: 20,
     ...Platform.select({
       web: {
@@ -323,7 +325,7 @@ function makeStyles(theme: ReturnType<typeof useShellTheme>['theme']) {
     flexDirection: 'row',
     alignItems: 'center',
     backgroundColor: theme.inputBg,
-    borderRadius: 14,
+    borderRadius: 8,
     borderWidth: 1,
     borderColor: theme.inputBorder,
     minHeight: 50,
@@ -346,7 +348,7 @@ function makeStyles(theme: ReturnType<typeof useShellTheme>['theme']) {
   btn: {
     marginTop: 22,
     backgroundColor: theme.accent,
-    borderRadius: 14,
+    borderRadius: 8,
     paddingVertical: 15,
     alignItems: 'center',
     minHeight: 50,

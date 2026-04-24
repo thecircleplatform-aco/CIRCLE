@@ -60,3 +60,12 @@ export function formatBubbleTime(d: Date): string {
   const h12 = h24 % 12 || 12;
   return `${h12}:${m} ${suf}`;
 }
+
+/** Compact single-line time for under-sticker captions (avoids wrapping). */
+export function formatStickerCaptionTime(d: Date): string {
+  const h24 = d.getHours();
+  const m = d.getMinutes().toString().padStart(2, '0');
+  const suf = h24 >= 12 ? 'PM' : 'AM';
+  const h12 = h24 % 12 || 12;
+  return `${h12}:${m}\u202f${suf}`;
+}
