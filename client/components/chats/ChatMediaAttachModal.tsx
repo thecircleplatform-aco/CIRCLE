@@ -114,16 +114,8 @@ export function ChatMediaAttachModal({
   useEffect(() => {
     if (!visible || Platform.OS !== 'web') return;
     return () => {
-      setWebPicks((prev) => {
-        for (const p of prev) {
-          try {
-            URL.revokeObjectURL(p.uri);
-          } catch {
-            /* ignore */
-          }
-        }
-        return [];
-      });
+      // Keep object URLs alive after modal close so sending can finish.
+      // They are revoked when replacing picks in `setWebPicks`.
     };
   }, [visible]);
 
@@ -189,25 +181,9 @@ export function ChatMediaAttachModal({
   }, [camReady, onClose, onPickImage]);
 
   const openWebFilePicker = useCallback(() => {
-    if (Platform.OS !== 'web' || typeof document === 'undefined') return;
-    const input = document.createElement('input');
-    input.type = 'file';
-    input.accept = 'image/*,video/*';
-    input.multiple = true;
-    input.onchange = () => {
-      const files = input.files;
-      if (!files?.length) return;
-      const next: WebPick[] = [];
-      for (let i = 0; i < files.length; i += 1) {
-        const f = files[i];
-        const isVideo = (f.type || '').startsWith('video/');
-        next.push({
-          key: `${f.name}-${i}-${Date.now()}`,
-          uri: URL.createObjectURL(f),
-          isVideo,
-          name: f.name || (isVideo ? 'Video' : 'Photo'),
-        });
-      }
+    if (Platform.OS !== 'web') return;
+    const setNextPicks = (next: WebPick[]) => {
+      if (!next.length) return;
       setWebPicks((prev) => {
         for (const p of prev) {
           try {
@@ -218,9 +194,60 @@ export function ChatMediaAttachModal({
         }
         return next;
       });
-      input.value = '';
     };
-    input.click();
+    void (async () => {
+      // Prefer expo-image-picker on web (more reliable across browsers/builds).
+      try {
+        const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+        if (perm.granted) {
+          const result = await ImagePicker.launchImageLibraryAsync({
+            mediaTypes: ImagePicker.MediaTypeOptions.All,
+            allowsMultipleSelection: true,
+            quality: 0.92,
+          });
+          if (!result.canceled && result.assets?.length) {
+            const next = result.assets.map((a, i) => {
+              const isVideo =
+                a.type === 'video' ||
+                (typeof a.mimeType === 'string' && a.mimeType.toLowerCase().startsWith('video/'));
+              return {
+                key: `${a.fileName || (isVideo ? 'video' : 'image')}-${i}-${Date.now()}`,
+                uri: a.uri,
+                isVideo,
+                name: a.fileName || (isVideo ? 'Video' : 'Photo'),
+              } satisfies WebPick;
+            });
+            setNextPicks(next);
+            return;
+          }
+        }
+      } catch {
+        /* fallback to manual input */
+      }
+      if (typeof document === 'undefined') return;
+      const input = document.createElement('input');
+      input.type = 'file';
+      input.accept = 'image/*,video/*';
+      input.multiple = true;
+      input.onchange = () => {
+        const files = input.files;
+        if (!files?.length) return;
+        const next: WebPick[] = [];
+        for (let i = 0; i < files.length; i += 1) {
+          const f = files[i];
+          const isVideo = (f.type || '').startsWith('video/');
+          next.push({
+            key: `${f.name}-${i}-${Date.now()}`,
+            uri: URL.createObjectURL(f),
+            isVideo,
+            name: f.name || (isVideo ? 'Video' : 'Photo'),
+          });
+        }
+        setNextPicks(next);
+        input.value = '';
+      };
+      input.click();
+    })();
   }, []);
 
   const sendWebPick = useCallback(
@@ -378,7 +405,7 @@ export function ChatMediaAttachModal({
                 <CameraView
                   ref={camRef}
                   style={StyleSheet.absoluteFillObject}
-                  facing="back"
+                  facing="front"
                   mode="picture"
                   onCameraReady={() => setCamReady(true)}
                 />

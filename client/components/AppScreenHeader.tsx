@@ -105,8 +105,20 @@ const styles = StyleSheet.create({
   topRow: { flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'space-between' },
   /** Title + segment fills middle + trailing actions (segment stretches between columns). */
   topRowSegment: { alignItems: 'center', justifyContent: 'space-between' },
-  topActions: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  titleBlock: { flex: 1, paddingRight: 8, minWidth: 0 },
+  topActions: {
+    flex: 1,
+    minWidth: 0,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'flex-end',
+    gap: 8,
+  },
+  titleBlock: {
+    flexGrow: 0,
+    flexShrink: 1,
+    minWidth: 0,
+    paddingRight: 6,
+  },
   segmentLeading: {
     flexGrow: 0,
     flexShrink: 1,

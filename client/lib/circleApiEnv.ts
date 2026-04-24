@@ -6,7 +6,13 @@ const DEFAULT_PUBLIC_API = 'https://status.thecircleplatform.org';
 
 function forceLocalApi(): boolean {
   const raw = process.env.EXPO_PUBLIC_FORCE_LOCAL_API?.trim().toLowerCase();
-  return raw === '1' || raw === 'true' || raw === 'yes';
+  const wantsLocal = raw === '1' || raw === 'true' || raw === 'yes';
+  if (!wantsLocal) return false;
+  if (Platform.OS !== 'web' || typeof window === 'undefined') return true;
+  const host = String(window.location.hostname || '').toLowerCase();
+  const isLocalHost = host === 'localhost' || host === '127.0.0.1';
+  // Never force localhost API for deployed web origins.
+  return isLocalHost;
 }
 
 /** Metro / Expo Go exposes the dev machine host (LAN IP). Physical devices cannot use localhost:3004. */

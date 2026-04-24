@@ -34,7 +34,7 @@ import { useShellTheme } from '../../contexts/ShellThemeContext';
 import { useAppUiLocale } from '../../contexts/AppUiLocaleContext';
 import { navSelectionHaptic, uiImpactLight } from '../../lib/haptics';
 import { loadDropsTopicProfile, saveDropsTopicProfile } from '../../lib/dropsTopicProfileStorage';
-import { DROPS_NEW_PATH, isDropsNewPath } from '../../lib/chatRoute';
+import { DROPS_NEW_PATH, SAVED_DROPS_PATH, isDropsNewPath } from '../../lib/chatRoute';
 import { connectDropsUploadSocket, retryDropUpload, useDropsUploadProgress } from '../../lib/dropsUploadProgress';
 import { useAuthStore } from '../../hooks/useAuthStore';
 import { circleApiBaseUrl } from '../../lib/circleApiEnv';
@@ -408,7 +408,7 @@ export default function DropsScreen() {
   useEffect(() => {
     if (!session?.accessToken) return;
     const socket = io(circleApiBaseUrl(), {
-      transports: ['websocket', 'polling'],
+      transports: ['polling', 'websocket'],
       reconnection: true,
       reconnectionAttempts: Infinity,
       reconnectionDelay: 800,
@@ -446,18 +446,16 @@ export default function DropsScreen() {
         style={{ backgroundColor: dropsSurfaceBg }}
         title={isZh ? '动态' : 'Drops'}
         end={
-          <View style={styles.headerTopSearchWrap}>
-            <Pressable
+          <View style={styles.headerInlineControls}>
+            <View
               style={[
                 styles.headerSearchWrap,
+                styles.headerSearchInline,
                 {
                   backgroundColor: '#FFFFFF',
                   borderColor: 'rgba(15, 23, 42, 0.2)',
                 },
               ]}
-              onPress={() => setSearchOpen(true)}
-              accessibilityRole="button"
-              accessibilityLabel={isZh ? '打开搜索页' : 'Open full search page'}
             >
               <Search size={16} color={theme.accent} strokeWidth={2.4} />
               <TextInput
@@ -489,21 +487,22 @@ export default function DropsScreen() {
                   <X size={14} color={theme.textMuted} strokeWidth={2.6} />
                 </Pressable>
               ) : null}
-              <Pressable
-                onPress={() => setShowFilterMenu((v) => !v)}
-                style={({ pressed }) => [
-                  styles.headerSearchFilterBtn,
-                  {
-                    backgroundColor: headerIconBg,
-                    borderColor: headerIconBorder,
-                    opacity: pressed ? 0.85 : 1,
-                  },
-                ]}
-                accessibilityRole="button"
-                accessibilityLabel={isZh ? '打开动态筛选' : 'Open drops filter'}
-              >
-                <SlidersHorizontal size={16} color={theme.accent} strokeWidth={2.4} />
-              </Pressable>
+            </View>
+            <Pressable
+              onPress={() => setShowFilterMenu((v) => !v)}
+              style={({ pressed }) => [
+                styles.headerIconBtn,
+                styles.headerFilterCorner,
+                {
+                  backgroundColor: headerIconBg,
+                  borderColor: headerIconBorder,
+                  opacity: pressed ? 0.85 : 1,
+                },
+              ]}
+              accessibilityRole="button"
+              accessibilityLabel={isZh ? 'Open drops filter' : 'Open drops filter'}
+            >
+              <SlidersHorizontal size={17} color={theme.accent} strokeWidth={2.4} />
             </Pressable>
           </View>
         }
@@ -664,9 +663,9 @@ export default function DropsScreen() {
                   {
                     backgroundColor: isDark ? 'rgba(15, 23, 42, 0.6)' : 'rgba(255, 255, 255, 0.82)',
                     borderColor: theme.dropsChipBorder,
+                    pointerEvents: showTopRow ? 'auto' : 'none',
                   },
                 ]}
-                pointerEvents={showTopRow ? 'auto' : 'none'}
               >
                 <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.sharedRow} style={styles.tabsScroll}>
                   {TABS.map((tab) => {
@@ -807,6 +806,24 @@ export default function DropsScreen() {
                 if (!userId) return;
                 const saved = await toggleDropSaveApi(userId, postId);
                 setItems((prev) => prev.map((p) => (p.id === postId ? { ...p, savedByMe: saved } : p)));
+                if (saved) {
+                  Alert.alert(
+                    isZh ? '已保存动态' : 'Drop saved',
+                    isZh ? '已添加到已保存动态。' : 'Added to Saved Drops.',
+                    [
+                      { text: isZh ? '关闭' : 'Close', style: 'cancel' },
+                      {
+                        text: isZh ? '查看已保存' : 'View saved',
+                        onPress: () => {
+                          if (Platform.OS === 'web' && typeof window !== 'undefined') {
+                            window.history.pushState({}, '', SAVED_DROPS_PATH);
+                            window.dispatchEvent(new PopStateEvent('popstate'));
+                          }
+                        },
+                      },
+                    ]
+                  );
+                }
               }}
               onFollowRequest={async (authorUserId) => {
                 if (!userId) return false;
@@ -1236,6 +1253,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   headerSearchWrap: {
+    flex: 1,
     minHeight: 42,
     borderRadius: 22,
     borderWidth: StyleSheet.hairlineWidth,
@@ -1246,9 +1264,26 @@ const styles = StyleSheet.create({
     gap: 6,
     width: '100%',
   },
-  headerTopSearchWrap: {
-    width: 402,
-    maxWidth: '100%',
+  headerSearchRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  headerInlineControls: {
+    flex: 1,
+    minWidth: 0,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  headerSearchInline: {
+    minWidth: 120,
+    flexGrow: 1,
+    flexShrink: 1,
+    maxWidth: 420,
+  },
+  headerFilterCorner: {
+    marginLeft: 'auto',
   },
   headerSearchInput: {
     flex: 1,

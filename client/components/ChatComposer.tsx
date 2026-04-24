@@ -30,9 +30,10 @@ import { getActiveMention, mentionDisplayToken, type MentionRange } from '../lib
 import type { ReplyTarget } from '../lib/replyTypes';
 import { avatarStyleForGender } from '../lib/userGender';
 import { ReplyPreviewComposer } from './quickReply/ReplyPreviewComposer';
+import { parseInlineRichText } from '../src/shared/composer/richText';
 
 const MIN_INPUT_H = 44;
-const MAX_INPUT_H = 120;
+const MAX_INPUT_H = 44;
 const INPUT_PAD_V = 10;
 const ICON = '#1a1a1a';
 const ICON_MUTED = '#8D959E';
@@ -136,8 +137,8 @@ export const ChatComposer = forwardRef<ChatComposerRef, ChatComposerProps>(
     const mentionReqId = useRef(0);
     const activeMentionRef = useRef<MentionRange | null>(null);
     const hasTyped = value.trim().length > 0;
-    /** Inline "/" is only for empty field; hide once user types (including a typed `/`). */
-    const showInlineSlashButton = value.length === 0;
+    const richSegments = useMemo(() => parseInlineRichText(value), [value]);
+    const showInlineSlashButton = false;
     const canSend = connected && hasTyped;
     const leadingValue = value.trimStart();
     const commandHead = leadingValue.split(/\s+/)[0]?.toLowerCase() || '';
@@ -272,10 +273,9 @@ export const ChatComposer = forwardRef<ChatComposerRef, ChatComposerProps>(
     }, [value]);
 
     const onContentSizeChange = useCallback(
-      (e: NativeSyntheticEvent<TextInputContentSizeChangeEventData>) => {
-        const h = e.nativeEvent.contentSize.height;
-        const padded = Math.ceil(h + INPUT_PAD_V * 2);
-        setInputHeight(Math.min(MAX_INPUT_H, Math.max(MIN_INPUT_H, padded)));
+      (_e: NativeSyntheticEvent<TextInputContentSizeChangeEventData>) => {
+        // Keep composer height stable and professional across platforms.
+        setInputHeight(MIN_INPUT_H);
       },
       []
     );
@@ -580,34 +580,60 @@ export const ChatComposer = forwardRef<ChatComposerRef, ChatComposerProps>(
               styles.inputShell,
               {
                 minHeight: MIN_INPUT_H,
-                maxHeight: MAX_INPUT_H,
-                height: inputHeight,
+                maxHeight: MIN_INPUT_H,
+                height: MIN_INPUT_H,
               },
               darkMode && styles.inputShellDark,
             ]}
           >
+            <Text
+              style={[
+                styles.richOverlay,
+                darkMode && styles.richOverlayDark,
+                { paddingRight: showInlineSlashButton ? COMMAND_INSET : 16 },
+              ]}
+              pointerEvents="none"
+            >
+              {richSegments.length ? (
+                richSegments.map((part, idx) => (
+                  <Text
+                    key={`${part.text}-${idx}`}
+                    style={[
+                      part.bold ? styles.richBold : null,
+                      part.italic ? styles.richItalic : null,
+                      part.strike ? styles.richStrike : null,
+                      part.mono ? styles.richMono : null,
+                    ]}
+                  >
+                    {part.text}
+                  </Text>
+                ))
+              ) : (
+                <Text style={[styles.richPlaceholder, darkMode && styles.richPlaceholderDark]}>Message...</Text>
+              )}
+            </Text>
             <TextInput
               ref={inputRef}
               style={[
                 styles.textInput,
                 { paddingRight: showInlineSlashButton ? COMMAND_INSET : 16 },
                 inputWeb,
-                darkMode && styles.textInputDark,
+                styles.textInputTransparent,
               ]}
               underlineColorAndroid="transparent"
               value={value}
               onChangeText={onChangeText}
               onSelectionChange={onTextSelectionChange}
               onFocus={onInputFocus}
-              placeholder="Message..."
-              placeholderTextColor={darkMode ? '#64748b' : PLACEHOLDER}
+              placeholder=""
+              placeholderTextColor="transparent"
               selectionColor={TELEGRAM_BLUE}
               cursorColor={TELEGRAM_BLUE}
               editable={connected}
               multiline
               submitBehavior="submit"
               enterKeyHint="send"
-              scrollEnabled={inputHeight >= MAX_INPUT_H - 2}
+              scrollEnabled={false}
               maxLength={maxMessageLength}
               onContentSizeChange={onContentSizeChange}
               onSubmitEditing={trySend}
@@ -907,6 +933,28 @@ const styles = StyleSheet.create({
     borderWidth: 0,
     overflow: 'hidden',
   },
+  richOverlay: {
+    ...StyleSheet.absoluteFillObject,
+    paddingTop: INPUT_PAD_V,
+    paddingBottom: INPUT_PAD_V,
+    paddingLeft: 18,
+    fontSize: 16,
+    lineHeight: 22,
+    color: ICON,
+  },
+  richOverlayDark: {
+    color: '#f1f5f9',
+  },
+  richPlaceholder: {
+    color: PLACEHOLDER,
+  },
+  richPlaceholderDark: {
+    color: '#64748b',
+  },
+  richBold: { fontWeight: '800' },
+  richItalic: { fontStyle: 'italic' },
+  richStrike: { textDecorationLine: 'line-through' },
+  richMono: { fontFamily: 'monospace' },
   inputShellDark: {
     backgroundColor: 'transparent',
     borderWidth: 0,
@@ -923,8 +971,8 @@ const styles = StyleSheet.create({
     backgroundColor: 'transparent',
     minHeight: MIN_INPUT_H - 2,
   },
-  textInputDark: {
-    color: '#f1f5f9',
+  textInputTransparent: {
+    color: 'transparent',
   },
   commandInside: {
     position: 'absolute',

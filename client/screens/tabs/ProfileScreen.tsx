@@ -51,6 +51,7 @@ import { fetchAdminMe } from '../../lib/adminApi';
 import { humanizeCircleFetchError } from '../../lib/circleNetworkError';
 import { CIRCLE_PUBLIC_PRIVACY_POLICY_URL } from '../../lib/circlePublicLinks';
 import { SAVED_DROPS_PATH } from '../../lib/chatRoute';
+import { toggleDropSaveApi, type DropPost } from '../../lib/dropsApi';
 
 type Props = { onSignOut: () => void; onOpenAdminLiveChat: () => void };
 
@@ -129,14 +130,7 @@ export default function ProfileScreen({ onSignOut, onOpenAdminLiveChat }: Props)
   const [error, setError] = useState<string | null>(null);
   const [savedLoading, setSavedLoading] = useState(false);
   const [savedError, setSavedError] = useState<string | null>(null);
-  const [savedDrops, setSavedDrops] = useState<Array<{
-    id: string;
-    title: string;
-    subtitle: string | null;
-    kind: 'post' | 'video';
-    circleSlug: string;
-    savedAt: number;
-  }>>([]);
+  const [savedDrops, setSavedDrops] = useState<DropPost[]>([]);
   const [savingPrivacyKey, setSavingPrivacyKey] = useState<string | null>(null);
   const [savingNotifyKey, setSavingNotifyKey] = useState<keyof AccountCenterSnapshot['notifications'] | null>(
     null
@@ -232,6 +226,15 @@ export default function ProfileScreen({ onSignOut, onOpenAdminLiveChat }: Props)
     };
     window.addEventListener('popstate', onPop);
     return () => window.removeEventListener('popstate', onPop);
+  }, [page, loadSaved]);
+
+  useEffect(() => {
+    if (page !== 'saved') return undefined;
+    void loadSaved();
+    const timer = setInterval(() => {
+      void loadSaved();
+    }, 8000);
+    return () => clearInterval(timer);
   }, [page, loadSaved]);
 
   const loadSessions = useCallback(async () => {
@@ -585,6 +588,20 @@ export default function ProfileScreen({ onSignOut, onOpenAdminLiveChat }: Props)
         loading={savedLoading}
         error={savedError}
         items={savedDrops}
+        userId={userId}
+        viewerDisplayName={snapshot.user.displayName || 'Circle user'}
+        viewerAvatarUrl={snapshot.user.avatarUrl || null}
+        onToggleSave={async (postId) => {
+          if (!userId) return;
+          const saved = await toggleDropSaveApi(userId, postId);
+          if (!saved) {
+            setSavedDrops((prev) => prev.filter((p) => p.id !== postId));
+          } else {
+            setSavedDrops((prev) =>
+              prev.map((p) => (p.id === postId ? { ...p, savedByMe: true } : p))
+            );
+          }
+        }}
       />
     );
   }

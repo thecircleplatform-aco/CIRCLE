@@ -2,6 +2,7 @@ import React from 'react';
 import { StyleSheet, Text } from 'react-native';
 
 import { MentionTextParts } from './MentionTextParts';
+import { parseInlineRichText } from '../src/shared/composer/richText';
 
 type Props = {
   text?: string;
@@ -26,9 +27,22 @@ export function MessageBubble({
   metaOutgoingColor,
   onMentionPress,
 }: Props) {
+  const richParts = parseInlineRichText(text || '');
   return (
     <Text style={[styles.body, textStyle]}>
-      <MentionTextParts text={text || ''} isOutgoing={isOutgoing} onMentionPress={onMentionPress} />
+      {richParts.map((part, idx) => (
+        <Text
+          key={`${part.text}-${idx}`}
+          style={[
+            part.bold ? styles.bold : null,
+            part.italic ? styles.italic : null,
+            part.strike ? styles.strike : null,
+            part.mono ? styles.mono : null,
+          ]}
+        >
+          <MentionTextParts text={part.text || ''} isOutgoing={isOutgoing} onMentionPress={onMentionPress} />
+        </Text>
+      ))}
       {showInlineMeta ? (
         <Text
           style={[
@@ -53,6 +67,10 @@ const styles = StyleSheet.create({
     lineHeight: 20,
     maxWidth: '100%',
   },
+  bold: { fontWeight: '800' },
+  italic: { fontStyle: 'italic' },
+  strike: { textDecorationLine: 'line-through' },
+  mono: { fontFamily: 'monospace' },
   meta: {
     fontSize: 11,
     fontWeight: '500',

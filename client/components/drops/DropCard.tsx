@@ -17,6 +17,7 @@ import {
   Dimensions,
   FlatList,
   Linking,
+  Platform,
   Pressable,
   Share,
   StyleSheet,
@@ -221,13 +222,43 @@ export default function DropCard({
     const payload = `${item.authorName}\n${text}${dropPermalink ? `\n${dropPermalink}` : ''}${
       mediaUrl ? `\n${mediaUrl}` : ''
     }`;
+    const fallbackPrompt = () => {
+      if (Platform.OS === 'web' && typeof window !== 'undefined' && typeof window.prompt === 'function') {
+        window.prompt('Copy and share this drop:', payload);
+      } else {
+        Alert.alert('Share', payload);
+      }
+    };
     try {
-      await Share.share({
-        message: payload,
-        url: dropPermalink || mediaUrl || undefined,
-      });
-    } catch {
-      /* user dismissed */
+      if (Platform.OS === 'web' && typeof navigator !== 'undefined') {
+        if (typeof navigator.share === 'function') {
+          try {
+            await navigator.share({
+              title: `${item.authorName} on Circle`,
+              text,
+              url: dropPermalink || mediaUrl || undefined,
+            });
+            return;
+          } catch {
+            // user cancel or unsupported payload shape, continue to clipboard fallback
+          }
+        }
+        if (navigator.clipboard?.writeText) {
+          try {
+            await navigator.clipboard.writeText(payload);
+            Alert.alert('Share', 'Post link copied to clipboard.');
+            return;
+          } catch {
+            // clipboard can fail on insecure origins; fall through to prompt fallback
+          }
+        }
+        fallbackPrompt();
+        return;
+      }
+      await Share.share({ message: payload, url: dropPermalink || mediaUrl || undefined });
+    } catch (e) {
+      fallbackPrompt();
+      if (!(e instanceof Error)) return;
     }
   }, [item.authorName, item.originalText, item.text, item.videoUrl, item.imageUrl, linkHref, dropPermalink]);
 

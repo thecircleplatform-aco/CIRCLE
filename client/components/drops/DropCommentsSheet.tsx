@@ -233,7 +233,7 @@ export default function DropCommentsSheet({
                 onChangeText={setDraft}
                 placeholder={placeholder}
                 placeholderTextColor={theme.placeholder}
-                style={[styles.input, { color: theme.text }]}
+                style={[styles.input, styles.inputWebNoFocusRing, { color: theme.text }]}
                 multiline
                 maxLength={240}
               />
@@ -370,6 +370,15 @@ const styles = StyleSheet.create({
     paddingVertical: 10,
     fontSize: 15,
   },
+  inputWebNoFocusRing: Platform.select({
+    web: {
+      borderWidth: 0,
+      outlineWidth: 0,
+      outlineColor: 'transparent',
+      boxShadow: 'none',
+    },
+    default: {},
+  }),
   gifBtn: { paddingHorizontal: 4, paddingVertical: 6 },
   gifLabel: { fontWeight: '800', fontSize: 12 },
   inlinePost: {

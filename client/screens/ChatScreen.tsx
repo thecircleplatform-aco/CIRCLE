@@ -1152,7 +1152,7 @@ export default function ChatScreen({
       const uid = userId;
       const cid = chatId;
       if (!uid || !cid) return;
-      if (!('fileUri' in payload) || !payload.fileUri.trim()) {
+      if (!('fileUri' in payload) && !('blob' in payload)) {
         console.warn('[voice] missing local fileUri payload');
         Alert.alert('Voice message failed', 'No local audio file was captured. Please try again.');
         return;
@@ -1161,7 +1161,12 @@ export default function ChatScreen({
 
       const clientUploadId = Crypto.randomUUID();
       const tempId = `pending-voice-${clientUploadId}`;
-      const playUri = payload.fileUri;
+      const playUri =
+        'fileUri' in payload && payload.fileUri.trim()
+          ? payload.fileUri
+          : 'blob' in payload
+            ? URL.createObjectURL(payload.blob)
+            : '';
       const pendingReply = replyTarget ? replySnapshotFromTarget(replyTarget) : undefined;
 
       setMessages((prev) => [

@@ -3,6 +3,7 @@ import { apiErrorOrHttpFallback } from './apiUserFacingError';
 import { readJsonObjectSafe } from './httpJson';
 import { circleApiBaseUrl } from './circleApiEnv';
 import { normalizeUserGender, type UserGender } from './userGender';
+import type { DropPost } from './dropsApi';
 
 export type AudienceValue = 'everyone' | 'followers' | 'nobody';
 
@@ -159,16 +160,7 @@ export async function updateAccountProfile(
   };
 }
 
-export async function fetchSavedDrops(userId: string): Promise<
-  Array<{
-    id: string;
-    title: string;
-    subtitle: string | null;
-    kind: 'post' | 'video';
-    circleSlug: string;
-    savedAt: number;
-  }>
-> {
+export async function fetchSavedDrops(userId: string): Promise<DropPost[]> {
   const api = circleApiBaseUrl();
   const res = await fetch(`${api}/api/auth/account-center/saved-drops`, {
     headers: sessionHeaders(userId),
@@ -181,13 +173,50 @@ export async function fetchSavedDrops(userId: string): Promise<
   const rows = Array.isArray(data.items) ? data.items : [];
   return rows.map((row) => {
     const item = row as Record<string, unknown>;
+    const payloadRaw = item.payload;
+    const payload =
+      payloadRaw && typeof payloadRaw === 'object' && !Array.isArray(payloadRaw)
+        ? (payloadRaw as Record<string, unknown>)
+        : {};
+    const detectedTopicsRaw = item.detectedTopics;
+    const detectedTopics = Array.isArray(detectedTopicsRaw)
+      ? detectedTopicsRaw.map((v) => String(v))
+      : [];
+    const authorCircled = Boolean(item.authorCircledByMe ?? item.authorFollowedByMe);
     return {
       id: String(item.id ?? ''),
-      title: String(item.title ?? ''),
-      subtitle: item.subtitle != null ? String(item.subtitle) : null,
-      kind: item.kind === 'video' ? 'video' : 'post',
-      circleSlug: String(item.circleSlug ?? 'general'),
-      savedAt: Number(item.savedAt ?? 0),
+      authorUserId: String(item.authorUserId ?? ''),
+      authorName: String(item.authorName ?? 'Circle user'),
+      authorAvatarUrl: item.authorAvatarUrl != null ? String(item.authorAvatarUrl) : null,
+      circleId: item.circleId != null ? String(item.circleId) : null,
+      circleSlug: String(item.circleSlug ?? 'public'),
+      circleTitle: String(item.circleTitle ?? 'Public Profile'),
+      visibility: item.visibility === 'public' ? 'public' : 'circle',
+      text: String(item.text ?? ''),
+      originalText: String(item.originalText ?? item.text ?? ''),
+      imageUrl: item.imageUrl != null ? String(item.imageUrl) : null,
+      videoUrl: item.videoUrl != null ? String(item.videoUrl) : null,
+      languageCode: String(item.languageCode ?? 'en'),
+      createdAt: Number(item.createdAt ?? 0),
+      likeCount: Number(item.likeCount ?? 0),
+      replyCount: Number(item.replyCount ?? 0),
+      redropCount: Number(item.redropCount ?? 0),
+      likedByMe: Boolean(item.likedByMe),
+      savedByMe: Boolean(item.savedByMe ?? true),
+      authorFollowedByMe: authorCircled,
+      authorCircledByMe: authorCircled,
+      topic: String(item.topic ?? 'general'),
+      postType: String(item.postType ?? 'text') as DropPost['postType'],
+      payload,
+      detectedTopics,
+      reachState: String(item.reachState ?? 'normal'),
+      viewCount: Number(item.viewCount ?? 0),
+      aiRiskScore: Number(item.aiRiskScore ?? 0),
+      videoDurationMs: item.videoDurationMs != null ? Number(item.videoDurationMs) : null,
+      authorTotalViews: Number(item.authorTotalViews ?? 0),
+      authorTotalLikes: Number(item.authorTotalLikes ?? 0),
+      authorCirclesGained: Number(item.authorCirclesGained ?? 0),
+      authorWeeklyGrowth: Number(item.authorWeeklyGrowth ?? 0),
     };
   });
 }

@@ -3,24 +3,30 @@ import { StatusBar } from 'expo-status-bar';
 import React from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useShellTheme } from '../../contexts/ShellThemeContext';
-
-type SavedDrop = {
-  id: string;
-  title: string;
-  subtitle: string | null;
-  kind: 'post' | 'video';
-  circleSlug: string;
-  savedAt: number;
-};
+import type { DropPost } from '../../lib/dropsApi';
+import DropCard from '../../components/drops/DropCard';
 
 type Props = {
   onBack: () => void;
   loading: boolean;
   error: string | null;
-  items: SavedDrop[];
+  items: DropPost[];
+  userId: string | null;
+  viewerDisplayName: string;
+  viewerAvatarUrl: string | null;
+  onToggleSave: (postId: string) => Promise<void> | void;
 };
 
-export default function SavedDropsScreen({ onBack, loading, error, items }: Props) {
+export default function SavedDropsScreen({
+  onBack,
+  loading,
+  error,
+  items,
+  userId,
+  viewerDisplayName,
+  viewerAvatarUrl,
+  onToggleSave,
+}: Props) {
   const { mode, theme } = useShellTheme();
   const dark = mode === 'dark';
   return (
@@ -59,15 +65,25 @@ export default function SavedDropsScreen({ onBack, loading, error, items }: Prop
         {items.map((item) => (
           <View
             key={item.id}
-            style={[styles.card, { borderColor: theme.border, backgroundColor: theme.surface2 }]}
+            style={styles.card}
           >
-            <Text style={[styles.cardTitle, { color: theme.text }]}>{item.title || 'Untitled drop'}</Text>
-            {item.subtitle ? (
-              <Text style={[styles.cardSub, { color: theme.textSecondary }]}>{item.subtitle}</Text>
-            ) : null}
-            <Text style={[styles.cardMeta, { color: theme.textMuted }]}>
-              {item.kind === 'video' ? 'Video' : 'Post'} · {item.circleSlug}
-            </Text>
+            <DropCard
+              item={item}
+              viewerUserId={userId}
+              viewerDisplayName={viewerDisplayName}
+              viewerAvatarUrl={viewerAvatarUrl}
+              isMediaActive
+              onLike={() => {}}
+              onSave={(postId) => void onToggleSave(postId)}
+              onRedrop={() => {}}
+              onEdit={() => {}}
+              onDelete={() => {}}
+              onJoinCircle={() => {}}
+              onTranslate={() => {}}
+              onFollowChange={() => {}}
+              onFollowRequest={async () => false}
+              onCommentPosted={() => {}}
+            />
           </View>
         ))}
       </ScrollView>
@@ -97,15 +113,7 @@ const styles = StyleSheet.create({
   },
   emptyText: { fontWeight: '800', fontSize: 15 },
   note: { fontWeight: '600' },
-  card: {
-    borderRadius: 8,
-    borderWidth: 1,
-    padding: 12,
-    gap: 5,
-  },
-  cardTitle: { fontSize: 15, fontWeight: '800' },
-  cardSub: { fontSize: 13, fontWeight: '500' },
-  cardMeta: { fontSize: 12, fontWeight: '700' },
+  card: {},
   error: {
     borderWidth: 1,
     borderRadius: 7,

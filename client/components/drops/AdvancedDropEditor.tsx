@@ -1,12 +1,13 @@
 import React, { useMemo, useState } from 'react';
-import { Alert, Image, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
-import { CircleHelp, Image as ImageIcon, Video, X } from 'lucide-react-native';
+import { Alert, Image, Pressable, ScrollView, StyleSheet, Text, TextInput, View, type NativeSyntheticEvent, type TextInputSelectionChangeEventData } from 'react-native';
+import { CircleHelp, Image as ImageIcon, Plus, Video, X } from 'lucide-react-native';
 import { useShellTheme } from '../../contexts/ShellThemeContext';
 import { pickImageFromLibrary, pickMultipleImagesFromLibrary } from '../../lib/imageSend';
 import { VIDEO_PICK_MAX_DURATION_SEC, pickVideoFromLibrary, uploadPickedVideo } from '../../lib/videoSend';
 import DropPreview from './DropPreview';
 import FormattingToolbar, { type FormattingAction } from './FormattingToolbar';
 import ImageCanvasEditor, { type ImageCanvasEdits } from './ImageCanvasEditor';
+import { applyFormattingAction } from '../../src/shared/composer/richText';
 
 type Props = {
   visible: boolean;
@@ -21,19 +22,7 @@ type Props = {
   }) => Promise<void> | void;
 };
 
-function applyAction(value: string, action: FormattingAction): string {
-  const suffix = value.length && !value.endsWith('\n') ? '\n' : '';
-  if (action === 'bold') return `${value}*bold*`;
-  if (action === 'italic') return `${value}_italic_`;
-  if (action === 'strike') return `${value}~strike~`;
-  if (action === 'mono') return `${value}\`mono\``;
-  if (action === 'heading') return `${value}${suffix}# Heading`;
-  if (action === 'bullet') return `${value}${suffix}- Bullet`;
-  if (action === 'number') return `${value}${suffix}1. Numbered`;
-  if (action === 'quote') return `${value}${suffix}> Quote`;
-  if (action === 'divider') return `${value}${suffix}---`;
-  return value;
-}
+const MAX_ADVANCED_IMAGES = 5;
 
 export default function AdvancedDropEditor({ visible, onBack, onSubmit }: Props) {
   const { theme } = useShellTheme();
@@ -46,6 +35,7 @@ export default function AdvancedDropEditor({ visible, onBack, onSubmit }: Props)
   const [hoveredImage, setHoveredImage] = useState<string | null>(null);
   const [imageEdits, setImageEdits] = useState<Record<string, ImageCanvasEdits>>({});
   const [posting, setPosting] = useState(false);
+  const [bodySelection, setBodySelection] = useState({ start: 0, end: 0 });
 
   const canPost = useMemo(() => body.trim().length > 0 || images.length > 0 || !!videoUrl, [body, images.length, videoUrl]);
 
@@ -98,14 +88,22 @@ export default function AdvancedDropEditor({ visible, onBack, onSubmit }: Props)
           placeholderTextColor={theme.placeholder}
           style={[styles.titleInput, { borderColor: theme.inputBorder, backgroundColor: theme.inputBg, color: theme.text }]}
         />
-        <FormattingToolbar onAction={(action) => setBody((prev) => applyAction(prev, action))} />
+        <FormattingToolbar
+          onAction={(action: FormattingAction) =>
+            setBody((prev) => {
+              const next = applyFormattingAction(prev, action, bodySelection);
+              if (next.selection) requestAnimationFrame(() => setBodySelection(next.selection!));
+              return next.text;
+            })
+          }
+        />
         <View style={styles.mediaRow}>
           <Pressable
             style={[styles.mediaBtn, { borderColor: theme.inputBorder, backgroundColor: theme.inputBg }]}
             onPress={async () => {
               const picked = await pickImageFromLibrary();
               if (!picked) return;
-              setImages((prev) => [...prev, picked.publicUrl].slice(0, 8));
+              setImages((prev) => [...prev, picked.publicUrl].slice(0, MAX_ADVANCED_IMAGES));
               setVideoUrl(null);
             }}
           >
@@ -117,7 +115,7 @@ export default function AdvancedDropEditor({ visible, onBack, onSubmit }: Props)
             onPress={async () => {
               const list = await pickMultipleImagesFromLibrary(8);
               if (!list.length) return;
-              setImages(list.map((v) => v.publicUrl));
+              setImages(list.map((v) => v.publicUrl).slice(0, MAX_ADVANCED_IMAGES));
               setVideoUrl(null);
             }}
           >
@@ -186,11 +184,33 @@ export default function AdvancedDropEditor({ visible, onBack, onSubmit }: Props)
                 ) : null}
               </Pressable>
             ))}
+            {images.length < MAX_ADVANCED_IMAGES ? (
+              <Pressable
+                style={[styles.imageAddMore, { borderColor: theme.inputBorder, backgroundColor: theme.inputBg }]}
+                onPress={async () => {
+                  const picked = await pickImageFromLibrary();
+                  if (!picked) return;
+                  setImages((prev) => [...prev, picked.publicUrl].slice(0, MAX_ADVANCED_IMAGES));
+                  setVideoUrl(null);
+                }}
+                accessibilityRole="button"
+                accessibilityLabel={`Add image (${images.length}/${MAX_ADVANCED_IMAGES})`}
+              >
+                <Plus size={18} color={theme.textMuted} />
+                <Text style={[styles.imageAddMoreText, { color: theme.textMuted }]}>
+                  Add
+                </Text>
+              </Pressable>
+            ) : null}
           </View>
         ) : null}
         <TextInput
           value={body}
           onChangeText={setBody}
+          onSelectionChange={(e: NativeSyntheticEvent<TextInputSelectionChangeEventData>) =>
+            setBodySelection(e.nativeEvent.selection)
+          }
+          selection={bodySelection}
           multiline
           placeholder="Write rich drop content..."
           placeholderTextColor={theme.placeholder}
@@ -246,6 +266,16 @@ const styles = StyleSheet.create({
   mediaBtn: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 999, paddingHorizontal: 10, paddingVertical: 7, flexDirection: 'row', alignItems: 'center', gap: 6 },
   editRow: { flexDirection: 'row', gap: 8, flexWrap: 'wrap' },
   imageChip: { borderRadius: 10, borderWidth: StyleSheet.hairlineWidth, width: 88, height: 88, overflow: 'hidden', position: 'relative' },
+  imageAddMore: {
+    width: 88,
+    height: 88,
+    borderRadius: 10,
+    borderWidth: StyleSheet.hairlineWidth,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 4,
+  },
+  imageAddMoreText: { fontSize: 12, fontWeight: '700' },
   imageChipThumb: { width: '100%', height: '100%' },
   imageChipOverlay: {
     ...StyleSheet.absoluteFillObject,

@@ -609,26 +609,90 @@ async function getSavedDrops(userId) {
   const rows = await q(
     `SELECT
       p.id,
+      p.author_user_id,
+      p.circle_id,
+      p.visibility,
       p.text,
+      p.original_text,
+      p.image_url,
       p.video_url,
+      p.language_code,
+      p.post_type,
+      p.payload_json,
+      p.detected_topics_json,
+      p.reach_state,
+      p.view_count,
+      p.ai_risk_score,
+      p.video_duration_ms,
+      p.created_at,
+      u.display_name,
+      u.avatar_url,
       c.slug AS circle_slug,
+      c.title AS circle_title,
+      COALESCE(l.like_count, 0)::bigint AS like_count,
+      COALESCE(r.reply_count, 0)::bigint AS reply_count,
+      COALESCE(rd.redrop_count, 0)::bigint AS redrop_count,
+      0::bigint AS author_total_views,
+      0::bigint AS author_total_likes,
+      0::bigint AS author_circles_gained,
+      0::bigint AS author_weekly_growth,
+      EXISTS(SELECT 1 FROM likes ml WHERE ml.post_id = p.id AND ml.user_id = ?) AS liked_by_me,
+      TRUE AS saved_by_me,
+      EXISTS(SELECT 1 FROM follows fo WHERE fo.follower_user_id = ? AND fo.target_user_id = p.author_user_id) AS author_followed_by_me,
       s.saved_at
     FROM saved_posts s
     JOIN posts p ON p.id = s.post_id
+    LEFT JOIN users u ON u.id = p.author_user_id
     LEFT JOIN circles c ON c.id = p.circle_id
+    LEFT JOIN (SELECT post_id, COUNT(*)::bigint AS like_count FROM likes GROUP BY post_id) l ON l.post_id = p.id
+    LEFT JOIN (SELECT post_id, COUNT(*)::bigint AS reply_count FROM replies GROUP BY post_id) r ON r.post_id = p.id
+    LEFT JOIN (
+      SELECT post_id, COUNT(*)::bigint AS redrop_count
+      FROM feed_signals WHERE signal_type = 'redrop' GROUP BY post_id
+    ) rd ON rd.post_id = p.id
     WHERE s.user_id = ?
+      AND p.moderation_state <> 'blocked'
+      AND p.reach_state <> 'frozen'
     ORDER BY s.saved_at DESC
     LIMIT 200`,
-    [userId]
+    [userId, userId, userId]
   );
-  const compact = (value, max) => String(value || '').replace(/\s+/g, ' ').trim().slice(0, max);
   return rows.rows.map((r) => ({
     id: r.id,
-    title: compact(r.text, 88) || 'Untitled drop',
-    subtitle: compact(r.text, 180) || null,
-    kind: r.video_url ? 'video' : 'post',
+    authorUserId: r.author_user_id,
+    authorName: r.display_name || 'Circle user',
+    authorAvatarUrl: r.avatar_url || null,
+    circleId: r.circle_id || null,
     circleSlug: r.circle_slug || 'public',
+    circleTitle: r.circle_title || 'Public Profile',
+    visibility: r.visibility === 'public' ? 'public' : 'circle',
+    text: String(r.text || ''),
+    originalText: String(r.original_text || r.text || ''),
+    imageUrl: r.image_url || null,
+    videoUrl: r.video_url || null,
+    languageCode: r.language_code || 'en',
+    createdAt: Number(r.created_at || 0),
+    likeCount: Number(r.like_count || 0),
+    replyCount: Number(r.reply_count || 0),
+    redropCount: Number(r.redrop_count || 0),
+    likedByMe: Boolean(r.liked_by_me),
+    savedByMe: true,
+    authorFollowedByMe: Boolean(r.author_followed_by_me),
+    authorCircledByMe: Boolean(r.author_followed_by_me),
+    topic: 'general',
+    postType: r.post_type || 'text',
+    payload: safeJsonParse(r.payload_json, {}),
+    detectedTopics: safeJsonParse(r.detected_topics_json, []),
+    reachState: r.reach_state || 'normal',
+    viewCount: Number(r.view_count || 0),
+    aiRiskScore: Number(r.ai_risk_score || 0),
+    videoDurationMs: r.video_duration_ms != null ? Number(r.video_duration_ms) : null,
+    authorTotalViews: Number(r.author_total_views || 0),
+    authorTotalLikes: Number(r.author_total_likes || 0),
+    authorCirclesGained: Number(r.author_circles_gained || 0),
+    authorWeeklyGrowth: Number(r.author_weekly_growth || 0),
     savedAt: Number(r.saved_at || 0),
+    kind: r.video_url ? 'video' : 'post',
   }));
 }
 
