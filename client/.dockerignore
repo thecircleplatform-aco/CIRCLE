@@ -17,3 +17,8 @@ dist-web-verify*
 npm-debug.log*
 
 .git
+
+# Windows reserved-device ghost path can appear as `client/nul` and break tar context.
+nul
+**/nul
+**/nul/**

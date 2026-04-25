@@ -28,6 +28,8 @@ export type ViewerActionId =
 type Props = {
   variant: 'mobile' | 'web';
   onAction: (id: ViewerActionId) => void;
+  /** Filled star for the Star action (favourites). */
+  starFilled?: boolean;
 };
 
 const ACTIONS: { id: ViewerActionId; label: string; Icon: typeof Star }[] = [
@@ -44,25 +46,36 @@ function IconGlyph({ children }: { children: React.ReactNode }) {
   return <View style={styles.glyph}>{children}</View>;
 }
 
-export function ViewerActions({ variant, onAction }: Props) {
+export function ViewerActions({ variant, onAction, starFilled }: Props) {
   const isWeb = variant === 'web';
-  const content = ACTIONS.map(({ id, label, Icon }) => (
-    <Pressable
-      key={id}
-      onPress={() => onAction(id)}
-      style={({ pressed }) => [
-        isWeb ? styles.chipWeb : styles.chipMobile,
-        pressed && styles.pressed,
-      ]}
-      accessibilityRole="button"
-      accessibilityLabel={label}
-    >
-      <IconGlyph>
-        <Icon color="#f1f5f9" size={isWeb ? 20 : 22} strokeWidth={2} />
-      </IconGlyph>
-      <Text style={isWeb ? styles.labelWeb : styles.labelMobile}>{label}</Text>
-    </Pressable>
-  ));
+  const content = ACTIONS.map(({ id, label, Icon }) => {
+    const isStar = id === 'star';
+    const starColor = isStar && starFilled ? '#fbbf24' : '#f1f5f9';
+    const starFill = isStar && starFilled ? '#fbbf24' : 'transparent';
+    return (
+      <Pressable
+        key={id}
+        onPress={() => onAction(id)}
+        style={({ pressed }) => [
+          isWeb ? styles.chipWeb : styles.chipMobile,
+          pressed && styles.pressed,
+        ]}
+        accessibilityRole="button"
+        accessibilityLabel={isStar && starFilled ? 'Remove from favourites' : label}
+      >
+        <IconGlyph>
+          {isStar ? (
+            <Star color={starColor} size={isWeb ? 20 : 22} strokeWidth={2} fill={starFill} />
+          ) : (
+            <Icon color="#f1f5f9" size={isWeb ? 20 : 22} strokeWidth={2} />
+          )}
+        </IconGlyph>
+        <Text style={isWeb ? styles.labelWeb : styles.labelMobile}>
+          {isStar && starFilled ? 'Favourited' : label}
+        </Text>
+      </Pressable>
+    );
+  });
 
   if (isWeb) {
     return (

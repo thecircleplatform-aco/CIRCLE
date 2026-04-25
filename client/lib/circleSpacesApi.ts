@@ -357,6 +357,15 @@ export type PublicUserProfile = {
   activity: ProfileActivity | null;
 };
 
+export type ProfileFollowUser = {
+  peerUserId: string;
+  displayName: string;
+  circleId: string;
+  avatarUrl: string | null;
+  gender: string;
+  sinceAt: number;
+};
+
 const PROFILE_HTML_ERR = 'PROFILE_HTML_RESPONSE';
 
 async function readJsonUserProfileBody(res: Response): Promise<Record<string, unknown>> {
@@ -682,6 +691,42 @@ export async function fetchUserPublicProfileApi(
   }
 }
 
+export async function fetchUserProfileFollowsApi(
+  sessionUserId: string,
+  targetUserId: string,
+  opts?: { mode?: 'following' | 'followers'; limit?: number }
+): Promise<ProfileFollowUser[]> {
+  const mode = opts?.mode === 'followers' ? 'followers' : 'following';
+  const limit = Math.min(120, Math.max(1, Number(opts?.limit) || 60));
+  const params = new URLSearchParams({ mode, limit: String(limit) });
+  const api = circleApiBaseUrl();
+  const res = await fetch(
+    `${api}/api/users/${encodeURIComponent(targetUserId.trim())}/follows?${params.toString()}`,
+    {
+      headers: sessionHeaders(sessionUserId),
+    }
+  );
+  const data = await readJsonObjectSafe(res, 'user_profile_follows');
+  if (res.status === 404) return [];
+  if (!res.ok) {
+    throw new Error(
+      apiErrorOrHttpFallback(typeof data.error === 'string' ? data.error : undefined, `profile_follows HTTP ${res.status}`)
+    );
+  }
+  const rows = Array.isArray(data.users) ? data.users : [];
+  return rows.map((row) => {
+    const u = row as Record<string, unknown>;
+    return {
+      peerUserId: String(u.peerUserId ?? ''),
+      displayName: String(u.displayName ?? 'Circle user'),
+      circleId: String(u.circleId ?? ''),
+      avatarUrl: u.avatarUrl != null ? String(u.avatarUrl) : null,
+      gender: String(u.gender ?? 'other'),
+      sinceAt: Number(u.sinceAt ?? 0),
+    };
+  });
+}
+
 export async function discoverUsersForDmApi(
   userId: string,
   opts?: { limit?: number; search?: string }
@@ -861,6 +906,25 @@ export async function listPrivateDmChatsApi(
       supportTargetUserId: r.supportTargetUserId != null ? String(r.supportTargetUserId) : undefined,
     };
   });
+}
+
+/** Persist removing a 1:1 DM from the list (server). No-op if there is no DM row yet (404). */
+export async function hideDmFromListApi(sessionUserId: string, peerUserId: string): Promise<void> {
+  const api = circleApiBaseUrl();
+  const res = await fetch(`${api}/api/dm/hide`, {
+    method: 'POST',
+    headers: sessionHeaders(sessionUserId),
+    body: JSON.stringify({ peerUserId: peerUserId.trim() }),
+  });
+  const data = await readJsonObjectSafe(res, 'dm_hide');
+  if (res.status === 404) {
+    return;
+  }
+  if (!res.ok) {
+    throw new Error(
+      apiErrorOrHttpFallback(typeof data.error === 'string' ? data.error : undefined, `dm_hide HTTP ${res.status}`)
+    );
+  }
 }
 
 export async function markChatReadApi(userId: string, chatId: string): Promise<void> {

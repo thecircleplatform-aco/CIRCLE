@@ -4,6 +4,7 @@ import { Modal, Platform, Pressable, StyleSheet, Text, View } from 'react-native
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { UserProfileBody } from './UserProfileBody';
+import { UserProfileScreenCaptureGuard } from './UserProfileScreenCaptureGuard';
 
 type Props = {
   visible: boolean;
@@ -36,6 +37,7 @@ export function UserProfileModal({
 
   return (
     <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
+      {visible ? <UserProfileScreenCaptureGuard variant="modal" /> : null}
       <View style={[styles.root, { paddingTop: insets.top + 8 }]}>
         <Pressable style={styles.backdrop} onPress={onClose} accessibilityLabel="Close profile" />
         <View

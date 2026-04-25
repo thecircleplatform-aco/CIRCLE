@@ -32,13 +32,15 @@ import { avatarStyleForGender } from '../lib/userGender';
 import { ReplyPreviewComposer } from './quickReply/ReplyPreviewComposer';
 import { parseInlineRichText } from '../src/shared/composer/richText';
 
-const MIN_INPUT_H = 44;
-const MAX_INPUT_H = 44;
-const INPUT_PAD_V = 10;
+/** Single-line composer height — kept compact for a denser, more “product” feel. */
+const MIN_INPUT_H = 38;
+const INPUT_PAD_V = 6;
 const ICON = '#1a1a1a';
 const ICON_MUTED = '#8D959E';
 const PLACEHOLDER = '#8696a0';
-const TELEGRAM_BLUE = '#3390EC';
+/** Cursor / selection tint — kept subtle so the bar feels less “messaging toy” blue. */
+const COMPOSER_ACCENT_LIGHT = '#475569';
+const COMPOSER_ACCENT_DARK = '#94a3b8';
 const COMMAND_INSET = 44;
 
 const SLASH_COMMANDS = [
@@ -335,15 +337,19 @@ export const ChatComposer = forwardRef<ChatComposerRef, ChatComposerProps>(
       () =>
         Platform.OS === 'web'
           ? ({
-              minHeight: 20,
+              minHeight: 18,
               borderWidth: 0,
               outlineStyle: 'none',
               outlineWidth: 0,
               outlineColor: 'transparent',
               boxShadow: 'none',
+              /** Must match `inputShell` + inner pill rounding so the field isn’t a sharp rectangle. */
+              borderRadius: 16,
+              // RN Web maps this to CSS `caret-color` so the I-beam is visible on dark UIs.
+              caretColor: darkMode ? COMPOSER_ACCENT_DARK : COMPOSER_ACCENT_LIGHT,
             } as const)
           : undefined,
-      []
+      [darkMode]
     );
 
     const voiceWebHandlers =
@@ -531,6 +537,7 @@ export const ChatComposer = forwardRef<ChatComposerRef, ChatComposerProps>(
             styles.pill,
             darkMode ? styles.pillDark : styles.pillLight,
             Platform.OS === 'web' ? styles.pillShadowWeb : styles.pillShadowNative,
+            Platform.OS === 'web' && styles.pillWeb,
           ]}
         >
           {onOpenSmileyPanel ? (
@@ -551,9 +558,9 @@ export const ChatComposer = forwardRef<ChatComposerRef, ChatComposerProps>(
               ]}
             >
               {accessoryOpen ? (
-                <KeyboardIcon color={smileyColor} size={24} strokeWidth={2.2} />
+                <KeyboardIcon color={smileyColor} size={20} strokeWidth={2} />
               ) : (
-                <Smile color={smileyColor} size={24} strokeWidth={2.2} />
+                <Smile color={smileyColor} size={20} strokeWidth={2} />
               )}
             </Pressable>
           ) : null}
@@ -571,7 +578,7 @@ export const ChatComposer = forwardRef<ChatComposerRef, ChatComposerProps>(
                 pressed && connected && styles.hitPressed,
               ]}
             >
-              <ImagePlus color={smileyColor} size={24} strokeWidth={2.2} />
+              <ImagePlus color={smileyColor} size={20} strokeWidth={2} />
             </Pressable>
           ) : null}
 
@@ -609,7 +616,9 @@ export const ChatComposer = forwardRef<ChatComposerRef, ChatComposerProps>(
                   </Text>
                 ))
               ) : (
-                <Text style={[styles.richPlaceholder, darkMode && styles.richPlaceholderDark]}>Message...</Text>
+                <Text style={[styles.richPlaceholder, darkMode && styles.richPlaceholderDark]}>
+                  Write a message…
+                </Text>
               )}
             </Text>
             <TextInput
@@ -627,8 +636,8 @@ export const ChatComposer = forwardRef<ChatComposerRef, ChatComposerProps>(
               onFocus={onInputFocus}
               placeholder=""
               placeholderTextColor="transparent"
-              selectionColor={TELEGRAM_BLUE}
-              cursorColor={TELEGRAM_BLUE}
+              selectionColor={darkMode ? COMPOSER_ACCENT_DARK : COMPOSER_ACCENT_LIGHT}
+              cursorColor={darkMode ? COMPOSER_ACCENT_DARK : COMPOSER_ACCENT_LIGHT}
               editable={connected}
               multiline
               submitBehavior="submit"
@@ -675,11 +684,16 @@ export const ChatComposer = forwardRef<ChatComposerRef, ChatComposerProps>(
                 disabled={!canSend}
                 style={({ pressed }) => [
                   styles.sendCircle,
+                  darkMode && styles.sendCircleDark,
                   !canSend && styles.sendCircleDisabled,
                   pressed && canSend && styles.sendCirclePressed,
                 ]}
               >
-                <Send color="#ffffff" size={20} strokeWidth={2.2} />
+                <Send
+                  color={!canSend ? '#64748b' : darkMode ? '#0f172a' : '#f8fafc'}
+                  size={18}
+                  strokeWidth={2}
+                />
               </Pressable>
             ) : (
               <Pressable
@@ -690,12 +704,25 @@ export const ChatComposer = forwardRef<ChatComposerRef, ChatComposerProps>(
                 {...voiceWebHandlers}
                 style={({ pressed }) => [
                   styles.micCircle,
+                  darkMode && styles.micCircleDark,
                   isRecordingVoice && connected && styles.micCircleRecording,
                   !connected && styles.micCircleDisabled,
                   (pressed || isRecordingVoice) && connected && styles.micCirclePressed,
                 ]}
               >
-                <Mic color="#ffffff" size={20} strokeWidth={2.2} />
+                <Mic
+                  color={
+                    isRecordingVoice && connected
+                      ? '#ffffff'
+                      : !connected
+                        ? '#94a3b8'
+                        : darkMode
+                          ? '#cbd5e1'
+                          : '#475569'
+                  }
+                  size={18}
+                  strokeWidth={2}
+                />
               </Pressable>
             )}
           </View>
@@ -879,43 +906,50 @@ const styles = StyleSheet.create({
     paddingVertical: 10,
   },
   pill: {
-    marginHorizontal: 12,
+    marginHorizontal: 10,
     marginTop: 0,
-    marginBottom: 6,
+    marginBottom: 4,
     flexDirection: 'row',
-    alignItems: 'flex-end',
-    gap: 4,
-    paddingLeft: 6,
-    paddingRight: 6,
-    paddingVertical: 5,
-    borderRadius: 12,
+    alignItems: 'center',
+    alignSelf: 'stretch',
+    width: '100%',
+    gap: 2,
+    paddingLeft: 4,
+    paddingRight: 4,
+    paddingVertical: 2,
+    borderRadius: 20,
     borderWidth: StyleSheet.hairlineWidth,
   },
+  pillWeb: {
+    /** Fill available footer width so it adapts across browser sizes. */
+    width: '100%',
+    marginHorizontal: 0,
+    maxWidth: '100%',
+  },
   pillLight: {
-    backgroundColor: 'rgba(255, 255, 255, 0.94)',
-    borderColor: 'rgba(15, 23, 42, 0.1)',
+    backgroundColor: '#ffffff',
+    borderColor: 'rgba(15, 23, 42, 0.12)',
   },
   pillDark: {
-    backgroundColor: 'rgba(36, 36, 38, 0.94)',
-    borderColor: 'rgba(255, 255, 255, 0.12)',
+    backgroundColor: 'rgba(30, 30, 32, 0.98)',
+    borderColor: 'rgba(255, 255, 255, 0.1)',
   },
   pillShadowWeb: {
-    boxShadow: '0 10px 36px rgba(15, 23, 42, 0.16), 0 2px 10px rgba(15, 23, 42, 0.08)',
+    boxShadow: '0 10px 28px rgba(15, 23, 42, 0.2), 0 2px 8px rgba(15, 23, 42, 0.14)',
   },
   pillShadowNative: {
     shadowColor: '#0f172a',
-    shadowOffset: { width: 0, height: 8 },
-    shadowOpacity: 0.16,
-    shadowRadius: 20,
-    elevation: 14,
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.08,
+    shadowRadius: 8,
+    elevation: 3,
   },
   smileyBtn: {
-    width: 40,
-    height: 44,
+    width: 32,
+    height: 36,
     alignItems: 'center',
     justifyContent: 'center',
     marginLeft: 0,
-    marginBottom: 2,
   },
   hitDisabled: {
     opacity: 0.55,
@@ -928,7 +962,7 @@ const styles = StyleSheet.create({
     minWidth: 0,
     position: 'relative',
     justifyContent: 'center',
-    borderRadius: 10,
+    borderRadius: 16,
     backgroundColor: 'transparent',
     borderWidth: 0,
     overflow: 'hidden',
@@ -937,9 +971,9 @@ const styles = StyleSheet.create({
     ...StyleSheet.absoluteFillObject,
     paddingTop: INPUT_PAD_V,
     paddingBottom: INPUT_PAD_V,
-    paddingLeft: 18,
-    fontSize: 16,
-    lineHeight: 22,
+    paddingLeft: 12,
+    fontSize: 15,
+    lineHeight: 20,
     color: ICON,
   },
   richOverlayDark: {
@@ -961,12 +995,12 @@ const styles = StyleSheet.create({
   },
   textInput: {
     flex: 1,
-    fontSize: 16,
-    lineHeight: 22,
+    fontSize: 15,
+    lineHeight: 20,
     color: ICON,
     paddingTop: INPUT_PAD_V,
     paddingBottom: INPUT_PAD_V,
-    paddingLeft: 18,
+    paddingLeft: 12,
     margin: 0,
     backgroundColor: 'transparent',
     minHeight: MIN_INPUT_H - 2,
@@ -982,7 +1016,7 @@ const styles = StyleSheet.create({
     width: 40,
     alignItems: 'center',
     justifyContent: 'center',
-    borderRadius: 10,
+    borderRadius: 12,
   },
   commandInsideActive: {
     backgroundColor: 'rgba(51, 144, 236, 0.14)',
@@ -1001,43 +1035,55 @@ const styles = StyleSheet.create({
     color: '#94a3b8',
   },
   rightSlot: {
-    width: 44,
-    height: 44,
+    width: 40,
+    height: 40,
     alignItems: 'center',
     justifyContent: 'center',
-    marginBottom: 2,
   },
   micCircle: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
-    backgroundColor: TELEGRAM_BLUE,
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    backgroundColor: '#f1f5f9',
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: 'rgba(15, 23, 42, 0.1)',
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  micCircleDark: {
+    backgroundColor: 'rgba(51, 65, 85, 0.45)',
+    borderColor: 'rgba(148, 163, 184, 0.25)',
   },
   micCircleRecording: {
-    backgroundColor: '#dc2626',
+    backgroundColor: '#b91c1c',
+    borderColor: 'transparent',
   },
   micCircleDisabled: {
-    backgroundColor: '#94a3b8',
+    backgroundColor: '#e2e8f0',
+    borderColor: 'rgba(148, 163, 184, 0.35)',
   },
   micCirclePressed: {
-    opacity: 0.88,
-    transform: [{ scale: 0.96 }],
+    opacity: 0.92,
   },
   sendCircle: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
-    backgroundColor: TELEGRAM_BLUE,
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    backgroundColor: '#1e293b',
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: 'rgba(15, 23, 42, 0.2)',
     alignItems: 'center',
     justifyContent: 'center',
   },
+  sendCircleDark: {
+    backgroundColor: '#f1f5f9',
+    borderColor: 'rgba(241, 245, 249, 0.35)',
+  },
   sendCircleDisabled: {
-    backgroundColor: '#9ca3af',
+    backgroundColor: '#cbd5e1',
+    borderColor: 'rgba(148, 163, 184, 0.4)',
   },
   sendCirclePressed: {
-    opacity: 0.88,
-    transform: [{ scale: 0.96 }],
+    opacity: 0.9,
   },
 });

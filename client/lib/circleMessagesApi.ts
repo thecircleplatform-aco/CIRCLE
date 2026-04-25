@@ -310,6 +310,36 @@ export async function postMessage(
   return data.message;
 }
 
+export async function patchVoiceMessageTranscript(
+  userId: string,
+  chatId: string,
+  messageId: string,
+  voiceTranscript: string
+): Promise<ServerMessage> {
+  const api = circleApiBaseUrl();
+  const res = await fetch(
+    `${api}/api/chats/${encodeURIComponent(chatId)}/messages/${encodeURIComponent(messageId)}/voice-transcript`,
+    {
+      method: 'PATCH',
+      headers: { ...sessionHeaders(userId), 'Content-Type': 'application/json' },
+      body: JSON.stringify({ voiceTranscript }),
+    }
+  );
+  const data = (await res.json()) as { ok?: boolean; message?: ServerMessage; error?: string };
+  if (!res.ok) {
+    throw new Error(
+      apiErrorOrHttpFallback(
+        typeof data.error === 'string' ? data.error : undefined,
+        `voice-transcript HTTP ${res.status}`
+      )
+    );
+  }
+  if (!data.message) {
+    throw new Error('No message in response');
+  }
+  return data.message;
+}
+
 export async function setGhostMessagePublic(
   userId: string,
   chatId: string,

@@ -9,6 +9,8 @@ export type ShellTheme = {
   accent: string;
   accentSoft: string;
   accentFg: string;
+  /** Security / trust accents (e.g. lock + E2EE badge); WhatsApp-adjacent green, distinct from brand blue. */
+  securityPositive: string;
   border: string;
   borderSubtle: string;
   surface: string;
@@ -134,6 +136,7 @@ function light(): ShellTheme {
     accent: BRAND,
     accentSoft: 'rgba(94, 92, 230, 0.14)',
     accentFg: '#ffffff',
+    securityPositive: '#1a9f52',
     border: 'rgba(15, 23, 42, 0.12)',
     borderSubtle: 'rgba(15, 23, 42, 0.08)',
     surface: '#ffffff',
@@ -221,10 +224,10 @@ function light(): ShellTheme {
     profileHeaderMeta: '#475569',
     profileHeaderEmail: '#64748b',
     profileHeaderBio: '#334155',
-    profileHeaderEditBg: 'rgba(94, 92, 230, 0.1)',
-    profileHeaderEditBorder: 'rgba(94, 92, 230, 0.35)',
-    profileHeaderEditText: '#312e81',
-    profileHeaderEditIcon: '#4338ca',
+    profileHeaderEditBg: '#f1f5f9',
+    profileHeaderEditBorder: 'rgba(15, 23, 42, 0.08)',
+    profileHeaderEditText: '#0f172a',
+    profileHeaderEditIcon: '#475569',
     profileHeaderChevron: '#64748b',
     roomsTitle: '#0f172a',
     roomsSub: '#475569',
@@ -257,6 +260,7 @@ function dark(): ShellTheme {
     accent: BRAND,
     accentSoft: 'rgba(94, 92, 230, 0.18)',
     accentFg: '#ffffff',
+    securityPositive: '#34d399',
     border: 'rgba(255, 255, 255, 0.12)',
     borderSubtle: 'rgba(148, 163, 184, 0.2)',
     /** Match `bg` so list/chat canvases are not a separate blue-gray slab (#0b1220). */
@@ -345,10 +349,10 @@ function dark(): ShellTheme {
     profileHeaderMeta: '#cbd5e1',
     profileHeaderEmail: '#94a3b8',
     profileHeaderBio: '#dbeafe',
-    profileHeaderEditBg: 'rgba(99, 102, 241, 0.15)',
-    profileHeaderEditBorder: 'rgba(129, 140, 248, 0.35)',
-    profileHeaderEditText: '#e2e8f0',
-    profileHeaderEditIcon: '#c7d2fe',
+    profileHeaderEditBg: 'rgba(248, 250, 252, 0.08)',
+    profileHeaderEditBorder: 'rgba(255, 255, 255, 0.12)',
+    profileHeaderEditText: '#f1f5f9',
+    profileHeaderEditIcon: '#cbd5e1',
     profileHeaderChevron: '#94a3b8',
     roomsTitle: '#f8fafc',
     roomsSub: '#a1a1aa',

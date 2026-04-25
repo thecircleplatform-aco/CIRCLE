@@ -82,26 +82,57 @@ async function upsertMemberPref(userId, chatId, opts) {
   }
   const t = now();
   const existing = await one(
-    'SELECT auto_delete_sec, disable_sharing FROM dm_chat_member_prefs WHERE chat_id = ? AND user_id = ?',
+    'SELECT auto_delete_sec, disable_sharing, hidden_from_list FROM dm_chat_member_prefs WHERE chat_id = ? AND user_id = ?',
     [chatId, userId]
   );
   const prevAuto = Number(existing?.auto_delete_sec || 0);
   const prevShare = Number(existing?.disable_sharing || 0) === 1 ? 1 : 0;
+  const prevHidden = Number(existing?.hidden_from_list || 0) === 1 ? 1 : 0;
   const nextAuto =
     typeof opts.autoDeleteSec === 'number' && Number.isFinite(opts.autoDeleteSec)
       ? Math.max(0, Math.min(604800, Math.round(opts.autoDeleteSec)))
       : prevAuto;
   const nextShare =
     typeof opts.disableSharing === 'boolean' ? (opts.disableSharing ? 1 : 0) : prevShare;
+  const nextHidden =
+    typeof opts.hiddenFromList === 'boolean' ? (opts.hiddenFromList ? 1 : 0) : prevHidden;
   await q(
-    `INSERT INTO dm_chat_member_prefs (chat_id, user_id, auto_delete_sec, disable_sharing, updated_at)
-     VALUES (?, ?, ?, ?, ?)
+    `INSERT INTO dm_chat_member_prefs (chat_id, user_id, auto_delete_sec, disable_sharing, hidden_from_list, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?)
      ON CONFLICT (chat_id, user_id)
      DO UPDATE SET
        auto_delete_sec = EXCLUDED.auto_delete_sec,
        disable_sharing = EXCLUDED.disable_sharing,
+       hidden_from_list = EXCLUDED.hidden_from_list,
        updated_at = EXCLUDED.updated_at`,
-    [chatId, userId, nextAuto, nextShare, t]
+    [chatId, userId, nextAuto, nextShare, nextHidden, t]
+  );
+}
+
+/** Hide or restore this 1:1 DM on the viewer’s chat list (server-backed). */
+async function setHiddenFromList(userId, chatId, hidden) {
+  await assertChatMember(userId, chatId);
+  if (!(await isPrivateDmChat(chatId))) {
+    const err = new Error('NOT_DM');
+    err.code = 'NOT_DM';
+    throw err;
+  }
+  const t = now();
+  const existing = await one(
+    'SELECT auto_delete_sec, disable_sharing FROM dm_chat_member_prefs WHERE chat_id = ? AND user_id = ?',
+    [chatId, userId]
+  );
+  const auto = Number(existing?.auto_delete_sec || 0);
+  const share = Number(existing?.disable_sharing || 0) === 1 ? 1 : 0;
+  const hid = hidden ? 1 : 0;
+  await q(
+    `INSERT INTO dm_chat_member_prefs (chat_id, user_id, auto_delete_sec, disable_sharing, hidden_from_list, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?)
+     ON CONFLICT (chat_id, user_id)
+     DO UPDATE SET
+       hidden_from_list = EXCLUDED.hidden_from_list,
+       updated_at = EXCLUDED.updated_at`,
+    [chatId, userId, auto, share, hid, t]
   );
 }
 
@@ -162,6 +193,7 @@ module.exports = {
   purgeExpiredForDmChat,
   runPurgeAllPrivateDmChats,
   upsertMemberPref,
+  setHiddenFromList,
   getSummaryForViewer,
   markSecretChat,
   recordGift,

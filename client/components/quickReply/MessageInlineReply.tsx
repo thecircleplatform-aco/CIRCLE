@@ -33,6 +33,7 @@ type Props = {
   /** Tighter spacing when followed by voice/media in the same bubble */
   dense?: boolean;
   onMentionPress?: (mentionWithAt: string) => void;
+  highlightQuery?: string;
 };
 
 function InlineThumb({ uri, messageId }: { uri: string; messageId: string }) {
@@ -81,6 +82,7 @@ export function MessageInlineReply({
   bubbleVariant = 'incoming',
   dense = false,
   onMentionPress,
+  highlightQuery,
 }: Props) {
   const who = replyAuthorLabel(reply, currentUserId);
   const isImage = reply.kind === 'image';
@@ -132,7 +134,13 @@ export function MessageInlineReply({
             ellipsizeMode="tail"
           >
             {isVoice ? 'Voice: ' : isVideo ? 'Video: ' : ''}
-            <MentionTextParts text={snippet} isOutgoing={outgoing} onMentionPress={onMentionPress} />
+            <MentionTextParts
+              text={snippet}
+              isOutgoing={outgoing}
+              onMentionPress={onMentionPress}
+              highlightQuery={highlightQuery}
+              highlightMatchStyle={outgoing ? styles.searchHlOutgoing : styles.searchHlIncoming}
+            />
           </Text>
         </View>
       </View>
@@ -241,5 +249,17 @@ const styles = StyleSheet.create({
   },
   snippetOutgoing: {
     color: '#E2E8F0',
+  },
+  searchHlIncoming: {
+    backgroundColor: 'rgba(250, 204, 21, 0.55)',
+    color: '#0f172a',
+    borderRadius: 3,
+    overflow: 'hidden',
+  },
+  searchHlOutgoing: {
+    backgroundColor: 'rgba(253, 224, 71, 0.88)',
+    color: '#0f172a',
+    borderRadius: 3,
+    overflow: 'hidden',
   },
 });

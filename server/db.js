@@ -50,6 +50,9 @@ async function runMigrations() {
     `CREATE UNIQUE INDEX IF NOT EXISTS idx_users_circle_id ON users (circle_id) WHERE circle_id IS NOT NULL`
   );
   await q(`CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email ON users (email) WHERE email IS NOT NULL`);
+  await q(
+    `CREATE INDEX IF NOT EXISTS idx_users_mobile_fingerprint ON users (mobile_fingerprint) WHERE mobile_fingerprint IS NOT NULL`
+  );
   await q(`ALTER TABLE users ADD COLUMN IF NOT EXISTS translation_lang TEXT NOT NULL DEFAULT 'en'`);
   await q(
     `ALTER TABLE users ADD COLUMN IF NOT EXISTS auto_translate_enabled SMALLINT NOT NULL DEFAULT 1`
@@ -478,6 +481,9 @@ async function runMigrations() {
   `);
   await q(
     `CREATE INDEX IF NOT EXISTS idx_dm_chat_member_prefs_user ON dm_chat_member_prefs (user_id)`
+  );
+  await q(
+    `ALTER TABLE dm_chat_member_prefs ADD COLUMN IF NOT EXISTS hidden_from_list SMALLINT NOT NULL DEFAULT 0`
   );
 
   await q(`ALTER TABLE private_chats ADD COLUMN IF NOT EXISTS is_secret SMALLINT NOT NULL DEFAULT 0`);

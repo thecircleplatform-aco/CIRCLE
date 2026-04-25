@@ -22,7 +22,6 @@ import {
   setCircleCreatorApi,
   toggleDropLikeApi,
   toggleDropSaveApi,
-  type DropFeedMode,
   type DropPost,
   type DropPostType,
   type SuggestedCircle,
@@ -31,29 +30,15 @@ import RepliesScreen from '../RepliesScreen';
 import { translateText } from '../../lib/translateApi';
 import { useShellTheme } from '../../contexts/ShellThemeContext';
 import { useAppUiLocale } from '../../contexts/AppUiLocaleContext';
-import { navSelectionHaptic, uiImpactLight } from '../../lib/haptics';
+import { uiImpactLight } from '../../lib/haptics';
 import { loadDropsTopicProfile, saveDropsTopicProfile } from '../../lib/dropsTopicProfileStorage';
 import { DROPS_NEW_PATH, SAVED_DROPS_PATH, isDropsNewPath } from '../../lib/chatRoute';
 import { connectDropsUploadSocket, retryDropUpload, useDropsUploadProgress } from '../../lib/dropsUploadProgress';
+import { runWhenIdle } from '../../lib/runWhenIdle';
+import { ScreenProfiler } from '../../components/dev/ScreenProfiler';
 import { useAuthStore } from '../../hooks/useAuthStore';
 import { circleApiBaseUrl } from '../../lib/circleApiEnv';
 import { io, type Socket } from 'socket.io-client';
-
-const TABS: { id: DropFeedMode; label: string }[] = [
-  { id: 'for_you', label: 'For You' },
-  { id: 'circling', label: 'Circling' },
-  { id: 'latest', label: 'Latest' },
-  { id: 'trending', label: 'Trending' },
-];
-
-let WebMotionDiv: React.ComponentType<any> | null = null;
-if (Platform.OS === 'web') {
-  try {
-    WebMotionDiv = require('framer-motion').motion.div;
-  } catch {
-    WebMotionDiv = null;
-  }
-}
 
 type ListRow =
   | { type: 'post'; item: DropPost }
@@ -71,8 +56,6 @@ export default function DropsScreen() {
   const [viewerDisplayName, setViewerDisplayName] = useState('');
   const [viewerAvatarUrl, setViewerAvatarUrl] = useState<string | null>(null);
   const [visiblePostId, setVisiblePostId] = useState<string | null>(null);
-  const [mode, setMode] = useState<DropFeedMode>('for_you');
-  const [topic, setTopic] = useState<string | null>(null);
   const [repliesPost, setRepliesPost] = useState<DropPost | null>(null);
   const [items, setItems] = useState<DropPost[]>([]);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
@@ -96,13 +79,11 @@ export default function DropsScreen() {
   const [searchDraft, setSearchDraft] = useState('');
   const [searchHistory, setSearchHistory] = useState<string[]>([]);
   const [showFilterMenu, setShowFilterMenu] = useState(false);
-  const [showTopRow, setShowTopRow] = useState(true);
   const [topicInterest, setTopicInterest] = useState<Record<string, number>>({});
   const [circleInterest, setCircleInterest] = useState<Record<string, number>>({});
   const [selectedCircleId, setSelectedCircleId] = useState<string | null>(null);
   const [circleFilterSearch, setCircleFilterSearch] = useState('');
   const [expandedUploadId, setExpandedUploadId] = useState<number | null>(null);
-  const lastScrollY = useRef(0);
   const tapTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const didHydrateProfile = useRef(false);
   const feedSocketRef = useRef<Socket | null>(null);
@@ -145,8 +126,6 @@ export default function DropsScreen() {
     []
   );
 
-  const feedMode = mode === 'following' ? 'circling' : mode;
-
   const refresh = useCallback(
     async (opts?: { pull?: boolean }) => {
       if (!userId) return;
@@ -155,10 +134,8 @@ export default function DropsScreen() {
       else setLoading(true);
       setError(null);
       try {
-        const topicFilter = feedMode === 'for_you' && topic ? topic.toLowerCase() : undefined;
         const feed = await fetchDropsFeed(userId, {
-          mode: feedMode,
-          topic: topicFilter,
+          mode: 'for_you',
           limit: 20,
           circleId: selectedCircleId || undefined,
         });
@@ -184,7 +161,7 @@ export default function DropsScreen() {
         else setLoading(false);
       }
     },
-    [feedMode, topic, userId, t, selectedCircleId]
+    [userId, t, selectedCircleId]
   );
 
   useEffect(() => {
@@ -197,18 +174,21 @@ export default function DropsScreen() {
       didHydrateProfile.current = false;
       return;
     }
-    void (async () => {
-      const profile = await loadDropsTopicProfile(userId);
-      if (cancelled) return;
-      if (profile) {
-        setTopicInterest(profile.topicInterest || {});
-        setCircleInterest(profile.circleInterest || {});
-        setSelectedCircleId(profile.selectedCircleId ?? null);
-      }
-      didHydrateProfile.current = true;
-    })();
+    const { cancel } = runWhenIdle(() => {
+      void (async () => {
+        const profile = await loadDropsTopicProfile(userId);
+        if (cancelled) return;
+        if (profile) {
+          setTopicInterest(profile.topicInterest || {});
+          setCircleInterest(profile.circleInterest || {});
+          setSelectedCircleId(profile.selectedCircleId ?? null);
+        }
+        didHydrateProfile.current = true;
+      })();
+    });
     return () => {
       cancelled = true;
+      cancel();
     };
   }, [userId]);
 
@@ -217,18 +197,12 @@ export default function DropsScreen() {
     void saveDropsTopicProfile(userId, { topicInterest, circleInterest, selectedCircleId });
   }, [userId, topicInterest, circleInterest, selectedCircleId]);
 
-  useEffect(() => {
-    if (mode !== 'for_you' && topic) setTopic(null);
-  }, [mode, topic]);
-
   const onLoadMore = useCallback(async () => {
     if (!userId || !nextCursor || loadingMore || loading) return;
     setLoadingMore(true);
     try {
-      const topicFilter = feedMode === 'for_you' && topic ? topic.toLowerCase() : undefined;
       const out = await fetchDropsFeed(userId, {
-        mode: feedMode,
-        topic: topicFilter,
+        mode: 'for_you',
         cursor: nextCursor,
         limit: 20,
         circleId: selectedCircleId || undefined,
@@ -238,7 +212,7 @@ export default function DropsScreen() {
     } finally {
       setLoadingMore(false);
     }
-  }, [feedMode, loadingMore, loading, nextCursor, topic, userId, selectedCircleId]);
+  }, [loadingMore, loading, nextCursor, userId, selectedCircleId]);
 
   const listData = useMemo(() => {
     const merged: ListRow[] = [];
@@ -249,16 +223,6 @@ export default function DropsScreen() {
     });
     return merged;
   }, [items, suggestedCircles]);
-
-  const feedTopicCounts = useMemo(() => {
-    const counts: Record<string, number> = {};
-    for (const post of items) {
-      const key = String(post.topic || '').trim().toLowerCase();
-      if (!key) continue;
-      counts[key] = (counts[key] || 0) + 1;
-    }
-    return counts;
-  }, [items]);
 
   const circleOptions = useMemo(() => {
     const map = new Map<string, { circleId: string; title: string; count: number }>();
@@ -284,7 +248,6 @@ export default function DropsScreen() {
       return a.title.localeCompare(b.title);
     });
   }, [items, circleInterest]);
-  const topCircleOptions = useMemo(() => circleOptions.slice(0, 5), [circleOptions]);
   const searchableCircleOptions = useMemo(() => {
     const needle = circleFilterSearch.trim().toLowerCase();
     if (!needle) return circleOptions;
@@ -309,18 +272,21 @@ export default function DropsScreen() {
       setSearchHistory([]);
       return;
     }
-    void (async () => {
-      try {
-        const raw = await AsyncStorage.getItem(searchHistoryStorageKey);
-        if (cancelled) return;
-        const parsed = raw ? JSON.parse(raw) : [];
-        setSearchHistory(Array.isArray(parsed) ? parsed.filter((v) => typeof v === 'string').slice(0, DROPS_SEARCH_HISTORY_LIMIT) : []);
-      } catch {
-        if (!cancelled) setSearchHistory([]);
-      }
-    })();
+    const { cancel } = runWhenIdle(() => {
+      void (async () => {
+        try {
+          const raw = await AsyncStorage.getItem(searchHistoryStorageKey);
+          if (cancelled) return;
+          const parsed = raw ? JSON.parse(raw) : [];
+          setSearchHistory(Array.isArray(parsed) ? parsed.filter((v) => typeof v === 'string').slice(0, DROPS_SEARCH_HISTORY_LIMIT) : []);
+        } catch {
+          if (!cancelled) setSearchHistory([]);
+        }
+      })();
+    });
     return () => {
       cancelled = true;
+      cancel();
     };
   }, [searchHistoryStorageKey]);
 
@@ -370,26 +336,46 @@ export default function DropsScreen() {
     });
   }, [listData, searchNeedle, searchScope, selectedCircleId]);
 
+  const searchLiveHints = useMemo(() => {
+    const q = searchDraft.trim().toLowerCase();
+    if (q.length < 2) return [];
+    type Scored = { text: string; score: number };
+    const map = new Map<string, Scored>();
+    const add = (raw: string, base: number) => {
+      const t = String(raw || '').trim();
+      if (t.length < 2) return;
+      const low = t.toLowerCase();
+      if (!low.includes(q)) return;
+      const bonus = low.startsWith(q) ? 4 : 0;
+      const score = base + bonus;
+      const prev = map.get(low);
+      if (!prev || score > prev.score) map.set(low, { text: t, score });
+    };
+    for (const h of searchHistory) add(h, 5);
+    let n = 0;
+    for (const p of items) {
+      if (n++ > 400) break;
+      if (searchScope === 'users') {
+        add(p.authorName, 2);
+      } else {
+        add(p.topic, 2);
+        add(p.circleTitle, 2);
+        add(p.authorName, 1);
+        for (const dt of p.detectedTopics || []) add(dt, 1);
+        const line = (p.text || '').trim().split('\n')[0] || '';
+        if (line.length >= 2 && line.length <= 44) add(line, 0);
+      }
+    }
+    return [...map.values()]
+      .sort((a, b) => b.score - a.score || a.text.localeCompare(b.text))
+      .slice(0, 8)
+      .map((x) => x.text);
+  }, [items, searchDraft, searchScope, searchHistory]);
+
   const isDark = theme.mode === 'dark';
   const dropsSurfaceBg = theme.dropCardBg || theme.bg;
   const headerIconBg = isDark ? 'rgba(34, 158, 217, 0.15)' : 'rgba(34, 158, 217, 0.12)';
   const headerIconBorder = isDark ? 'rgba(34, 158, 217, 0.45)' : 'rgba(34, 158, 217, 0.32)';
-
-  const onFeedScroll = useCallback((event: { nativeEvent: { contentOffset: { y: number } } }) => {
-    const y = event.nativeEvent.contentOffset.y;
-    const delta = y - lastScrollY.current;
-    if (y <= 20) {
-      if (!showTopRow) setShowTopRow(true);
-      lastScrollY.current = y;
-      return;
-    }
-    if (delta > 8 && y > 64 && showTopRow) {
-      setShowTopRow(false);
-    } else if (delta < -8 && !showTopRow) {
-      setShowTopRow(true);
-    }
-    lastScrollY.current = y;
-  }, [showTopRow]);
 
   const bumpCircleInterest = useCallback((circleId: string | null, amount = 3) => {
     if (!circleId) return;
@@ -446,7 +432,29 @@ export default function DropsScreen() {
     return () => clearInterval(timer);
   }, [userId, refresh]);
 
+  const onComposerPrimaryPress = useCallback(() => {
+    uiImpactLight();
+    if (tapTimerRef.current) {
+      clearTimeout(tapTimerRef.current);
+      tapTimerRef.current = null;
+      if (Platform.OS === 'web' && typeof window !== 'undefined' && window.location.pathname !== DROPS_NEW_PATH) {
+        window.history.pushState({}, '', DROPS_NEW_PATH);
+      }
+      setAdvancedOpen(true);
+      setQuickComposerOpen(false);
+      return;
+    }
+    tapTimerRef.current = setTimeout(() => {
+      tapTimerRef.current = null;
+      setQuickComposerOpen(true);
+    }, 220);
+  }, []);
+
+  const hasHeaderAfterTitle =
+    Boolean(activeCircleLabel) || uploadProgress.active || uploadProgress.history.length > 0;
+
   return (
+    <ScreenProfiler id="Drops">
     <View style={[styles.root, { backgroundColor: dropsSurfaceBg }]}>
       <View
         style={[styles.dropsHeaderStack, showFilterMenu && styles.dropsHeaderStackMenuOpen]}
@@ -480,8 +488,10 @@ export default function DropsScreen() {
                 placeholderTextColor={theme.placeholder}
                 autoCorrect={false}
                 autoCapitalize="none"
+                autoComplete="off"
+                spellCheck={false}
                 returnKeyType="search"
-                style={[styles.headerSearchInput, { color: theme.text }]}
+                style={[styles.headerSearchInput, styles.searchInputWeb, { color: theme.text }]}
                 accessibilityLabel={isZh ? '搜索动态或用户' : 'Search drops or users'}
               />
               {searchDraft.trim().length ? (
@@ -497,27 +507,43 @@ export default function DropsScreen() {
                   <X size={14} color={theme.textMuted} strokeWidth={2.6} />
                 </Pressable>
               ) : null}
+              <Pressable
+                onPress={() => setShowFilterMenu((v) => !v)}
+                style={({ pressed }) => [
+                  styles.headerSearchFilterBtn,
+                  {
+                    backgroundColor: headerIconBg,
+                    borderColor: headerIconBorder,
+                    opacity: pressed ? 0.85 : 1,
+                  },
+                ]}
+                accessibilityRole="button"
+                accessibilityLabel={isZh ? 'Open drops filter' : 'Open drops filter'}
+              >
+                <SlidersHorizontal size={15} color={theme.accent} strokeWidth={2.4} />
+              </Pressable>
             </View>
-            <Pressable
-              onPress={() => setShowFilterMenu((v) => !v)}
-              style={({ pressed }) => [
-                styles.headerIconBtn,
-                styles.headerFilterCorner,
-                {
-                  backgroundColor: headerIconBg,
-                  borderColor: headerIconBorder,
-                  opacity: pressed ? 0.85 : 1,
-                },
-              ]}
-              accessibilityRole="button"
-              accessibilityLabel={isZh ? 'Open drops filter' : 'Open drops filter'}
-            >
-              <SlidersHorizontal size={17} color={theme.accent} strokeWidth={2.4} />
-            </Pressable>
+            {!advancedOpen ? (
+              <Pressable
+                onPress={onComposerPrimaryPress}
+                style={({ pressed }) => [
+                  styles.headerIconBtn,
+                  styles.headerCreateBtn,
+                  { backgroundColor: theme.accent, opacity: pressed ? 0.9 : 1 },
+                ]}
+                accessibilityRole="button"
+                accessibilityLabel={
+                  isZh ? '创建动态：单击快速发布，双击高级编辑' : 'Create drop: single tap quick, double tap advanced'
+                }
+              >
+                <Plus size={22} color={theme.accentFg} strokeWidth={2.8} />
+              </Pressable>
+            ) : null}
           </View>
         }
         afterTitle={
-          <View style={styles.headerBody}>
+          hasHeaderAfterTitle ? (
+            <View style={styles.headerBody}>
             {activeCircleLabel ? (
               <View style={[styles.activeFilterBadge, { backgroundColor: theme.accentSoft, borderColor: theme.accent }]}>
                 <Text style={[styles.activeFilterBadgeText, { color: theme.accent }]} numberOfLines={1}>
@@ -681,130 +707,12 @@ export default function DropsScreen() {
                 </ScrollView>
               </View>
             ) : null}
-            {/* Floating strip is rendered in list layer, not header canvas. */}
-          </View>
+            </View>
+          ) : null
         }
       />
       </View>
       <View style={[styles.listWrap, showFilterMenu && styles.listWrapBehindMenu]}>
-          {WebMotionDiv ? (
-            <WebMotionDiv
-              initial={{ y: -16, opacity: 0 }}
-              animate={{ y: showTopRow ? 0 : -18, opacity: showTopRow ? 1 : 0, scale: showTopRow ? 1 : 0.98 }}
-              transition={{ type: 'spring', stiffness: 260, damping: 24, mass: 0.7 }}
-              style={styles.motionFloating}
-            >
-              <View
-                style={[
-                  styles.topicSection,
-                  {
-                    backgroundColor: isDark ? 'rgba(15, 23, 42, 0.6)' : 'rgba(255, 255, 255, 0.82)',
-                    borderColor: theme.dropsChipBorder,
-                    pointerEvents: showTopRow ? 'auto' : 'none',
-                  },
-                ]}
-              >
-                <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.sharedRow} style={styles.tabsScroll}>
-                  {TABS.map((tab) => {
-                    const active = tab.id === feedMode;
-                    return (
-                      <Pressable
-                        key={tab.id}
-                        style={({ pressed }) => [
-                          styles.tabChip,
-                          {
-                            borderColor: active ? theme.dropsChipBorderActive : theme.dropsChipBorder,
-                            backgroundColor: active ? theme.dropsChipBgActive : theme.dropsChipBg,
-                            opacity: pressed ? 0.85 : 1,
-                          },
-                        ]}
-                        accessibilityRole="tab"
-                        accessibilityState={{ selected: active }}
-                        accessibilityLabel={`${tab.label} feed`}
-                        onPress={() => {
-                          navSelectionHaptic();
-                          setMode(tab.id);
-                        }}
-                      >
-                        <Text style={[styles.tabChipText, { color: active ? theme.dropsChipTextActive : theme.dropsChipText }]}>
-                          {tab.label}
-                        </Text>
-                      </Pressable>
-                    );
-                  })}
-                  {topCircleOptions.map((c) => {
-                    const active = selectedCircleId === c.circleId;
-                    return (
-                      <Pressable
-                        key={c.circleId}
-                        style={[
-                          styles.chip,
-                          {
-                            borderColor: active ? theme.dropsChipBorderActive : theme.dropsChipBorder,
-                            backgroundColor: active ? theme.dropsChipBgActive : theme.dropsChipBg,
-                          },
-                        ]}
-                        onPress={() => {
-                          navSelectionHaptic();
-                          setSelectedCircleId(active ? null : c.circleId);
-                          bumpCircleInterest(c.circleId, 5);
-                        }}
-                        accessibilityRole="button"
-                        accessibilityState={{ selected: active }}
-                        accessibilityLabel={isZh ? `圈子 ${c.title}` : `Circle ${c.title}`}
-                      >
-                        <Text style={[styles.chipText, { color: active ? theme.dropsChipTextActive : theme.dropsChipText }]}>
-                          {c.title}
-                        </Text>
-                      </Pressable>
-                    );
-                  })}
-                </ScrollView>
-              </View>
-            </WebMotionDiv>
-          ) : showTopRow ? (
-            <View style={styles.motionFloating}>
-              <View
-                style={[
-                  styles.topicSection,
-                  {
-                    backgroundColor: isDark ? 'rgba(15, 23, 42, 0.6)' : 'rgba(255, 255, 255, 0.82)',
-                    borderColor: theme.dropsChipBorder,
-                  },
-                ]}
-              >
-                <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.sharedRow} style={styles.tabsScroll}>
-                  {TABS.map((tab) => {
-                    const active = tab.id === feedMode;
-                    return (
-                      <Pressable
-                        key={tab.id}
-                        style={({ pressed }) => [
-                          styles.tabChip,
-                          {
-                            borderColor: active ? theme.dropsChipBorderActive : theme.dropsChipBorder,
-                            backgroundColor: active ? theme.dropsChipBgActive : theme.dropsChipBg,
-                            opacity: pressed ? 0.85 : 1,
-                          },
-                        ]}
-                        accessibilityRole="tab"
-                        accessibilityState={{ selected: active }}
-                        accessibilityLabel={`${tab.label} feed`}
-                        onPress={() => {
-                          navSelectionHaptic();
-                          setMode(tab.id);
-                        }}
-                      >
-                        <Text style={[styles.tabChipText, { color: active ? theme.dropsChipTextActive : theme.dropsChipText }]}>
-                          {tab.label}
-                        </Text>
-                      </Pressable>
-                    );
-                  })}
-                </ScrollView>
-              </View>
-            </View>
-          ) : null}
           <FlatList
         data={filteredListData}
         keyExtractor={(row, i) => `${row.type}-${row.type === 'post' ? row.item.id : row.item.circleId}-${i}`}
@@ -812,11 +720,10 @@ export default function DropsScreen() {
         refreshing={refreshing}
         onEndReachedThreshold={0.5}
         onEndReached={() => void onLoadMore()}
-        onScroll={onFeedScroll}
         scrollEventThrottle={16}
         viewabilityConfig={viewabilityConfig}
         onViewableItemsChanged={onViewableItemsChanged}
-        contentContainerStyle={[styles.wrap, { paddingHorizontal: 16 }]}
+        contentContainerStyle={[styles.wrap, { paddingHorizontal: 0 }]}
         ListHeaderComponent={error ? <Text style={[styles.error, { color: theme.dropsErrorText, backgroundColor: theme.dropsErrorBg }]}>{error}</Text> : null}
         renderItem={({ item }) =>
           item.type === 'post' ? (
@@ -992,8 +899,8 @@ export default function DropsScreen() {
                     ? '没有匹配的结果，试试更短关键词或切换到“动态/用户”。'
                     : 'No matching results. Try a shorter keyword or switch between Drops and Users.'
                   : isZh
-                    ? '下拉刷新、切换标签页，或点击加号与圈子分享内容。'
-                    : 'Pull down to refresh, switch tabs, or tap the plus button to share something with your Circle.'}
+                    ? '下拉刷新、切换标签页，或点击右上角加号与圈子分享内容。'
+                    : 'Pull down to refresh, switch tabs, or tap the + in the header to share something with your Circle.'}
               </Text>
             </View>
           ) : null
@@ -1005,33 +912,6 @@ export default function DropsScreen() {
         }
           />
       </View>
-
-      {!advancedOpen ? (
-        <Pressable
-          style={[styles.fab, { backgroundColor: theme.accent }]}
-          accessibilityRole="button"
-          accessibilityLabel={isZh ? '创建动态：单击快速发布，双击高级编辑' : 'Create drop: single tap quick, double tap advanced'}
-          onPress={() => {
-            uiImpactLight();
-            if (tapTimerRef.current) {
-              clearTimeout(tapTimerRef.current);
-              tapTimerRef.current = null;
-              if (Platform.OS === 'web' && typeof window !== 'undefined' && window.location.pathname !== DROPS_NEW_PATH) {
-                window.history.pushState({}, '', DROPS_NEW_PATH);
-              }
-              setAdvancedOpen(true);
-              setQuickComposerOpen(false);
-              return;
-            }
-            tapTimerRef.current = setTimeout(() => {
-              tapTimerRef.current = null;
-              setQuickComposerOpen(true);
-            }, 220);
-          }}
-        >
-          <Plus size={24} color={theme.accentFg} strokeWidth={2.8} />
-        </Pressable>
-      ) : null}
 
       <QuickDropComposer
         visible={quickComposerOpen}
@@ -1147,6 +1027,7 @@ export default function DropsScreen() {
             <View
               style={[
                 styles.searchModalInputWrap,
+                styles.searchModalInputWrapWeb,
                 { backgroundColor: '#FFFFFF', borderColor: 'rgba(15, 23, 42, 0.2)' },
               ]}
             >
@@ -1163,8 +1044,11 @@ export default function DropsScreen() {
                 placeholderTextColor={theme.placeholder}
                 autoCorrect={false}
                 autoCapitalize="none"
+                autoComplete="off"
+                spellCheck={false}
                 returnKeyType="search"
-                style={[styles.headerSearchInput, { color: theme.text }]}
+                style={[styles.headerSearchInput, styles.searchInputWeb, { color: theme.text }]}
+                accessibilityLabel={isZh ? '搜索动态或用户' : 'Search drops or users'}
               />
             </View>
             <View style={styles.searchScopeRow}>
@@ -1199,6 +1083,40 @@ export default function DropsScreen() {
                 </Text>
               </Pressable>
             </View>
+            {searchDraft.trim().length >= 2 ? (
+              <View style={styles.searchHintsBlock}>
+                <Text style={[styles.searchHintsTitle, { color: theme.text }]}>
+                  {isZh ? '实时建议' : 'Suggestions'}
+                </Text>
+                {searchLiveHints.length ? (
+                  <View style={styles.searchHistoryWrap}>
+                    {searchLiveHints.map((term) => (
+                      <Pressable
+                        key={term}
+                        onPress={() => {
+                          submitSearchTerm(term);
+                          setSearchOpen(false);
+                        }}
+                        style={[
+                          styles.searchHistoryChip,
+                          { backgroundColor: theme.inputBg, borderColor: theme.inputBorder },
+                        ]}
+                        accessibilityRole="button"
+                        accessibilityLabel={isZh ? `使用建议：${term}` : `Use suggestion: ${term}`}
+                      >
+                        <Text style={[styles.searchHistoryChipText, { color: theme.text }]} numberOfLines={2}>
+                          {term}
+                        </Text>
+                      </Pressable>
+                    ))}
+                  </View>
+                ) : (
+                  <Text style={[styles.searchHistoryEmpty, { color: theme.textMuted }]}>
+                    {isZh ? '暂无匹配建议，试试其他关键词。' : 'No suggestions yet — try another word.'}
+                  </Text>
+                )}
+              </View>
+            ) : null}
             <View style={styles.searchHistoryHead}>
               <Text style={[styles.searchHistoryTitle, { color: theme.text }]}>
                 {isZh ? '最近搜索' : 'Recent searches'}
@@ -1245,13 +1163,14 @@ export default function DropsScreen() {
         </View>
       </Modal>
     </View>
+    </ScreenProfiler>
   );
 }
 
 const styles = StyleSheet.create({
   root: { flex: 1 },
   listWrap: { flex: 1, position: 'relative' },
-  /** Puts the feed (and its floating topic strip) under the header while the circle filter is open. */
+  /** Puts the feed under the header chrome while the circle filter menu is open. */
   listWrapBehindMenu: {
     zIndex: 0,
     ...Platform.select({
@@ -1276,21 +1195,19 @@ const styles = StyleSheet.create({
   editorBackText: { fontSize: 14, fontWeight: '700' },
   editorTitle: { fontSize: 16, fontWeight: '800' },
   editorHeaderSpacer: { minWidth: 72 },
-  wrap: { paddingTop: 62, paddingBottom: 120, flexGrow: 1 },
-  fab: {
-    position: 'absolute',
-    right: 18,
-    bottom: 24,
-    width: 58,
-    height: 58,
-    borderRadius: 29,
-    alignItems: 'center',
-    justifyContent: 'center',
-    zIndex: 80,
+  wrap: { paddingTop: 0, paddingBottom: 120, flexGrow: 1 },
+  headerCreateBtn: {
+    flexShrink: 0,
+    borderWidth: 0,
     ...Platform.select({
-      web: { boxShadow: '0 12px 24px rgba(2, 6, 23, 0.25)' },
-      ios: { boxShadow: '0 8px 18px rgba(2, 6, 23, 0.2)' },
-      default: { elevation: 7 },
+      web: { boxShadow: '0 8px 18px rgba(2, 6, 23, 0.22)' },
+      ios: {
+        shadowColor: '#020617',
+        shadowOffset: { width: 0, height: 4 },
+        shadowOpacity: 0.2,
+        shadowRadius: 8,
+      },
+      default: { elevation: 6 },
     }),
   },
   activeFilterBadge: {
@@ -1339,9 +1256,6 @@ const styles = StyleSheet.create({
     flexShrink: 1,
     maxWidth: 420,
   },
-  headerFilterCorner: {
-    marginLeft: 'auto',
-  },
   headerSearchInput: {
     flex: 1,
     minWidth: 84,
@@ -1349,6 +1263,22 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     paddingVertical: 0,
   },
+  /** Web: drop default focus ring / autofill chrome that reads as a yellow box around the field. */
+  searchInputWeb: Platform.select({
+    web: {
+      outlineStyle: 'none',
+      outlineWidth: 0,
+      boxShadow: 'none',
+    },
+    default: {},
+  }),
+  searchModalInputWrapWeb: Platform.select({
+    web: {
+      outlineStyle: 'none',
+      outlineWidth: 0,
+    },
+    default: {},
+  }),
   headerSearchClearBtn: {
     width: 24,
     height: 24,
@@ -1357,12 +1287,14 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   headerSearchFilterBtn: {
-    width: 28,
-    height: 28,
-    borderRadius: 14,
+    width: 30,
+    height: 30,
+    borderRadius: 15,
     borderWidth: StyleSheet.hairlineWidth,
     alignItems: 'center',
     justifyContent: 'center',
+    flexShrink: 0,
+    marginLeft: 2,
   },
   /** `position: 'relative'` so the filter dropdown anchors here; z-index handled by `dropsHeaderStack`. */
   headerBody: { gap: 8, position: 'relative' },
@@ -1412,16 +1344,9 @@ const styles = StyleSheet.create({
     paddingVertical: 5,
   },
   uploadRetryText: { fontSize: 11, fontWeight: '800' },
-  motionFloating: {
-    position: 'absolute',
-    left: 16,
-    right: 16,
-    top: 6,
-    alignSelf: 'flex-start',
-    overflow: 'hidden',
-    zIndex: 20,
-  },
   searchScopeRow: { flexDirection: 'row', gap: 8 },
+  searchHintsBlock: { gap: 8 },
+  searchHintsTitle: { fontSize: 13, fontWeight: '800' },
   searchScopeBtn: {
     borderRadius: 999,
     paddingVertical: 7,
@@ -1435,83 +1360,55 @@ const styles = StyleSheet.create({
     fontSize: 14,
     fontWeight: '600',
   },
-  topicSection: {
-    marginTop: 0,
-    marginBottom: 0,
-    borderRadius: 999,
-    borderWidth: StyleSheet.hairlineWidth,
-    padding: 4,
-    alignSelf: 'flex-start',
-    ...Platform.select({
-      web: { boxShadow: '0 10px 24px rgba(2, 6, 23, 0.14)' },
-      ios: { boxShadow: '0 8px 18px rgba(2, 6, 23, 0.12)' },
-      default: { elevation: 4 },
-    }),
-  },
-  tabsScroll: {},
-  sharedRow: { flexDirection: 'row', gap: 8, paddingRight: 8, alignItems: 'center' },
   filterMenu: {
     position: 'absolute',
     right: 0,
     top: 0,
     zIndex: 50,
-    width: 300,
-    maxWidth: '96%',
+    width: 248,
+    maxWidth: '92%',
     borderWidth: StyleSheet.hairlineWidth,
-    borderRadius: 12,
-    padding: 14,
-    gap: 8,
+    borderRadius: 8,
+    padding: 10,
+    gap: 6,
     ...Platform.select({
-      web: { boxShadow: '0 12px 32px rgba(2, 6, 23, 0.12)' },
+      web: { boxShadow: '0 8px 22px rgba(2, 6, 23, 0.1)' },
       ios: {
         shadowColor: '#020617',
-        shadowOffset: { width: 0, height: 8 },
-        shadowOpacity: 0.12,
-        shadowRadius: 16,
+        shadowOffset: { width: 0, height: 5 },
+        shadowOpacity: 0.1,
+        shadowRadius: 12,
       },
-      default: { elevation: 10 },
+      default: { elevation: 8 },
     }),
   },
-  filterMenuHeading: { fontSize: 15, fontWeight: '600', letterSpacing: -0.2 },
-  filterMenuSub: { fontSize: 12, fontWeight: '500', lineHeight: 17 },
-  filterListScroll: { maxHeight: 220, marginTop: 2 },
+  filterMenuHeading: { fontSize: 13, fontWeight: '700', letterSpacing: -0.15 },
+  filterMenuSub: { fontSize: 11, fontWeight: '500', lineHeight: 15 },
+  filterListScroll: { maxHeight: 156, marginTop: 0 },
   filterRowItem: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingVertical: 11,
-    paddingHorizontal: 10,
-    borderRadius: 8,
+    paddingVertical: 7,
+    paddingHorizontal: 8,
+    borderRadius: 6,
     borderWidth: StyleSheet.hairlineWidth,
-    marginBottom: 6,
-    gap: 10,
+    marginBottom: 4,
+    gap: 8,
   },
-  filterRowLabel: { flex: 1, fontSize: 14, fontWeight: '600' },
-  filterRowMark: { fontSize: 15, fontWeight: '700', width: 22, textAlign: 'center' },
-  filterRowMarkSpacer: { width: 22 },
+  filterRowLabel: { flex: 1, fontSize: 13, fontWeight: '600' },
+  filterRowMark: { fontSize: 13, fontWeight: '700', width: 18, textAlign: 'center' },
+  filterRowMarkSpacer: { width: 18 },
   circleSearchInput: {
     borderWidth: StyleSheet.hairlineWidth,
-    borderRadius: 8,
-    minHeight: 40,
-    paddingHorizontal: 12,
-    fontSize: 14,
+    borderRadius: 6,
+    minHeight: 34,
+    paddingVertical: 6,
+    paddingHorizontal: 10,
+    fontSize: 13,
     fontWeight: '600',
   },
-  tabChip: {
-    borderRadius: 999,
-    borderWidth: StyleSheet.hairlineWidth,
-    paddingHorizontal: 12,
-    paddingVertical: 7,
-  },
-  tabChipText: { fontSize: 12, fontWeight: '700' },
-  chip: {
-    borderRadius: 999,
-    borderWidth: StyleSheet.hairlineWidth,
-    paddingHorizontal: 12,
-    paddingVertical: 7,
-  },
-  chipText: { fontWeight: '700', fontSize: 12 },
-  error: { borderRadius: 7, padding: 10, marginBottom: 10 },
+  error: { borderRadius: 7, padding: 10, marginBottom: 10, marginHorizontal: 16 },
   loadingMore: { textAlign: 'center', paddingVertical: 14, fontWeight: '700' },
   emptyBusy: { paddingVertical: 48, alignItems: 'center', gap: 12 },
   emptyBusyText: { fontSize: 14, fontWeight: '600' },

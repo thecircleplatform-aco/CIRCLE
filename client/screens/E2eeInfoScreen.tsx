@@ -27,7 +27,7 @@ export default function E2eeInfoScreen({ onClose }: Props) {
               <ChevronLeft size={24} color={theme.icon} strokeWidth={2.2} />
             </Pressable>
             <Text style={[styles.topTitle, { color: theme.text }]} numberOfLines={1}>
-              End-to-end encryption
+              Security standards
             </Text>
             <View style={styles.topSpacer} />
           </View>
@@ -37,26 +37,35 @@ export default function E2eeInfoScreen({ onClose }: Props) {
             keyboardShouldPersistTaps="handled"
           >
             <Text style={[styles.lead, { color: theme.text }]}>
-              Here is what we mean when you see “end-to-end encrypted by Ghosts” at the bottom of your chat list.
+              When Chats shows “Private & protected ... (Ghosts)”, it means Circle is applying its official security
+              system for protected sign-in, encrypted connections, and strong message safeguards. Details below.
             </Text>
 
-            <Text style={[styles.sectionTitle, { color: theme.textMuted }]}>What end-to-end usually means</Text>
+            <Text style={[styles.sectionTitle, { color: theme.textMuted }]}>Official Ghosts security system</Text>
             <Text style={[styles.p, { color: theme.text }]}>
-              In everyday terms, “end-to-end” means your messages are meant to stay between you and the people you
-              talk to—not readable by random intermediaries along the way. The exact mechanics depend on the product
-              and the type of chat (for example, a private DM vs a community circle).
+              Ghosts is Circle&apos;s official security system. It combines transport encryption, account and session
+              protections, and product-level privacy controls designed to keep your Circle activity protected across the
+              app experience.
             </Text>
 
-            <Text style={[styles.sectionTitle, { color: theme.textMuted }]}>Who are “Ghosts”?</Text>
+            <Text style={[styles.sectionTitle, { color: theme.textMuted }]}>Message protection and encryption</Text>
             <Text style={[styles.p, { color: theme.text }]}>
-              Ghosts is Circle’s playful name for the protections and plumbing that help keep your conversations
-              yours. It is branding around privacy and care—not a separate company you contact for crypto audits.
+              In everyday terms, “end-to-end” means your messages are intended to stay between you and the people you
+              talk to, not readable by random intermediaries on the way. Coverage can vary by chat type and feature,
+              but the goal is complete message protection in normal use.
+            </Text>
+
+            <Text style={[styles.sectionTitle, { color: theme.textMuted }]}>What “Ghosts” means in Circle</Text>
+            <Text style={[styles.p, { color: theme.text }]}>
+              Ghosts is not a separate company. It is Circle&apos;s in-product name for the official security stack and
+              the protections behind secure chats and account safety.
             </Text>
 
             <Text style={[styles.sectionTitle, { color: theme.textMuted }]}>What you should still do</Text>
             <Text style={[styles.p, { color: theme.text }]}>
-              No app can promise perfect security for every situation. Use a strong device passcode, watch out for
-              phishing, and treat highly sensitive information carefully anywhere online.
+              Keep your own safety habits in place: use a strong device passcode, watch for phishing, and verify who
+              you are talking to before sharing sensitive details. Security is strongest when platform safeguards and
+              user caution work together.
             </Text>
 
             <Text style={[styles.note, { color: theme.textMuted }]}>

@@ -1,5 +1,35 @@
 import { Image } from 'expo-image';
-import { ChevronLeft, Plus, Search, Send, Smile, Sparkles, Sticker, X } from 'lucide-react-native';
+import {
+  Bell,
+  Camera,
+  Car,
+  ChevronLeft,
+  Cloud,
+  Coffee,
+  Film,
+  Flame,
+  Gamepad2,
+  Heart,
+  Laugh,
+  Leaf,
+  Moon,
+  Music,
+  PawPrint,
+  Pizza,
+  Plane,
+  Plus,
+  Search,
+  Send,
+  ShieldCheck,
+  Smile,
+  Sparkles,
+  Star,
+  Sticker,
+  Sun,
+  ThumbsUp,
+  X,
+  Zap,
+} from 'lucide-react-native';
 import React, { useCallback, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
@@ -13,7 +43,19 @@ import {
   useWindowDimensions,
   View,
 } from 'react-native';
+import type { CustomStickerPack } from '../lib/customStickerPacksStorage';
+import { resolveStickerUri } from '../lib/customStickerPacksStorage';
 import { FACE_STICKER_DEFS, type FaceStickerId } from '../lib/faceStickers';
+import { sanitizePublicMediaUrl } from '../lib/sanitizeMediaUrl';
+
+export type FavouriteStickerTile = {
+  messageId: string;
+  uri: string;
+  width: number;
+  height: number;
+  mimeType: string;
+  sticker: boolean;
+};
 
 export type AccessoryTabId = 'emoji' | 'eddie' | 'stickers';
 
@@ -29,6 +71,16 @@ export type ChatComposerAccessoryPanelProps = {
   onSendFaceSticker?: (id: FaceStickerId) => void;
   /** Eddie uses the last ~100 messages on the server (not posted to chat). */
   onEddieCoachAsk?: (query: string) => Promise<string>;
+  /** User-created packs (local). */
+  customStickerPacks?: CustomStickerPack[];
+  /** Open full-screen sticker workshop (create packs, build from images). */
+  onOpenStickerWorkshop?: () => void;
+  /** Send a sticker from a custom pack (already saved locally). */
+  onSendCustomSticker?: (packId: string, stickerId: string, localUri: string, width: number, height: number) => void;
+  /** Image stickers starred from chat (same order as `starredIds`). */
+  favouriteStickerTiles?: FavouriteStickerTile[];
+  /** Resend a starred sticker using its public media URL. */
+  onSendFavouriteSticker?: (tile: FavouriteStickerTile) => void;
 };
 
 /** Curated emoji — enough for a Telegram-like grid without shipping a full emoji font DB. */
@@ -182,6 +234,62 @@ const PICKER_EMOJI = [
   '🦄',
 ];
 
+type EmojiIconTile = {
+  key: string;
+  label: string;
+  emoji: string;
+  Icon: typeof Smile;
+};
+
+const EMOJI_ICON_PACKS: ReadonlyArray<{
+  id: string;
+  label: string;
+  tiles: readonly EmojiIconTile[];
+}> = [
+  {
+    id: 'expressions',
+    label: 'Expressions',
+    tiles: [
+      { key: 'smile', label: 'Smile', emoji: '😀', Icon: Smile },
+      { key: 'laugh', label: 'Laugh', emoji: '😂', Icon: Laugh },
+      { key: 'love', label: 'Love', emoji: '❤️', Icon: Heart },
+      { key: 'approve', label: 'Approve', emoji: '👍', Icon: ThumbsUp },
+      { key: 'fire', label: 'Fire', emoji: '🔥', Icon: Flame },
+      { key: 'star', label: 'Star', emoji: '⭐', Icon: Star },
+      { key: 'spark', label: 'Spark', emoji: '✨', Icon: Sparkles },
+      { key: 'wow', label: 'Wow', emoji: '⚡', Icon: Zap },
+    ],
+  },
+  {
+    id: 'lifestyle',
+    label: 'Lifestyle',
+    tiles: [
+      { key: 'camera', label: 'Camera', emoji: '📷', Icon: Camera },
+      { key: 'film', label: 'Film', emoji: '🎬', Icon: Film },
+      { key: 'music', label: 'Music', emoji: '🎵', Icon: Music },
+      { key: 'coffee', label: 'Coffee', emoji: '☕', Icon: Coffee },
+      { key: 'pizza', label: 'Pizza', emoji: '🍕', Icon: Pizza },
+      { key: 'game', label: 'Games', emoji: '🎮', Icon: Gamepad2 },
+      { key: 'pet', label: 'Pets', emoji: '🐾', Icon: PawPrint },
+      { key: 'safe', label: 'Safe', emoji: '✅', Icon: ShieldCheck },
+    ],
+  },
+  {
+    id: 'travel',
+    label: 'Travel',
+    tiles: [
+      { key: 'sun', label: 'Sun', emoji: '☀️', Icon: Sun },
+      { key: 'moon', label: 'Moon', emoji: '🌙', Icon: Moon },
+      { key: 'cloud', label: 'Cloud', emoji: '☁️', Icon: Cloud },
+      { key: 'leaf', label: 'Leaf', emoji: '🍃', Icon: Leaf },
+      { key: 'car', label: 'Car', emoji: '🚗', Icon: Car },
+      { key: 'plane', label: 'Plane', emoji: '✈️', Icon: Plane },
+      { key: 'bell', label: 'Bell', emoji: '🔔', Icon: Bell },
+      { key: 'pin', label: 'Pin', emoji: '📌', Icon: Sticker },
+    ],
+  },
+];
+
 const EMOJI_GRID_COLS = 5;
 /** Fixed height so ScrollView cannot expand unbounded (esp. web). */
 const PANEL_H = 340;
@@ -193,7 +301,9 @@ const HEADER_H = 78;
 /** Eddie tab: back + title only (no pack strip). */
 const EDDIE_HEADER_H = 52;
 
-type StickerPackId = 'face' | 'recent' | 'circle';
+function customPackKey(packId: string): string {
+  return `c:${packId}`;
+}
 
 export function ChatComposerAccessoryPanel({
   darkMode = false,
@@ -204,6 +314,11 @@ export function ChatComposerAccessoryPanel({
   onClose,
   onSendFaceSticker,
   onEddieCoachAsk,
+  customStickerPacks = [],
+  onOpenStickerWorkshop,
+  onSendCustomSticker,
+  favouriteStickerTiles = [],
+  onSendFavouriteSticker,
 }: ChatComposerAccessoryPanelProps) {
   const { width: windowWidth } = useWindowDimensions();
   const searchInputRef = useRef<TextInput>(null);
@@ -214,7 +329,8 @@ export function ChatComposerAccessoryPanel({
   const [eddieAnswer, setEddieAnswer] = useState('');
   const [eddieBusy, setEddieBusy] = useState(false);
   const [eddieErr, setEddieErr] = useState<string | null>(null);
-  const [stickerPack, setStickerPack] = useState<StickerPackId>('face');
+  const [stickerPack, setStickerPack] = useState<string>('recent');
+  const [emojiIconPack, setEmojiIconPack] = useState<string>(EMOJI_ICON_PACKS[0]?.id ?? 'expressions');
   const palette = useMemo(
     () => ({
       bg: darkMode ? '#1c1c1e' : '#f1f5f9',
@@ -229,11 +345,15 @@ export function ChatComposerAccessoryPanel({
     [darkMode]
   );
 
-  const filteredEmoji = useMemo(() => {
+  const filteredEmojiTiles = useMemo(() => {
     const q = query.trim().toLowerCase();
-    if (!q) return PICKER_EMOJI;
-    return PICKER_EMOJI.filter((e) => e.includes(q) || e === q);
-  }, [query]);
+    const chosenPack = EMOJI_ICON_PACKS.find((p) => p.id === emojiIconPack) ?? EMOJI_ICON_PACKS[0];
+    const base = chosenPack ? chosenPack.tiles : [];
+    if (!q) return base;
+    return base.filter(
+      (t) => t.label.toLowerCase().includes(q) || t.emoji.includes(q) || t.key.toLowerCase().includes(q)
+    );
+  }, [emojiIconPack, query]);
 
   const filteredFaceStickers = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -242,6 +362,12 @@ export function ChatComposerAccessoryPanel({
       (d) => d.id.toLowerCase().includes(q) || d.emoji.includes(q)
     );
   }, [query]);
+
+  const filteredFavouriteTiles = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return favouriteStickerTiles;
+    return favouriteStickerTiles.filter((t) => t.messageId.toLowerCase().includes(q));
+  }, [favouriteStickerTiles, query]);
 
   const emojiCellMetrics = useMemo(() => {
     const gap = 6;
@@ -265,23 +391,25 @@ export function ChatComposerAccessoryPanel({
   const footerChrome = activeTab === 'eddie' ? EDDIE_FOOTER_H : BOTTOM_NAV_H;
   const scrollAreaH = PANEL_H - headerChrome - searchChrome - footerChrome - 10;
 
-  const renderEmojiCells = (data: string[], size: 'md' | 'lg', keyPrefix: string) => {
+  const renderEmojiCells = (data: readonly EmojiIconTile[], size: 'md' | 'lg', keyPrefix: string) => {
     const { gap, cellW } = emojiCellMetrics;
-    const fontSize =
-      size === 'lg' ? Math.min(36, Math.round(cellW * 0.72)) : Math.min(28, Math.round(cellW * 0.58));
+    const iconSize = size === 'lg' ? Math.min(28, Math.round(cellW * 0.4)) : Math.min(24, Math.round(cellW * 0.34));
     return (
       <View style={[styles.emojiGrid, { gap }]}>
-        {data.map((ch, i) => (
+        {data.map((tile, i) => (
           <Pressable
-            key={`${keyPrefix}-${i}-${ch}`}
-            onPress={() => onPickChar(ch)}
+            key={`${keyPrefix}-${i}-${tile.key}`}
+            onPress={() => onPickChar(tile.emoji)}
             style={({ pressed }) => [
               styles.emojiCell,
               { width: cellW, height: cellW },
               pressed && { opacity: 0.65 },
             ]}
           >
-            <Text style={{ fontSize }}>{ch}</Text>
+            <tile.Icon size={iconSize} color={palette.text} strokeWidth={2.1} />
+            <Text style={[styles.emojiCellLabel, { color: palette.muted }]} numberOfLines={1}>
+              {tile.label}
+            </Text>
           </Pressable>
         ))}
       </View>
@@ -291,12 +419,16 @@ export function ChatComposerAccessoryPanel({
   const onClearSearch = useCallback(() => setQuery(''), []);
 
   const onAddStickerPack = useCallback(() => {
+    if (onOpenStickerWorkshop) {
+      onOpenStickerWorkshop();
+      return;
+    }
     Alert.alert(
       'Sticker packs',
       'Browse and install sticker packs from the Circle store will be available in a future update.',
       [{ text: 'OK' }]
     );
-  }, []);
+  }, [onOpenStickerWorkshop]);
 
   const runEddieCoach = useCallback(async () => {
     const q = eddieQuestion.trim();
@@ -333,9 +465,9 @@ export function ChatComposerAccessoryPanel({
   );
 
   const packChip = useCallback(
-    (label: string, selected: boolean, onPress: () => void, isAdd?: boolean) => (
+    (label: string, selected: boolean, onPress: () => void, isAdd?: boolean, chipKey?: string) => (
       <Pressable
-        key={label}
+        key={chipKey ?? label}
         onPress={onPress}
         style={({ pressed }) => [
           styles.packChip,
@@ -397,7 +529,15 @@ export function ChatComposerAccessoryPanel({
                 contentContainerStyle={styles.packStrip}
                 keyboardShouldPersistTaps="handled"
               >
-                {packChip('Smileys & symbols', true, () => {}, false)}
+                {EMOJI_ICON_PACKS.map((pack) =>
+                  packChip(
+                    pack.label,
+                    emojiIconPack === pack.id,
+                    () => setEmojiIconPack(pack.id),
+                    false,
+                    `emoji-pack-${pack.id}`
+                  )
+                )}
                 {packChip(
                   '+ Add pack',
                   false,
@@ -415,18 +555,28 @@ export function ChatComposerAccessoryPanel({
                 contentContainerStyle={styles.packStrip}
                 keyboardShouldPersistTaps="handled"
               >
-                {packChip('Face', stickerPack === 'face', () => setStickerPack('face'), false)}
                 {packChip(
-                  'Recent',
+                  'Favourites',
                   stickerPack === 'recent',
                   () => setStickerPack('recent'),
-                  false
+                  false,
+                  'pack-recent'
                 )}
+                {packChip('Face', stickerPack === 'face', () => setStickerPack('face'), false, 'pack-face')}
                 {packChip(
                   'Circle pack',
                   stickerPack === 'circle',
                   () => setStickerPack('circle'),
                   false
+                )}
+                {customStickerPacks.map((p) =>
+                  packChip(
+                    p.name.length > 14 ? `${p.name.slice(0, 13)}…` : p.name,
+                    stickerPack === customPackKey(p.id),
+                    () => setStickerPack(customPackKey(p.id)),
+                    false,
+                    `custom-pack-${p.id}`
+                  )
                 )}
                 {packChip(
                   '+ Add pack',
@@ -472,8 +622,8 @@ export function ChatComposerAccessoryPanel({
       >
         {activeTab === 'emoji' ? (
           <>
-            <Text style={[styles.sectionLabel, { color: palette.muted }]}>Smileys & symbols</Text>
-            {renderEmojiCells(filteredEmoji, 'md', 'emoji')}
+            <Text style={[styles.sectionLabel, { color: palette.muted }]}>Icon packs</Text>
+            {renderEmojiCells(filteredEmojiTiles, 'md', 'emoji')}
           </>
         ) : null}
 
@@ -520,20 +670,132 @@ export function ChatComposerAccessoryPanel({
               </>
             ) : stickerPack === 'recent' ? (
               <>
-                <Text style={[styles.sectionLabel, { color: palette.muted }]}>Recently used</Text>
+                <Text style={[styles.sectionLabel, { color: palette.muted }]}>Favourite stickers</Text>
                 <Text style={[styles.hint, { color: palette.muted }]}>
-                  Same emoji set, larger tiles — synced packs will appear here when available.
+                  Stickers you starred from chat (Add to favourites). Larger tiles — custom packs stay in the strip
+                  above.
                 </Text>
-                {renderEmojiCells(PICKER_EMOJI.slice(0, 48), 'lg', 'recent')}
+                {filteredFavouriteTiles.length === 0 ? (
+                  <Text style={[styles.hint, { color: palette.muted, marginTop: 4 }]}>
+                    No favourites yet. Long-press a sticker in chat, then choose Add to favourites.
+                  </Text>
+                ) : (
+                  <View
+                    style={[
+                      styles.stickerFaceGrid,
+                      { gap: faceStickerCellMetrics.gap },
+                    ]}
+                  >
+                    {filteredFavouriteTiles.map((t) => {
+                      const safe = sanitizePublicMediaUrl(t.uri) || t.uri;
+                      return (
+                        <Pressable
+                          key={t.messageId}
+                          onPress={() => {
+                            if (onSendFavouriteSticker) onSendFavouriteSticker(t);
+                          }}
+                          disabled={!onSendFavouriteSticker}
+                          style={({ pressed }) => [
+                            styles.stickerFaceCell,
+                            {
+                              width: faceStickerCellMetrics.cellW,
+                              height: faceStickerCellMetrics.cellW,
+                              borderColor: palette.border,
+                              backgroundColor: palette.surface,
+                            },
+                            pressed && onSendFavouriteSticker && { opacity: 0.82 },
+                          ]}
+                          accessibilityRole="button"
+                          accessibilityLabel="Send favourite sticker"
+                        >
+                          <Image
+                            pointerEvents="none"
+                            source={{ uri: safe }}
+                            style={styles.stickerFaceImg}
+                            contentFit="contain"
+                          />
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+                )}
               </>
-            ) : (
+            ) : stickerPack === 'circle' ? (
               <>
                 <Text style={[styles.sectionLabel, { color: palette.muted }]}>Circle pack</Text>
                 <Text style={[styles.hint, { color: palette.muted }]}>
                   Built-in pack. Add more from the strip above when the store ships.
                 </Text>
-                {renderEmojiCells(PICKER_EMOJI.slice(48, 72), 'lg', 'pack')}
+                {renderEmojiCells(EMOJI_ICON_PACKS[0]?.tiles ?? [], 'lg', 'pack')}
               </>
+            ) : (
+              (() => {
+                const key = stickerPack.startsWith('c:') ? stickerPack.slice(2) : '';
+                const cp = customStickerPacks.find((p) => p.id === key);
+                if (!cp) {
+                  return (
+                    <>
+                      <Text style={[styles.sectionLabel, { color: palette.muted }]}>Custom pack</Text>
+                      <Text style={[styles.hint, { color: palette.muted }]}>
+                        This pack is no longer available. Choose another pack above.
+                      </Text>
+                    </>
+                  );
+                }
+                return (
+                  <>
+                    <Text style={[styles.sectionLabel, { color: palette.muted }]}>{cp.name}</Text>
+                    <Text style={[styles.hint, { color: palette.muted }]}>
+                      Stickers you published to the picker — tap to send. Drafts stay in the workshop until you add
+                      them there.
+                    </Text>
+                    {cp.stickers.filter((s) => s.sharing !== 'vault').length === 0 ? (
+                      <Text style={[styles.hint, { color: palette.muted }]}>
+                        No stickers in this pack are in the chat picker yet. Open + Add pack → Manage → Add to chat
+                        picker on a draft.
+                      </Text>
+                    ) : (
+                      <View
+                        style={[
+                          styles.stickerFaceGrid,
+                          { gap: faceStickerCellMetrics.gap },
+                        ]}
+                      >
+                        {cp.stickers
+                          .filter((s) => s.sharing !== 'vault')
+                          .map((s) => (
+                          <Pressable
+                            key={s.id}
+                            onPress={() => {
+                              const uri = resolveStickerUri(s);
+                              onSendCustomSticker?.(cp.id, s.id, uri, s.width, s.height);
+                            }}
+                            style={({ pressed }) => [
+                              styles.stickerFaceCell,
+                              {
+                                width: faceStickerCellMetrics.cellW,
+                                height: faceStickerCellMetrics.cellW,
+                                borderColor: palette.border,
+                                backgroundColor: palette.surface,
+                              },
+                              pressed && { opacity: 0.82 },
+                            ]}
+                            accessibilityRole="button"
+                            accessibilityLabel={`Send sticker ${s.displayName}`}
+                          >
+                            <Image
+                              pointerEvents="none"
+                              source={{ uri: resolveStickerUri(s) }}
+                              style={styles.stickerFaceImg}
+                              contentFit="contain"
+                            />
+                          </Pressable>
+                        ))}
+                      </View>
+                    )}
+                  </>
+                );
+              })()
             )}
           </>
         ) : null}
@@ -871,6 +1133,18 @@ const styles = StyleSheet.create({
   emojiCell: {
     alignItems: 'center',
     justifyContent: 'center',
+    borderRadius: 10,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: 'rgba(148, 163, 184, 0.35)',
+    backgroundColor: 'rgba(255,255,255,0.03)',
+    gap: 4,
+    paddingHorizontal: 4,
+    paddingVertical: 6,
+  },
+  emojiCellLabel: {
+    fontSize: 10,
+    fontWeight: '700',
+    textAlign: 'center',
   },
   stickerFaceGrid: {
     flexDirection: 'row',

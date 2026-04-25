@@ -49,6 +49,7 @@
     "expo-media-library": "~18.2.1",
     "expo-navigation-bar": "^55.0.12",
     "expo-notifications": "~0.32.16",
+    "expo-screen-capture": "~8.0.9",
     "expo-sharing": "~14.0.8",
     "expo-speech-recognition": "^3.1.2",
     "expo-splash-screen": "~31.0.13",

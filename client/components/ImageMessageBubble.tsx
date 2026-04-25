@@ -1,6 +1,6 @@
 import { Image as ExpoImage } from 'expo-image';
 import { ImageOff } from 'lucide-react-native';
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Image as RNImage,
   NativeScrollEvent,
@@ -37,6 +37,11 @@ type Props = {
   /** Open full viewer (skip while sending). `slideIndex` is set for multi-image taps. */
   onOpen?: (slideIndex?: number) => void;
   /**
+   * Sticker layout: when set, tap opens quick actions instead of the full image viewer.
+   * `slideIndex` is set when the bubble is a multi-image carousel.
+   */
+  onStickerPress?: (slideIndex?: number) => void;
+  /**
    * When set with `onOpen`, first tap waits for a possible second tap.
    * Second tap within the window triggers quick reply instead of opening the viewer.
    */
@@ -48,6 +53,13 @@ type Props = {
   receiptDotColor?: string;
   /** Sticker: transparent chrome (no grey fill); sits on chat wallpaper */
   displayMode?: 'default' | 'sticker';
+  /**
+   * When the parent chat bubble uses zero padding (standalone photo), use square inner corners
+   * and match letterboxing to the bubble tint.
+   */
+  flushInBubble?: boolean;
+  /** Letterbox / loading plate under `contain` — matches incoming vs outgoing bubble fill. */
+  bubbleTone?: 'incoming' | 'outgoing';
 };
 
 const DEFAULT_MAX_W = 260;
@@ -110,7 +122,7 @@ function ChatImage({
   );
 }
 
-export function ImageMessageBubble({
+function ImageMessageBubbleInner({
   uri,
   galleryUris,
   galleryThumbnailUris,
@@ -120,11 +132,14 @@ export function ImageMessageBubble({
   maxHeight = DEFAULT_MAX_H,
   sendingOverlay = false,
   onOpen,
+  onStickerPress,
   onQuickReplyDoubleTap,
   timeOverlay,
   timeOverlayVariant = 'incoming',
   receiptDotColor,
   displayMode = 'default',
+  flushInBubble = false,
+  bubbleTone,
 }: Props) {
   const slides = useMemo(() => {
     const g = galleryUris?.filter((u) => typeof u === 'string' && u.trim()) ?? [];
@@ -169,6 +184,17 @@ export function ImageMessageBubble({
     setActiveSlide(0);
   }, [slides ? slides.join('|') : '']);
 
+  const isSticker = displayMode === 'sticker';
+
+  const plateBg = useMemo(() => {
+    if (isSticker) return 'transparent';
+    if (bubbleTone === 'outgoing') return CHAT_BUBBLE.outgoingBg;
+    if (bubbleTone === 'incoming') return CHAT_BUBBLE.incomingBg;
+    return '#f1f5f9';
+  }, [isSticker, bubbleTone]);
+
+  const innerCornerRadius = isSticker ? 0 : flushInBubble ? 0 : 4;
+
   const clearTimer = () => {
     if (tapTimer.current) {
       clearTimeout(tapTimer.current);
@@ -180,7 +206,12 @@ export function ImageMessageBubble({
 
   const fireOpen = useCallback(
     (slideIndex: number) => {
-      if (sendingOverlay || !onOpen) return;
+      if (sendingOverlay) return;
+      if (isSticker && onStickerPress) {
+        onStickerPress(slides ? slideIndex : undefined);
+        return;
+      }
+      if (!onOpen) return;
       if (!onQuickReplyDoubleTap) {
         onOpen(slides ? slideIndex : undefined);
         return;
@@ -205,7 +236,7 @@ export function ImageMessageBubble({
         tapTimer.current = null;
       }, DOUBLE_MS);
     },
-    [onOpen, onQuickReplyDoubleTap, sendingOverlay, slides]
+    [isSticker, onStickerPress, onOpen, onQuickReplyDoubleTap, sendingOverlay, slides]
   );
 
   const handlePress = () => fireOpen(0);
@@ -220,9 +251,21 @@ export function ImageMessageBubble({
     [boxW, slides]
   );
 
-  const isSticker = displayMode === 'sticker';
-  const wrapStyle = [styles.wrap, { width: boxW, height: boxH }, isSticker && styles.wrapSticker];
-  const imgStyle = [styles.img, isSticker && styles.imgSticker, { opacity: loaded ? 1 : 0 }];
+  const wrapStyle = [
+    styles.wrap,
+    { width: boxW, height: boxH },
+    !isSticker && {
+      backgroundColor: plateBg,
+      borderRadius: innerCornerRadius,
+    },
+    isSticker && styles.wrapSticker,
+  ];
+  const imgStyle = [
+    styles.img,
+    !isSticker && { backgroundColor: plateBg },
+    isSticker && styles.imgSticker,
+    { opacity: loaded ? 1 : 0 },
+  ];
 
   if (failed) {
     return (
@@ -279,7 +322,7 @@ export function ImageMessageBubble({
             );
           })}
         </ScrollView>
-        {!loaded ? <View style={styles.loader} /> : null}
+        {!loaded ? <View style={[styles.loader, !isSticker && { backgroundColor: plateBg }]} /> : null}
         {sendingOverlay ? (
           <View style={[styles.overlay, styles.overlayNoPointer]}>
             <View style={styles.overlayTint} />
@@ -289,7 +332,14 @@ export function ImageMessageBubble({
           </View>
         ) : null}
         {timeOverlay && !sendingOverlay ? (
-          <View style={[styles.timeChip, styles.overlayNoPointer]} pointerEvents="none">
+          <View
+            style={[
+              styles.timeChip,
+              timeOverlayVariant === 'outgoing' ? styles.timeChipCornerOutgoing : styles.timeChipCornerIncoming,
+              styles.overlayNoPointer,
+            ]}
+            pointerEvents="none"
+          >
             {receiptDotColor ? (
               <View style={[styles.receiptDot, { backgroundColor: receiptDotColor }]} />
             ) : null}
@@ -319,7 +369,14 @@ export function ImageMessageBubble({
     isSticker && !sendingOverlay && (Boolean(timeOverlay) || Boolean(receiptDotColor));
   const overlayTimeChip =
     !showTimeBelowSticker && timeOverlay && !sendingOverlay ? (
-      <View style={[styles.timeChip, styles.overlayNoPointer]} pointerEvents="none">
+      <View
+        style={[
+          styles.timeChip,
+          timeOverlayVariant === 'outgoing' ? styles.timeChipCornerOutgoing : styles.timeChipCornerIncoming,
+          styles.overlayNoPointer,
+        ]}
+        pointerEvents="none"
+      >
         {receiptDotColor ? (
           <View style={[styles.receiptDot, { backgroundColor: receiptDotColor }]} />
         ) : null}
@@ -341,7 +398,9 @@ export function ImageMessageBubble({
       accessibilityRole="button"
       accessibilityLabel={onOpen ? 'View image' : 'Image'}
     >
-      {!loaded ? <View style={[styles.loader, isSticker && styles.loaderSticker]} /> : null}
+      {!loaded ? (
+        <View style={[styles.loader, !isSticker && { backgroundColor: plateBg }, isSticker && styles.loaderSticker]} />
+      ) : null}
       <ChatImage
         uri={safeUri}
         style={imgStyle}
@@ -403,12 +462,12 @@ export function ImageMessageBubble({
   return imagePressable;
 }
 
+export const ImageMessageBubble = memo(ImageMessageBubbleInner);
+
 const styles = StyleSheet.create({
   wrap: {
     position: 'relative',
-    borderRadius: 6,
     overflow: 'hidden',
-    backgroundColor: '#f1f5f9',
   },
   wrapSticker: {
     backgroundColor: 'transparent',
@@ -417,7 +476,6 @@ const styles = StyleSheet.create({
   },
   img: {
     ...StyleSheet.absoluteFillObject,
-    backgroundColor: '#f1f5f9',
   },
   imgSticker: {
     backgroundColor: 'transparent',
@@ -426,7 +484,6 @@ const styles = StyleSheet.create({
     ...StyleSheet.absoluteFillObject,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: '#f1f5f9',
   },
   loaderSticker: {
     backgroundColor: 'transparent',
@@ -492,7 +549,6 @@ const styles = StyleSheet.create({
   },
   timeChip: {
     position: 'absolute',
-    right: 6,
     bottom: 6,
     zIndex: 2,
     paddingHorizontal: 7,
@@ -502,6 +558,12 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
+  },
+  timeChipCornerIncoming: {
+    left: 6,
+  },
+  timeChipCornerOutgoing: {
+    right: 6,
   },
   receiptDot: {
     width: 7,

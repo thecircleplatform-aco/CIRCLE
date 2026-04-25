@@ -14,6 +14,10 @@ export type MediaViewerProps = {
   senderName: string;
   createdAt: number;
   messageId: string;
+  /** Chat sticker / GIF sticker layout — shows add/remove sticker library actions. */
+  isSticker?: boolean;
+  /** Message is in the local starred set (favourites). */
+  isStarred?: boolean;
   /** Multi-image web carousel; omit to show a single image */
   galleryItems?: WebGalleryItem[];
   /** 1-based position when carousel support lands */
@@ -27,4 +31,8 @@ export type MediaViewerProps = {
   onPin: (messageId: string) => void;
   onForward: (messageId: string) => void;
   onDownload: (messageId: string, imageUrl: string) => void;
+  /** Save current image into local sticker library (Saved from chat pack). */
+  onAddStickerToLibrary?: (imageUrl: string) => void | Promise<void>;
+  /** Remove a sticker that was saved from this image URL. */
+  onRemoveStickerFromLibrary?: (imageUrl: string) => void | Promise<void>;
 };

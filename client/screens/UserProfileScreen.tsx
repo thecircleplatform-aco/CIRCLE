@@ -4,6 +4,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { UserProfileBody } from '../components/UserProfileBody';
+import { UserProfileScreenCaptureGuard } from '../components/UserProfileScreenCaptureGuard';
 import { ensureSession } from '../lib/circleSession';
 
 export type UserProfileScreenProps = {
@@ -56,6 +57,7 @@ export default function UserProfileScreen({
 
   return (
     <SafeAreaView style={[styles.safe, { backgroundColor: bg }]} edges={['top', 'left', 'right']}>
+      <UserProfileScreenCaptureGuard variant="stack" />
       <View style={[styles.header, { borderBottomColor: darkMode ? 'rgba(148,163,184,0.15)' : 'rgba(0,0,0,0.06)' }]}>
         <Pressable
           onPress={onBack}

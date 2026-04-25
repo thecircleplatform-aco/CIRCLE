@@ -1,10 +1,25 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigationStore } from '../../hooks/useNavigationStore';
-import { Animated, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 import {
+  ActivityIndicator,
+  Animated,
+  Platform,
+  Pressable,
+  RefreshControl,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+  useWindowDimensions,
+} from 'react-native';
+import {
+  discoverCirclesApi,
   fetchActiveVoiceRoomsApi,
   joinVoiceRoomApi,
   leaveVoiceRoomApi,
+  listPrivateDmChatsApi,
+  listUserGroupsApi,
   startVoiceRoomApi,
   type LiveVoiceRoom,
 } from '../../lib/circleSpacesApi';
@@ -27,6 +42,9 @@ import { ringDmVoiceInvite } from '../../lib/dmVoiceApi';
 import { useShellTheme } from '../../contexts/ShellThemeContext';
 import { useAppUiLocale } from '../../contexts/AppUiLocaleContext';
 import { humanizeCircleFetchError } from '../../lib/circleNetworkError';
+import { fetchMessages, type ServerMessage } from '../../lib/circleMessagesApi';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { Bot, Mic, Video } from 'lucide-react-native';
 
 type Props = {
   /** Opens the circle’s text chat (not the voice call UI). */
@@ -41,8 +59,70 @@ type ActiveLiveCall = {
 };
 
 const MAX_ROOM_PARTICIPANTS = 5;
+/** When true, the tab shows a placeholder instead of the voice room list (calls from nav may still open the call UI). */
+const ROOMS_COMING_SOON = true;
 const VOICE_WORKER_SETUP_HINT =
   'Voice calling is not configured yet. Add EXPO_PUBLIC_REALTIME_VOICE_WORKER_URL to client/.env and restart the Expo app.';
+const COMPANION_MEMORY_KEY = 'circle_rooms_companion_memory_v1';
+
+type RoomMode = 'voice' | 'video' | 'companion';
+
+type CompanionMemoryEntry = {
+  query: string;
+  answer: string;
+  createdAt: number;
+};
+
+type CompanionChatSource = {
+  id: string;
+  title: string;
+  chatId: string;
+  kind: 'dm' | 'circle' | 'group';
+};
+
+type RoomOption = {
+  key: RoomMode;
+  label: string;
+  icon: 'mic' | 'video' | 'bot';
+};
+
+function messagePlainText(m: ServerMessage): string {
+  if (m.kind === 'deleted') return '';
+  if (m.kind === 'poll') {
+    return [m.poll.question, ...m.poll.options.map((o) => o.text)].join(' ').trim();
+  }
+  if (m.kind === 'voice') return String(m.voiceTranscript || '').trim();
+  if (m.kind === 'text' || m.kind == null) return String(m.text || '').trim();
+  return '';
+}
+
+function normalizeWords(input: string): string[] {
+  return String(input || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .split(/\s+/)
+    .map((s) => s.trim())
+    .filter((s) => s.length >= 2);
+}
+
+function rankChatEvidence(query: string, entries: Array<{ source: CompanionChatSource; text: string; sentAt: number }>) {
+  const words = normalizeWords(query);
+  if (!words.length) return [] as typeof entries;
+  const scored = entries
+    .map((entry) => {
+      const hay = entry.text.toLowerCase();
+      let score = 0;
+      for (const w of words) {
+        if (hay.includes(w)) score += w.length;
+      }
+      return { entry, score };
+    })
+    .filter((x) => x.score > 0)
+    .sort((a, b) => b.score - a.score || b.entry.sentAt - a.entry.sentAt)
+    .slice(0, 6)
+    .map((x) => x.entry);
+  return scored;
+}
 
 async function syncVoiceSignalingForRooms(
   userId: string,
@@ -62,7 +142,9 @@ async function syncVoiceSignalingForRooms(
 export default function RoomsScreen({ onOpenCircleChat }: Props) {
   const { theme } = useShellTheme();
   const { lang, t } = useAppUiLocale();
+  const { width } = useWindowDimensions();
   const isZh = lang === 'zh';
+  const compactRoomTabs = width < 430;
   const nav = useNavigationStore();
   const lastDmDirectSeq = useRef(0);
   const lastCalleeSeq = useRef(0);
@@ -72,12 +154,41 @@ export default function RoomsScreen({ onOpenCircleChat }: Props) {
   const [refreshing, setRefreshing] = useState(false);
   const [busyRoomId, setBusyRoomId] = useState<string | null>(null);
   const [startBusy, setStartBusy] = useState(false);
+  const [roomMode, setRoomMode] = useState<RoomMode>('companion');
   /** Live peers in Socket.IO `/voice` room (signaling), keyed by `roomId`. */
   const [liveByRoom, setLiveByRoom] = useState<Record<string, number>>({});
   const [activeCall, setActiveCall] = useState<ActiveLiveCall | null>(null);
   const voiceWorkerReady = hasRealtimeVoiceWorkerUrl();
+  const [companionPrompt, setCompanionPrompt] = useState('');
+  const [companionBusy, setCompanionBusy] = useState(false);
+  const [companionAnswer, setCompanionAnswer] = useState('');
+  const [companionEvidence, setCompanionEvidence] = useState<Array<{ source: CompanionChatSource; text: string; sentAt: number }>>([]);
+  const [companionMemory, setCompanionMemory] = useState<CompanionMemoryEntry[]>([]);
+  const roomOptions: RoomOption[] = [
+    { key: 'voice', label: isZh ? '语音' : 'Voice', icon: 'mic' },
+    { key: 'video', label: isZh ? '视频' : 'Video', icon: 'video' },
+    { key: 'companion', label: isZh ? '陪伴' : 'Companion', icon: 'bot' },
+  ];
+
+  const renderRoomTabIcon = useCallback(
+    (icon: RoomOption['icon'], color: string) => {
+      if (icon === 'mic') return <Mic size={16} color={color} strokeWidth={2.25} />;
+      if (icon === 'video') return <Video size={16} color={color} strokeWidth={2.25} />;
+      return <Bot size={16} color={color} strokeWidth={2.25} />;
+    },
+    []
+  );
+
+  const pushRoomsSubPath = useCallback((mode: RoomMode) => {
+    if (Platform.OS !== 'web' || typeof window === 'undefined') return;
+    const nextPath = `/rooms/${mode}`;
+    if (window.location.pathname !== nextPath) {
+      window.history.pushState({}, '', nextPath);
+    }
+  }, []);
 
   useEffect(() => {
+    if (ROOMS_COMING_SOON) return;
     const loop = Animated.loop(
       Animated.sequence([
         Animated.timing(pulse, { toValue: 1, duration: 1100, useNativeDriver: true }),
@@ -293,6 +404,7 @@ export default function RoomsScreen({ onOpenCircleChat }: Props) {
   );
 
   useEffect(() => {
+    if (ROOMS_COMING_SOON) return;
     let off: (() => void) | undefined;
     let cancelled = false;
     void (async () => {
@@ -319,6 +431,7 @@ export default function RoomsScreen({ onOpenCircleChat }: Props) {
   }, []);
 
   useEffect(() => {
+    if (ROOMS_COMING_SOON) return;
     let alive = true;
     (async () => {
       setError(null);
@@ -345,6 +458,113 @@ export default function RoomsScreen({ onOpenCircleChat }: Props) {
     }
   }, [load, t]);
 
+  useEffect(() => {
+    if (Platform.OS !== 'web' || typeof window === 'undefined') return;
+    const readMode = (): RoomMode => {
+      const path = window.location.pathname.replace(/\/$/, '').toLowerCase();
+      if (path === '/rooms/video') return 'video';
+      if (path === '/rooms/companion') return 'companion';
+      return 'voice';
+    };
+    setRoomMode(readMode());
+    const onPop = () => setRoomMode(readMode());
+    window.addEventListener('popstate', onPop);
+    return () => window.removeEventListener('popstate', onPop);
+  }, []);
+
+  useEffect(() => {
+    if (Platform.OS !== 'web' || typeof window === 'undefined') return;
+    const path = window.location.pathname.replace(/\/$/, '').toLowerCase();
+    if (path !== `/rooms/${roomMode}`) {
+      window.history.replaceState({}, '', `/rooms/${roomMode}`);
+    }
+  }, [roomMode]);
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const raw = await AsyncStorage.getItem(COMPANION_MEMORY_KEY);
+        if (!raw || cancelled) return;
+        const parsed = JSON.parse(raw) as CompanionMemoryEntry[];
+        if (Array.isArray(parsed)) {
+          setCompanionMemory(
+            parsed
+              .filter((x) => x && typeof x.query === 'string' && typeof x.answer === 'string' && Number.isFinite(x.createdAt))
+              .sort((a, b) => b.createdAt - a.createdAt)
+              .slice(0, 20)
+          );
+        }
+      } catch {
+        /* ignore persisted-memory parse errors */
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const askCompanion = useCallback(async () => {
+    const prompt = companionPrompt.trim();
+    if (!prompt || companionBusy) return;
+    setCompanionBusy(true);
+    setError(null);
+    setCompanionAnswer('');
+    setCompanionEvidence([]);
+    try {
+      const s = await ensureSession();
+      const [circles, groups, dms] = await Promise.all([
+        discoverCirclesApi(s.userId, { limit: 30 }),
+        listUserGroupsApi(s.userId, { limit: 30 }),
+        listPrivateDmChatsApi(s.userId, { limit: 40 }),
+      ]);
+      const sources: CompanionChatSource[] = [
+        ...dms.map((dm) => ({ id: `dm:${dm.peerUserId}`, title: dm.peerDisplayName || 'DM', chatId: dm.chatId, kind: 'dm' as const })),
+        ...circles.filter((c) => c.isMember).map((c) => ({ id: `circle:${c.circleId}`, title: c.title || 'Circle', chatId: c.chatId, kind: 'circle' as const })),
+        ...groups.map((g) => ({ id: `group:${g.groupId}`, title: g.title || 'Group', chatId: g.chatId, kind: 'group' as const })),
+      ];
+      const unique = new Map<string, CompanionChatSource>();
+      for (const src of sources) {
+        if (src.chatId) unique.set(src.chatId, src);
+      }
+      const entries: Array<{ source: CompanionChatSource; text: string; sentAt: number }> = [];
+      await Promise.all(
+        Array.from(unique.values())
+          .slice(0, 40)
+          .map(async (src) => {
+            try {
+              const out = await fetchMessages(s.userId, src.chatId, { limit: 80 });
+              for (const m of out.messages) {
+                const text = messagePlainText(m);
+                if (!text) continue;
+                entries.push({ source: src, text, sentAt: Number(m.sentAt || 0) });
+              }
+            } catch {
+              /* keep going if one chat can't be loaded */
+            }
+          })
+      );
+
+      const evidence = rankChatEvidence(prompt, entries);
+      setCompanionEvidence(evidence);
+      const answer =
+        evidence.length > 0
+          ? [
+              'I searched your chats and found these relevant points:',
+              ...evidence.slice(0, 4).map((e, i) => `${i + 1}. [${e.source.title}] ${e.text.slice(0, 180)}`),
+            ].join('\n')
+          : "I couldn't find a direct match in your available chat history yet. Try specific names, topics, or dates.";
+      setCompanionAnswer(answer);
+      const nextMemory: CompanionMemoryEntry[] = [{ query: prompt, answer, createdAt: Date.now() }, ...companionMemory].slice(0, 20);
+      setCompanionMemory(nextMemory);
+      void AsyncStorage.setItem(COMPANION_MEMORY_KEY, JSON.stringify(nextMemory));
+    } catch (e) {
+      setError(humanizeCircleFetchError(e, t));
+    } finally {
+      setCompanionBusy(false);
+    }
+  }, [companionPrompt, companionBusy, companionMemory, t]);
+
   if (activeCall) {
     return (
       <View style={{ flex: 1, backgroundColor: '#020617' }}>
@@ -355,6 +575,147 @@ export default function RoomsScreen({ onOpenCircleChat }: Props) {
             void leaveEntireCall(activeCall);
           }}
         />
+      </View>
+    );
+  }
+
+  if (ROOMS_COMING_SOON) {
+    return (
+      <View style={{ flex: 1, backgroundColor: theme.bg }}>
+        <ScrollView
+          style={{ flex: 1 }}
+          contentContainerStyle={styles.comingSoonWrap}
+          keyboardShouldPersistTaps="handled"
+        >
+          <AppScreenHeader
+            title={t('nav.rooms')}
+            layout="segmentTabs"
+            style={{ paddingBottom: 8 }}
+            end={
+              <View style={[styles.roomSegmentTrack, { backgroundColor: theme.accentSoft }]}>
+                {roomOptions.map((opt) => {
+                  const active = roomMode === opt.key;
+                  return (
+                    <Pressable
+                      key={opt.key}
+                      onPress={() => {
+                        setRoomMode(opt.key);
+                        pushRoomsSubPath(opt.key);
+                      }}
+                      accessibilityRole="button"
+                      accessibilityLabel={opt.label}
+                      style={({ pressed }) => [
+                        styles.roomSegmentBtn,
+                        active && { backgroundColor: theme.accent },
+                        pressed && { opacity: 0.88 },
+                      ]}
+                    >
+                      {renderRoomTabIcon(opt.icon, active ? theme.accentFg : theme.accent)}
+                      {!compactRoomTabs ? (
+                        <Text style={[styles.roomSegmentText, { color: active ? theme.accentFg : theme.text }]}>
+                          {opt.label}
+                        </Text>
+                      ) : null}
+                    </Pressable>
+                  );
+                })}
+              </View>
+            }
+          />
+          {(roomMode === 'voice' || roomMode === 'video') ? (
+            <View style={styles.comingSoonCenter}>
+              <View style={[styles.comingSoonPill, { backgroundColor: theme.accentSoft, borderColor: theme.border }]}>
+                <Text style={[styles.comingSoonPillText, { color: theme.accent }]}>{t('rooms.comingSoon.title')}</Text>
+              </View>
+              <Text style={[styles.comingSoonBody, { color: theme.textSecondary }]}>
+                {roomMode === 'voice'
+                  ? isZh
+                    ? '语音房即将上线。'
+                    : 'Voice rooms are coming soon.'
+                  : isZh
+                    ? '视频房即将上线。'
+                    : 'Video rooms are coming soon.'}
+              </Text>
+            </View>
+          ) : (
+            <View style={[styles.companionCard, { borderColor: theme.roomsCardBorder, backgroundColor: theme.roomsCardBg }]}>
+              <Text style={[styles.companionTitle, { color: theme.roomsCardTitle }]}>
+                {isZh ? 'Circle AI Companion' : 'Circle AI Companion'}
+              </Text>
+              <Text style={[styles.companionSub, { color: theme.roomsCardSub }]}>
+                {isZh
+                  ? '它会浏览你的聊天记录并返回相关片段。'
+                  : 'It scans your chats and returns relevant snippets with memory.'}
+              </Text>
+              <TextInput
+                value={companionPrompt}
+                onChangeText={setCompanionPrompt}
+                placeholder={isZh ? '问点什么，例如：我上周和谁聊了出行计划？' : 'Ask anything, e.g. What did I discuss about travel last week?'}
+                placeholderTextColor={theme.textSecondary}
+                multiline
+                style={[
+                  styles.companionInput,
+                  { color: theme.text, borderColor: theme.borderSubtle, backgroundColor: theme.surfaceAlt },
+                ]}
+              />
+              <Pressable
+                style={({ pressed }) => [
+                  styles.startBtn,
+                  { backgroundColor: theme.accent },
+                  (!companionPrompt.trim() || companionBusy) && { opacity: 0.6 },
+                  pressed && { opacity: 0.88 },
+                ]}
+                onPress={() => void askCompanion()}
+                disabled={!companionPrompt.trim() || companionBusy}
+              >
+                {companionBusy ? <ActivityIndicator color={theme.accentFg} /> : null}
+                <Text style={[styles.startBtnText, { color: theme.accentFg }]}>
+                  {companionBusy ? (isZh ? '搜索中…' : 'Searching…') : (isZh ? '询问 Companion' : 'Ask Companion')}
+                </Text>
+              </Pressable>
+              {companionAnswer ? (
+                <View style={[styles.companionAnswerBox, { borderColor: theme.borderSubtle, backgroundColor: theme.surfaceAlt }]}>
+                  <Text style={[styles.companionAnswerText, { color: theme.text }]}>{companionAnswer}</Text>
+                </View>
+              ) : null}
+              {companionEvidence.length ? (
+                <View style={styles.companionEvidenceWrap}>
+                  {companionEvidence.slice(0, 5).map((ev, idx) => (
+                    <View key={`${ev.source.id}-${idx}`} style={[styles.companionEvidenceItem, { borderColor: theme.borderSubtle }]}>
+                      <Text style={[styles.companionEvidenceSource, { color: theme.accent }]}>
+                        {ev.source.title}
+                      </Text>
+                      <Text style={[styles.companionEvidenceText, { color: theme.textSecondary }]} numberOfLines={3}>
+                        {ev.text}
+                      </Text>
+                    </View>
+                  ))}
+                </View>
+              ) : null}
+              {companionMemory.length ? (
+                <View style={styles.companionMemoryWrap}>
+                  <Text style={[styles.companionMemoryTitle, { color: theme.roomsMuted }]}>
+                    {isZh ? '最近记忆' : 'Recent memory'}
+                  </Text>
+                  {companionMemory.slice(0, 4).map((m, idx) => (
+                    <Pressable
+                      key={`${m.createdAt}-${idx}`}
+                      style={[styles.companionMemoryItem, { borderColor: theme.borderSubtle }]}
+                      onPress={() => setCompanionPrompt(m.query)}
+                    >
+                      <Text style={[styles.companionMemoryQ, { color: theme.text }]} numberOfLines={1}>
+                        {m.query}
+                      </Text>
+                      <Text style={[styles.companionMemoryA, { color: theme.textSecondary }]} numberOfLines={2}>
+                        {m.answer}
+                      </Text>
+                    </Pressable>
+                  ))}
+                </View>
+              ) : null}
+            </View>
+          )}
+        </ScrollView>
       </View>
     );
   }
@@ -505,6 +866,94 @@ export default function RoomsScreen({ onOpenCircleChat }: Props) {
 }
 
 const styles = StyleSheet.create({
+  roomSegmentTrack: {
+    minHeight: 32,
+    borderRadius: 8,
+    flexDirection: 'row',
+    alignItems: 'center',
+    padding: 2,
+    gap: 2,
+  },
+  roomSegmentBtn: {
+    minHeight: 28,
+    minWidth: 28,
+    borderRadius: 6,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 8,
+    gap: 6,
+  },
+  roomSegmentText: { fontSize: 12, fontWeight: '700', letterSpacing: 0.15 },
+  comingSoonWrap: {
+    flexGrow: 1,
+    paddingHorizontal: 16,
+    paddingTop: 0,
+    paddingBottom: 132,
+  },
+  comingSoonCenter: {
+    flex: 1,
+    minHeight: 320,
+    justifyContent: 'center',
+    alignItems: 'center',
+    gap: 16,
+    paddingVertical: 32,
+  },
+  comingSoonPill: {
+    paddingHorizontal: 18,
+    paddingVertical: 10,
+    borderRadius: 999,
+    borderWidth: 1,
+  },
+  comingSoonPillText: { fontSize: 15, fontWeight: '800', letterSpacing: 0.4 },
+  comingSoonBody: { fontSize: 14, fontWeight: '600', textAlign: 'center', maxWidth: 320, lineHeight: 20 },
+  companionCard: {
+    marginTop: 12,
+    borderRadius: 12,
+    borderWidth: 1,
+    padding: 12,
+    gap: 10,
+  },
+  companionTitle: { fontSize: 16, fontWeight: '800' },
+  companionSub: { fontSize: 13, fontWeight: '500' },
+  companionInput: {
+    borderWidth: 1,
+    borderRadius: 10,
+    minHeight: 84,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    textAlignVertical: 'top',
+    fontSize: 14,
+    fontWeight: '500',
+  },
+  companionAnswerBox: {
+    borderWidth: 1,
+    borderRadius: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 10,
+  },
+  companionAnswerText: { fontSize: 13, fontWeight: '600', lineHeight: 18 },
+  companionEvidenceWrap: { gap: 8 },
+  companionEvidenceItem: {
+    borderWidth: 1,
+    borderRadius: 9,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    gap: 4,
+  },
+  companionEvidenceSource: { fontSize: 12, fontWeight: '800' },
+  companionEvidenceText: { fontSize: 12, fontWeight: '500' },
+  companionMemoryWrap: { gap: 7, marginTop: 4 },
+  companionMemoryTitle: { fontSize: 12, fontWeight: '800' },
+  companionMemoryItem: {
+    borderWidth: 1,
+    borderRadius: 9,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    gap: 4,
+  },
+  companionMemoryQ: { fontSize: 12, fontWeight: '700' },
+  companionMemoryA: { fontSize: 12, fontWeight: '500' },
   wrap: { paddingHorizontal: 16, paddingTop: 0, paddingBottom: 132, gap: 12 },
   hero: {
     flexDirection: 'row',
@@ -528,6 +977,8 @@ const styles = StyleSheet.create({
   startBtn: {
     borderRadius: 8,
     minHeight: 46,
+    flexDirection: 'row',
+    gap: 8,
     justifyContent: 'center',
     alignItems: 'center',
     paddingHorizontal: 14,

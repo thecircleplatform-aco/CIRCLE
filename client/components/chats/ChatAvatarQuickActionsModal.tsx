@@ -1,6 +1,6 @@
 import React from 'react';
 import { Image, Modal, Pressable, StyleSheet, Text, View } from 'react-native';
-import { CircleAlert, CircleUserRound, MessageCircle } from 'lucide-react-native';
+import { Ban, CircleAlert, CircleUserRound, MessageCircle } from 'lucide-react-native';
 
 import { useShellTheme } from '../../contexts/ShellThemeContext';
 import { avatarStyleForGender } from '../../lib/userGender';
@@ -14,6 +14,8 @@ type Props = {
   onMessage: () => void;
   onReport: () => void;
   onInfo: () => void;
+  /** Optional: block DM peer (server). */
+  onBlock?: () => void;
 };
 
 export default function ChatAvatarQuickActionsModal({
@@ -25,6 +27,7 @@ export default function ChatAvatarQuickActionsModal({
   onMessage,
   onReport,
   onInfo,
+  onBlock,
 }: Props) {
   const { theme } = useShellTheme();
   const fallback = avatarStyleForGender(avatarGender);
@@ -76,6 +79,25 @@ export default function ChatAvatarQuickActionsModal({
           {action(<CircleAlert size={20} color={theme.errorText} strokeWidth={2.2} />, 'Report', onReport, true)}
           {action(<CircleUserRound size={20} color={theme.icon} strokeWidth={2.2} />, 'Info', onInfo)}
         </View>
+        {onBlock ? (
+          <Pressable
+            onPress={() => {
+              onBlock();
+              onClose();
+            }}
+            style={({ pressed }) => [
+              styles.blockBtn,
+              {
+                backgroundColor: theme.errorBg,
+                borderColor: theme.errorBorder,
+                opacity: pressed ? 0.9 : 1,
+              },
+            ]}
+          >
+            <Ban size={20} color={theme.errorText} strokeWidth={2.2} />
+            <Text style={[styles.actionLabel, { color: theme.errorText }]}>Block user</Text>
+          </Pressable>
+        ) : null}
       </View>
     </Modal>
   );
@@ -133,5 +155,16 @@ const styles = StyleSheet.create({
   actionLabel: {
     fontSize: 12,
     fontWeight: '700',
+  },
+  blockBtn: {
+    width: '100%',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    borderRadius: 7,
+    borderWidth: StyleSheet.hairlineWidth,
+    minHeight: 44,
+    marginTop: 2,
   },
 });

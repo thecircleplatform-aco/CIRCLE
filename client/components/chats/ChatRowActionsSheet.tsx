@@ -1,6 +1,6 @@
 import React from 'react';
 import { Modal, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
-import { Archive, ArchiveRestore, Bell, BellOff, Info, LogOut, Pin, PinOff } from 'lucide-react-native';
+import { Archive, ArchiveRestore, Ban, Bell, BellOff, Info, LogOut, Pin, PinOff } from 'lucide-react-native';
 
 import { useShellTheme } from '../../contexts/ShellThemeContext';
 import type { ChatRowKind } from '../../hooks/useChatListPreferencesStore';
@@ -20,8 +20,10 @@ type Props = {
   onCircleLeave?: () => void;
   /** Circle profile, link, QR, storage (community rows only). */
   onCircleInfo?: () => void;
-  /** Hide private chat locally. */
+  /** Hide private chat (after server hide when available). */
   onPrivateRemove?: () => void;
+  /** Block DM peer (server). Private chats only. */
+  onBlockUser?: () => void;
   /** Leave user group (server). */
   onGroupLeave?: () => void;
 };
@@ -40,6 +42,7 @@ export default function ChatRowActionsSheet({
   onCircleLeave,
   onCircleInfo,
   onPrivateRemove,
+  onBlockUser,
   onGroupLeave,
 }: Props) {
   const { theme } = useShellTheme();
@@ -122,6 +125,18 @@ export default function ChatRowActionsSheet({
             {isArchived ? 'Unarchive chat' : 'Archive chat'}
           </Text>
         </Pressable>
+
+        {kind === 'private' && onBlockUser ? (
+          <Pressable
+            style={[styles.rowBtn, styles.dangerBtn, { borderColor: theme.errorBorder }]}
+            onPress={() => {
+              onBlockUser();
+            }}
+          >
+            <Ban size={20} color={theme.errorText} strokeWidth={2.2} />
+            <Text style={[styles.rowLabel, { color: theme.errorText }]}>Block user</Text>
+          </Pressable>
+        ) : null}
 
         {showLeave ? (
           <Pressable

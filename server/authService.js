@@ -9,6 +9,9 @@ const { getServerEnv } = require('./envConfig');
 
 const ACCESS_TTL = '15m';
 const REFRESH_TTL_SEC = 7 * 24 * 60 * 60;
+/** Max new accounts per distinct client device fingerprint (registration only). */
+const MAX_ACCOUNTS_PER_DEVICE_FINGERPRINT = 3;
+const MIN_DEVICE_FINGERPRINT_LEN = 32;
 
 function jwtSecrets() {
   const e = getServerEnv();
@@ -108,6 +111,11 @@ async function register({
   }
   const fingerprint =
     typeof mobileFingerprint === 'string' ? mobileFingerprint.trim().slice(0, 256) : '';
+  if (!fingerprint || fingerprint.length < MIN_DEVICE_FINGERPRINT_LEN) {
+    const e = new Error('BAD_DEVICE_FINGERPRINT');
+    e.code = 'BAD_DEVICE_FINGERPRINT';
+    throw e;
+  }
   const normalizedGender = normalizeGender(gender, 'other');
   const normalizedCountry = typeof country === 'string' ? country.trim().slice(0, 96) : '';
 
@@ -115,6 +123,17 @@ async function register({
   if (dup) {
     const e = new Error('EMAIL_TAKEN');
     e.code = 'EMAIL_TAKEN';
+    throw e;
+  }
+
+  const fpRow = await one(
+    `SELECT COUNT(*)::int AS c FROM users WHERE mobile_fingerprint = ?`,
+    [fingerprint]
+  );
+  const fpCount = Number(fpRow?.c ?? 0);
+  if (fpCount >= MAX_ACCOUNTS_PER_DEVICE_FINGERPRINT) {
+    const e = new Error('DEVICE_ACCOUNT_LIMIT');
+    e.code = 'DEVICE_ACCOUNT_LIMIT';
     throw e;
   }
 

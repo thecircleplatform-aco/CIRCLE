@@ -118,6 +118,7 @@ export default function UserAccountShareScreen({ targetUserId, onBack }: UserAcc
 
             <Text style={[styles.section, { color: C.muted }]}>Share pass</Text>
             <View
+              nativeID="id.bankcard"
               style={[
                 styles.card,
                 { backgroundColor: C.surface, borderColor: C.border, ...Platform.select({ web: { boxShadow: '0 1px 3px rgba(0,0,0,0.08)' } }) },

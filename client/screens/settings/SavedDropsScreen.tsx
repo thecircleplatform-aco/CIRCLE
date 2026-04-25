@@ -102,13 +102,14 @@ const styles = StyleSheet.create({
   iconBtn: { padding: 10, borderRadius: 8 },
   title: { flex: 1, textAlign: 'center', fontWeight: '900', fontSize: 17 },
   spacer: { width: 42 },
-  content: { padding: 16, gap: 10, paddingBottom: 40 },
+  content: { paddingHorizontal: 0, paddingTop: 8, gap: 0, paddingBottom: 40 },
   empty: {
     borderWidth: 1,
     borderRadius: 8,
     padding: 16,
     gap: 6,
     alignItems: 'flex-start',
+    marginHorizontal: 16,
   },
   emptyText: { fontWeight: '800', fontSize: 15 },
   note: { fontWeight: '600' },
@@ -118,5 +119,6 @@ const styles = StyleSheet.create({
     borderRadius: 7,
     padding: 10,
     fontWeight: '600',
+    marginHorizontal: 16,
   },
 });

@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, Animated, FlatList, Image, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
-import { Lock, Moon, Search, Sun, Users } from 'lucide-react-native';
+import { Archive, Lock, Search, Users } from 'lucide-react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ChatListRow } from '../../components/ChatListRow';
 import ChatRowActionsSheet from '../../components/chats/ChatRowActionsSheet';
@@ -13,7 +13,9 @@ import { SegmentTabs } from '../../components/SegmentTabs';
 import { resolveAbsoluteCircleMediaUrl } from '../../lib/circleApiEnv';
 import { resolveCircleAvatarUrl } from '../../lib/circleAvatarUrl';
 import {
+  blockUserApi,
   discoverCirclesApi,
+  hideDmFromListApi,
   leaveCircleApi,
   leaveUserGroupApi,
   listPrivateDmChatsApi,
@@ -49,7 +51,7 @@ type Props = {
   onOpenCircleInfo?: (circleSlug: string) => void;
   onOpenUserProfile?: (userId: string) => void;
   onOpenReportUser?: (userId: string) => void;
-  /** Opens in-app explainer for “end-to-end encrypted” (Chats footer link). */
+  /** Opens in-app explainer (Chats footer “Private & protected / Ghosts” link). */
   onOpenE2eeInfo?: () => void;
 };
 
@@ -72,6 +74,14 @@ function isSupportDmRowId(id: string): boolean {
   return typeof id === 'string' && id.startsWith('dm:support:');
 }
 
+/** Peer user id for a normal DM list row (`dm:<uuid>`), or null for support / invalid. */
+function readDmPeerId(rowId: string): string | null {
+  if (typeof rowId !== 'string' || !rowId.startsWith('dm:')) return null;
+  const rest = rowId.slice(3);
+  if (!rest || rest.startsWith('support:')) return null;
+  return rest;
+}
+
 export default function ChatsScreen({
   webPathname,
   onOpenChat,
@@ -80,7 +90,7 @@ export default function ChatsScreen({
   onOpenReportUser,
   onOpenE2eeInfo,
 }: Props) {
-  const { theme, toggleTheme } = useShellTheme();
+  const { theme } = useShellTheme();
   const { session } = useAuthStore();
   const headerAvatarUri = useMemo(
     () => resolveAbsoluteCircleMediaUrl(session?.avatarUrl ?? null),
@@ -110,6 +120,7 @@ export default function ChatsScreen({
   const [avatarActionRow, setAvatarActionRow] = useState<RowItem | null>(null);
   const [headerAvatarFailed, setHeaderAvatarFailed] = useState(false);
   const fadeAnim = useRef(new Animated.Value(1)).current;
+  const findFabScale = useRef(new Animated.Value(1)).current;
 
   const pinOrder = useChatListPreferencesStore((s) => s.pinOrder);
   const hidden = useChatListPreferencesStore((s) => s.hidden);
@@ -314,16 +325,52 @@ export default function ChatsScreen({
     archivedMap,
   ]);
 
+  const visibleRowsRef = useRef(visibleRows);
+  visibleRowsRef.current = visibleRows;
+
+  const onRequestRowActions = useCallback((rowId: string) => {
+    const row = visibleRowsRef.current.find((r) => r.id === rowId);
+    if (row) setActionRow(row);
+  }, []);
+
+  const onAvatarPressRow = useCallback((rowId: string) => {
+    if (!rowId.startsWith('dm:')) return;
+    const row = visibleRowsRef.current.find((r) => r.id === rowId);
+    if (row) setAvatarActionRow(row);
+  }, []);
+
   const archivedCount = useMemo(() => {
     const base = segment === 'circles' ? mergedCircleAndGroupRows : personalRows;
     return base.filter((r) => isArchived(r.kind, r.id)).length;
   }, [segment, mergedCircleAndGroupRows, personalRows, archivedMap]);
 
   const isDark = theme.mode === 'dark';
-  const findCornerWellBg = isDark ? 'rgba(34, 158, 217, 0.22)' : 'rgba(34, 158, 217, 0.14)';
-  const findCornerWellBorder = isDark ? 'rgba(34, 158, 217, 0.45)' : 'rgba(34, 158, 217, 0.32)';
   const findCornerBottom = 14 + Math.max(insets.bottom, 4);
-  const headerProfileFallback = avatarStyleForGender(session?.gender);
+
+  const onFindFabPressIn = useCallback(() => {
+    Animated.spring(findFabScale, {
+      toValue: 0.86,
+      friction: 6,
+      tension: 420,
+      useNativeDriver: true,
+    }).start();
+  }, [findFabScale]);
+
+  const onFindFabPressOut = useCallback(() => {
+    Animated.spring(findFabScale, {
+      toValue: 1,
+      friction: 3.2,
+      tension: 160,
+      useNativeDriver: true,
+    }).start();
+  }, [findFabScale]);
+  const headerProfileFallback = useMemo(() => {
+    const base = avatarStyleForGender(session?.gender);
+    if (base.glyph !== '•') return base;
+    const name = (session?.displayName || '').trim();
+    const letter = name.length ? name.slice(0, 1).toUpperCase() : '?';
+    return { ...base, glyph: letter };
+  }, [session?.gender, session?.displayName]);
 
   return (
     <View style={[styles.screen, { backgroundColor: theme.bg }]}>
@@ -365,33 +412,6 @@ export default function ChatsScreen({
         topRowTrailing={
           <View style={styles.headerTrailingRow}>
             <Pressable
-              onPress={toggleTheme}
-              style={({ pressed }) => [
-                styles.headerThemeBtn,
-                {
-                  opacity: pressed ? 0.86 : 1,
-                  backgroundColor: findCornerWellBg,
-                  borderColor: findCornerWellBorder,
-                },
-              ]}
-              accessibilityRole="button"
-              accessibilityLabel={
-                theme.mode === 'dark'
-                  ? isZh
-                    ? '切换到浅色主题'
-                    : 'Switch to light theme'
-                  : isZh
-                    ? '切换到深色主题'
-                    : 'Switch to dark theme'
-              }
-            >
-              {theme.mode === 'dark' ? (
-                <Sun size={20} color={theme.accent} strokeWidth={2.2} />
-              ) : (
-                <Moon size={20} color={theme.accent} strokeWidth={2.2} />
-              )}
-            </Pressable>
-            <Pressable
               onPress={() => setActiveTab('you')}
               style={({ pressed }) => [
                 styles.headerProfileBtn,
@@ -401,7 +421,7 @@ export default function ChatsScreen({
                 },
               ]}
               accessibilityRole="button"
-              accessibilityLabel={isZh ? '个人资料' : 'Profile'}
+              accessibilityLabel={isZh ? '个人资料与设置' : 'Profile and settings'}
             >
               {headerAvatarUri && !headerAvatarFailed ? (
                 <Image
@@ -440,30 +460,6 @@ export default function ChatsScreen({
           >
             <Text style={[styles.errorText, { color: theme.errorText }]}>{error}</Text>
           </View>
-        ) : null}
-
-        {!loading && archivedCount > 0 ? (
-          <Pressable
-            onPress={() => setShowArchived((v) => !v)}
-            style={({ pressed }) => [
-              styles.archivedBar,
-              {
-                backgroundColor: theme.inputBg,
-                borderColor: theme.border,
-                opacity: pressed ? 0.88 : 1,
-              },
-            ]}
-          >
-            <Text style={[styles.archivedBarText, { color: theme.accent }]}>
-              {showArchived
-                ? isZh
-                  ? '显示活跃聊天'
-                  : 'Show active chats'
-                : isZh
-                  ? `已归档 (${archivedCount})`
-                  : `Archived (${archivedCount})`}
-            </Text>
-          </Pressable>
         ) : null}
 
         {loading ? (
@@ -512,6 +508,10 @@ export default function ChatsScreen({
           <FlatList
             data={visibleRows}
             keyExtractor={(item) => item.id}
+            initialNumToRender={14}
+            maxToRenderPerBatch={10}
+            windowSize={12}
+            updateCellsBatchingPeriod={50}
             renderItem={({ item }) => (
               <ChatListRow
                 id={item.id}
@@ -522,36 +522,49 @@ export default function ChatsScreen({
                 timestampLabel={item.timestampLabel}
                 isPinned={isPinned(item.kind, item.id)}
                 isMuted={isMuted(item.kind, item.id)}
-                onPress={(target) => onOpenChat(target)}
-                onRequestActions={() => setActionRow(item)}
-                onAvatarPress={(target) => {
-                  if (!target.startsWith('dm:')) return;
-                  setAvatarActionRow(item);
-                }}
+                onPress={onOpenChat}
+                onRequestRowActions={onRequestRowActions}
+                onAvatarPress={onAvatarPressRow}
               />
             )}
             ListFooterComponent={
               <View style={styles.listFooter}>
-                <Lock size={14} color={theme.textMuted} strokeWidth={2.2} />
+                <Lock size={14} color={theme.securityPositive} strokeWidth={2.2} />
                 <View style={styles.listFooterTextRow}>
                   {onOpenE2eeInfo ? (
                     <>
                       <Pressable
                         onPress={onOpenE2eeInfo}
                         accessibilityRole="link"
-                        accessibilityLabel={isZh ? '了解端到端加密' : 'Learn about end-to-end encryption'}
+                        accessibilityLabel={
+                          isZh
+                            ? '了解 Circle 的安全、加密与 Ghosts 保护'
+                            : 'Learn about security, encryption, and how Ghosts protects your Circle experience'
+                        }
                         style={({ pressed }) => [{ opacity: pressed ? 0.75 : 1 }]}
                       >
-                        <Text style={[styles.listFooterLink, { color: theme.accent }]}>{isZh ? '端到端加密' : 'End-to-end encrypted'}</Text>
+                        <Text
+                          style={[
+                            styles.listFooterLink,
+                            { color: theme.securityPositive, textDecorationLine: 'none' },
+                          ]}
+                        >
+                          {isZh ? '私密且受保护' : 'Private & protected'}
+                        </Text>
                       </Pressable>
                       <Text style={[styles.listFooterText, { color: theme.textMuted }]}>
-                        {isZh ? ' 由 Ghosts 提供' : ' by Ghosts'}
+                        {isZh ? ' · 端到端聊天与加密应用流量（Ghosts）' : ' · E2E chats, encrypted app traffic (Ghosts)'}
                       </Text>
                     </>
                   ) : (
-                    <Text style={[styles.listFooterText, { color: theme.textMuted }]}>
-                      {isZh ? '端到端加密 · 由 Ghosts 提供' : 'End-to-end encrypted by Ghosts'}
-                    </Text>
+                    <>
+                      <Text style={[styles.listFooterLink, { color: theme.securityPositive }]}>
+                        {isZh ? '私密且受保护' : 'Private & protected'}
+                      </Text>
+                      <Text style={[styles.listFooterText, { color: theme.textMuted }]}>
+                        {isZh ? ' · 端到端聊天与加密应用流量（Ghosts）' : ' · E2E chats, encrypted app traffic (Ghosts)'}
+                      </Text>
+                    </>
                   )}
                 </View>
               </View>
@@ -561,8 +574,49 @@ export default function ChatsScreen({
           />
         ) : null}
 
+        {!loading && archivedCount > 0 ? (
+          <Pressable
+            onPress={() => setShowArchived((v) => !v)}
+            style={[
+              styles.listArchiveFABWrap,
+              {
+                bottom: findCornerBottom + 56,
+              },
+            ]}
+            accessibilityRole="button"
+            accessibilityLabel={
+              showArchived
+                ? isZh
+                  ? '显示活跃聊天'
+                  : 'Show active chats'
+                : isZh
+                  ? `查看已归档聊天，${archivedCount} 个`
+                  : `View archived chats, ${archivedCount} items`
+            }
+          >
+            <View
+              style={[
+                styles.listArchiveFAB,
+                {
+                  backgroundColor: theme.inputBg,
+                  borderColor: showArchived ? theme.accent : theme.border,
+                },
+              ]}
+            >
+              <Archive size={18} color={showArchived ? theme.accent : theme.icon} strokeWidth={2.3} />
+              <View style={[styles.archiveCountDot, { backgroundColor: theme.accent }]}>
+                <Text style={[styles.archiveCountText, { color: theme.accentFg }]}>
+                  {archivedCount > 99 ? '99+' : String(archivedCount)}
+                </Text>
+              </View>
+            </View>
+          </Pressable>
+        ) : null}
+
         {!loading ? (
           <Pressable
+            onPressIn={onFindFabPressIn}
+            onPressOut={onFindFabPressOut}
             onPress={() => {
               if (segment === 'circles') {
                 setCreateGroupOpen(true);
@@ -571,15 +625,7 @@ export default function ChatsScreen({
               if (segment !== 'private') setSegment('private');
               setShowDiscoverUsers(true);
             }}
-            style={({ pressed }) => [
-              styles.listCornerBtn,
-              {
-                bottom: findCornerBottom,
-                backgroundColor: findCornerWellBg,
-                borderColor: findCornerWellBorder,
-                opacity: pressed ? 0.88 : 1,
-              },
-            ]}
+            style={[styles.listCornerFABWrap, { bottom: findCornerBottom }]}
             accessibilityRole="button"
             accessibilityLabel={
               segment === 'circles'
@@ -591,11 +637,22 @@ export default function ChatsScreen({
                   : 'Find people to chat'
             }
           >
-            {segment === 'circles' ? (
-              <Users size={20} color={theme.accent} strokeWidth={2.2} />
-            ) : (
-              <Search size={20} color={theme.accent} strokeWidth={2.2} />
-            )}
+            <Animated.View
+              style={[
+                styles.listCornerFAB,
+                {
+                  transform: [{ scale: findFabScale }],
+                  backgroundColor: theme.accent,
+                  borderColor: isDark ? 'rgba(255, 255, 255, 0.2)' : 'rgba(255, 255, 255, 0.55)',
+                },
+              ]}
+            >
+              {segment === 'circles' ? (
+                <Users size={20} color={theme.accentFg} strokeWidth={2.4} />
+              ) : (
+                <Search size={20} color={theme.accentFg} strokeWidth={2.4} />
+              )}
+            </Animated.View>
           </Pressable>
         ) : null}
       </Animated.View>
@@ -676,19 +733,87 @@ export default function ChatsScreen({
           setActionRow(null);
           if (!row || row.kind !== 'private') return;
           if (isSupportDmRowId(row.id)) return;
-          Alert.alert(isZh ? '移除聊天' : 'Remove chat', isZh ? `从列表中移除“${row.title}”？` : `Remove “${row.title}” from this list?`, [
+          const peer = readDmPeerId(row.id);
+          if (!peer) return;
+
+          const title = isZh ? '移除聊天' : 'Remove chat';
+          const body = isZh ? `从列表中移除“${row.title}”？` : `Remove “${row.title}” from this list?`;
+
+          const run = async () => {
+            if (sessionUserId) {
+              try {
+                await hideDmFromListApi(sessionUserId, peer);
+              } catch (e) {
+                Alert.alert(
+                  isZh ? '移除失败' : 'Could not remove',
+                  e instanceof Error ? e.message : isZh ? '请重试。' : 'Please try again.'
+                );
+                return;
+              }
+            }
+            hideChat('private', row.id);
+            useNotificationStore.getState().setUnreadCount(peer, 'private', 0);
+            void loadData();
+          };
+
+          if (Platform.OS === 'web' && typeof window !== 'undefined' && typeof window.confirm === 'function') {
+            if (!window.confirm(`${title}\n\n${body}`)) return;
+            void run();
+            return;
+          }
+
+          Alert.alert(title, body, [
             { text: isZh ? '取消' : 'Cancel', style: 'cancel' },
-            {
-              text: isZh ? '移除' : 'Remove',
-              style: 'destructive',
-              onPress: () => {
-                hideChat('private', row.id);
-                const peer = row.id.startsWith('dm:') ? row.id.slice(3) : '';
-                if (peer) useNotificationStore.getState().setUnreadCount(peer, 'private', 0);
-              },
-            },
+            { text: isZh ? '移除' : 'Remove', style: 'destructive', onPress: () => void run() },
           ]);
         }}
+        onBlockUser={
+          sessionUserId
+            ? () => {
+                const row = actionRow;
+                setActionRow(null);
+                if (!row || row.kind !== 'private') return;
+                const peer = readDmPeerId(row.id);
+                if (!peer) return;
+
+                const title = isZh ? '拉黑用户' : 'Block user';
+                const body = isZh
+                  ? `将“${row.title}”拉黑？双方将无法看到对方动态，此对话会从列表移除。`
+                  : `Block “${row.title}”? You will not see each other’s activity and this chat leaves your list.`;
+
+                const run = async () => {
+                  try {
+                    await blockUserApi(sessionUserId, peer);
+                    await hideDmFromListApi(sessionUserId, peer).catch(() => {});
+                    hideChat('private', row.id);
+                    useNotificationStore.getState().setUnreadCount(peer, 'private', 0);
+                    await loadData();
+                    if (Platform.OS === 'web' && typeof window !== 'undefined') {
+                      window.alert(isZh ? '已拉黑' : 'Blocked');
+                    } else {
+                      Alert.alert(isZh ? '已拉黑' : 'Blocked', isZh ? '该用户已被拉黑。' : 'This user is blocked.');
+                    }
+                  } catch (e) {
+                    Alert.alert(
+                      isZh ? '操作失败' : 'Could not block',
+                      e instanceof Error ? e.message : isZh ? '请重试。' : 'Please try again.'
+                    );
+                  }
+                };
+
+                if (Platform.OS === 'web' && typeof window !== 'undefined' && typeof window.confirm === 'function') {
+                  if (!window.confirm(`${title}\n\n${body}`)) return;
+                  void run();
+                  return;
+                }
+
+                Alert.alert(title, body, [
+                  { text: isZh ? '取消' : 'Cancel', style: 'cancel' },
+                  { text: isZh ? '拉黑' : 'Block', style: 'destructive', onPress: () => void run() },
+                ]);
+              }
+            : undefined
+        }
         onGroupLeave={() => {
           const row = actionRow;
           setActionRow(null);
@@ -739,6 +864,53 @@ export default function ChatsScreen({
           if (!row || !onOpenUserProfile || !row.id.startsWith('dm:')) return;
           onOpenUserProfile(row.id.slice(3));
         }}
+        onBlock={
+          sessionUserId
+            ? () => {
+                const row = avatarActionRow;
+                setAvatarActionRow(null);
+                if (!row) return;
+                const peer = readDmPeerId(row.id);
+                if (!peer) return;
+
+                const title = isZh ? '拉黑用户' : 'Block user';
+                const body = isZh
+                  ? `将“${row.title}”拉黑？双方将无法看到对方动态，此对话会从列表移除。`
+                  : `Block “${row.title}”? You will not see each other’s activity and this chat leaves your list.`;
+
+                const run = async () => {
+                  try {
+                    await blockUserApi(sessionUserId, peer);
+                    await hideDmFromListApi(sessionUserId, peer).catch(() => {});
+                    hideChat('private', row.id);
+                    useNotificationStore.getState().setUnreadCount(peer, 'private', 0);
+                    await loadData();
+                    if (Platform.OS === 'web' && typeof window !== 'undefined') {
+                      window.alert(isZh ? '已拉黑' : 'Blocked');
+                    } else {
+                      Alert.alert(isZh ? '已拉黑' : 'Blocked', isZh ? '该用户已被拉黑。' : 'This user is blocked.');
+                    }
+                  } catch (e) {
+                    Alert.alert(
+                      isZh ? '操作失败' : 'Could not block',
+                      e instanceof Error ? e.message : isZh ? '请重试。' : 'Please try again.'
+                    );
+                  }
+                };
+
+                if (Platform.OS === 'web' && typeof window !== 'undefined' && typeof window.confirm === 'function') {
+                  if (!window.confirm(`${title}\n\n${body}`)) return;
+                  void run();
+                  return;
+                }
+
+                Alert.alert(title, body, [
+                  { text: isZh ? '取消' : 'Cancel', style: 'cancel' },
+                  { text: isZh ? '拉黑' : 'Block', style: 'destructive', onPress: () => void run() },
+                ]);
+              }
+            : undefined
+        }
       />
         </>
       ) : null}
@@ -760,20 +932,75 @@ function relativeTime(epochMs: number): string {
 const styles = StyleSheet.create({
   screen: { flex: 1 },
   listWrap: { flex: 1, position: 'relative' },
-  listCornerBtn: {
+  listCornerFABWrap: {
     position: 'absolute',
-    right: 16,
-    width: 56,
-    height: 56,
-    borderRadius: 10,
+    right: 14,
+    width: 52,
+    height: 52,
     alignItems: 'center',
     justifyContent: 'center',
     zIndex: 2,
-    elevation: 6,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 3 },
-    shadowOpacity: 0.18,
-    shadowRadius: 6,
+  },
+  listCornerFAB: {
+    width: 46,
+    height: 46,
+    borderRadius: 23,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: StyleSheet.hairlineWidth,
+    ...Platform.select({
+      web: { boxShadow: '0 10px 26px rgba(2, 6, 23, 0.32)' },
+      ios: {
+        shadowColor: '#020617',
+        shadowOffset: { width: 0, height: 8 },
+        shadowOpacity: 0.28,
+        shadowRadius: 12,
+      },
+      default: { elevation: 10 },
+    }),
+  },
+  listArchiveFABWrap: {
+    position: 'absolute',
+    right: 14,
+    width: 52,
+    height: 52,
+    alignItems: 'center',
+    justifyContent: 'center',
+    zIndex: 2,
+  },
+  listArchiveFAB: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: StyleSheet.hairlineWidth,
+    ...Platform.select({
+      web: { boxShadow: '0 8px 20px rgba(2, 6, 23, 0.22)' },
+      ios: {
+        shadowColor: '#020617',
+        shadowOffset: { width: 0, height: 5 },
+        shadowOpacity: 0.2,
+        shadowRadius: 8,
+      },
+      default: { elevation: 7 },
+    }),
+  },
+  archiveCountDot: {
+    position: 'absolute',
+    right: -2,
+    top: -2,
+    minWidth: 16,
+    height: 16,
+    borderRadius: 8,
+    paddingHorizontal: 3,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  archiveCountText: {
+    fontSize: 9,
+    fontWeight: '800',
+    lineHeight: 11,
   },
   listContent: {
     paddingBottom: 104,
@@ -804,19 +1031,19 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: '700',
     letterSpacing: 0.15,
-    textDecorationLine: 'underline',
   },
   skeletonWrap: { paddingTop: 4 },
   skeletonRow: {
-    minHeight: 74,
+    minHeight: 60,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 12,
-    paddingHorizontal: 14,
+    gap: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 5,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
-  skeletonAvatar: { width: 52, height: 52, borderRadius: 26 },
-  skeletonMid: { flex: 1, gap: 8 },
+  skeletonAvatar: { width: 48, height: 48, borderRadius: 24 },
+  skeletonMid: { flex: 1, gap: 6 },
   skeletonLineLg: { width: '52%', height: 12, borderRadius: 999 },
   skeletonLineSm: { width: '36%', height: 10, borderRadius: 999 },
   emptyBox: {
@@ -836,33 +1063,14 @@ const styles = StyleSheet.create({
     padding: 12,
   },
   errorText: { fontWeight: '700' },
-  archivedBar: {
-    marginHorizontal: 14,
-    marginTop: 6,
-    marginBottom: 4,
-    paddingVertical: 10,
-    paddingHorizontal: 12,
-    borderRadius: 10,
-    borderWidth: StyleSheet.hairlineWidth,
-    alignItems: 'center',
-  },
-  archivedBarText: { fontSize: 14, fontWeight: '800' },
-  headerTrailingRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  headerThemeBtn: {
-    width: 34,
-    height: 34,
-    borderRadius: 6,
-    alignItems: 'center',
-    justifyContent: 'center',
-    borderWidth: StyleSheet.hairlineWidth,
-  },
+  headerTrailingRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end' },
   headerProfileBtn: {
-    width: 34,
-    height: 34,
-    borderRadius: 10,
+    width: 38,
+    height: 38,
+    borderRadius: 19,
     overflow: 'hidden',
     borderWidth: StyleSheet.hairlineWidth,
   },
-  headerProfileImg: { width: '100%', height: '100%' },
-  headerProfileGlyph: { fontSize: 14, fontWeight: '700' },
+  headerProfileImg: { width: '100%', height: '100%', borderRadius: 19 },
+  headerProfileGlyph: { fontSize: 16, fontWeight: '800' },
 });

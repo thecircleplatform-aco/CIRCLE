@@ -1269,35 +1269,45 @@ app.get('/api/users/:targetUserId/profile', requireAuth(), async (req, res) => {
   }
 });
 
+app.get('/api/users/:targetUserId/follows', requireAuth(), async (req, res) => {
+  try {
+    const targetUserId = String(req.params.targetUserId || '').trim();
+    if (!targetUserId) {
+      return res.status(400).json({ ok: false, error: 'bad_request' });
+    }
+    const mode = req.query.mode === 'followers' ? 'followers' : 'following';
+    const limit = Math.min(120, Math.max(1, Number(req.query.limit) || 60));
+    const users = await circleSpaceService.listUserProfileFollows(req.circleUserId, targetUserId, {
+      mode,
+      limit,
+    });
+    res.status(200).json({ ok: true, mode, users });
+  } catch (e) {
+    if (e.code === 'NOT_FOUND') {
+      return res.status(404).json({ ok: false, error: 'not_found' });
+    }
+    if (e.code === 'BAD_REQUEST') {
+      return res.status(400).json({ ok: false, error: 'bad_request' });
+    }
+    console.error('[user profile follows]', e);
+    res.status(500).json({ ok: false, error: 'server_error' });
+  }
+});
+
 app.get('/api/users/:targetUserId/drops', requireAuth(), async (req, res) => {
   try {
     const targetUserId = String(req.params.targetUserId || '').trim();
     if (!targetUserId) {
       return res.status(400).json({ ok: false, error: 'bad_request' });
     }
-    const limit = Math.min(40, Math.max(1, Number(req.query.limit) || 24));
-    const cap = Math.max(limit * 2, 32);
+    const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 48));
     const viewerId = req.circleUserId;
-    const [dropItems, messageItems] = await Promise.all([
-      dropsService.listAuthorPostsForProfile({
-        viewerUserId: viewerId,
-        authorUserId: targetUserId,
-        limit: cap,
-      }),
-      viewerId === targetUserId
-        ? messageService.listOwnSentMessageMediaForProfile({ userId: viewerId, limit: cap })
-        : messageService.listDmSharedMediaBetweenUsers({ viewerUserId: viewerId, peerUserId: targetUserId, limit: cap }),
-    ]);
-    const combined = [];
-    for (const p of dropItems) {
-      if (p && (p.imageUrl || p.videoUrl)) combined.push(p);
-    }
-    for (const m of messageItems) {
-      if (m && (m.imageUrl || m.videoUrl)) combined.push(m);
-    }
-    combined.sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0));
-    const items = combined.slice(0, limit);
-    res.status(200).json({ ok: true, items });
+    const dropItems = await dropsService.listAuthorPostsForProfile({
+      viewerUserId: viewerId,
+      authorUserId: targetUserId,
+      limit,
+    });
+    res.status(200).json({ ok: true, items: dropItems });
   } catch (e) {
     console.error('[user drops]', e);
     res.status(500).json({ ok: false, error: 'server_error' });
@@ -1350,6 +1360,35 @@ app.get('/api/dm', requireAuth(), async (req, res) => {
     res.status(200).json({ ok: true, chats: rows });
   } catch (e) {
     console.error('[dm list]', e);
+    res.status(500).json({ ok: false, error: 'server_error' });
+  }
+});
+
+/** Remove a 1:1 DM from the viewer’s list (server-backed; see `dm_chat_member_prefs.hidden_from_list`). */
+app.post('/api/dm/hide', requireAuth(), async (req, res) => {
+  try {
+    const peerUserId =
+      typeof req.body?.peerUserId === 'string'
+        ? req.body.peerUserId.trim()
+        : typeof req.body?.peer_user_id === 'string'
+          ? req.body.peer_user_id.trim()
+          : '';
+    if (!peerUserId) {
+      return res.status(400).json({ ok: false, error: 'bad_request' });
+    }
+    const out = await circleSpaceService.hideDmFromList(req.circleUserId, peerUserId);
+    res.status(200).json({ ok: true, ...out });
+  } catch (e) {
+    if (e.code === 'BAD_REQUEST') {
+      return res.status(400).json({ ok: false, error: 'bad_request' });
+    }
+    if (e.code === 'NOT_FOUND') {
+      return res.status(404).json({ ok: false, error: 'not_found' });
+    }
+    if (e.code === 'FORBIDDEN' || e.code === 'NOT_DM') {
+      return res.status(403).json({ ok: false, error: 'forbidden' });
+    }
+    console.error('[dm hide]', e);
     res.status(500).json({ ok: false, error: 'server_error' });
   }
 });
@@ -1714,7 +1753,8 @@ app.get('/api/chats/:chatId/my-storage-summary', requireAuth(), async (req, res)
 
 app.get('/api/storage/media', requireAuth(), async (req, res) => {
   try {
-    const kind = req.query.kind === 'video' ? 'video' : 'image';
+    const raw = String(req.query.kind || 'image').toLowerCase();
+    const kind = raw === 'video' || raw === 'voice' ? raw : 'image';
     const limit = Number(req.query.limit) || 100;
     const items = await messageService.listUserSentMedia({
       userId: req.circleUserId,
@@ -1739,6 +1779,24 @@ app.delete('/api/storage/media/:messageId', requireAuth(), async (req, res) => {
     if (e.code === 'FORBIDDEN') return res.status(403).json({ ok: false, error: 'forbidden' });
     if (e.code === 'NOT_FOUND') return res.status(404).json({ ok: false, error: 'not_found' });
     console.error('[storage media delete]', e);
+    return res.status(500).json({ ok: false, error: 'server_error' });
+  }
+});
+
+app.post('/api/storage/media/bulk-delete', requireAuth(), async (req, res) => {
+  try {
+    const raw = req.body && Array.isArray(req.body.messageIds) ? req.body.messageIds : [];
+    const messageIds = raw.map((x) => String(x || '').trim()).filter(Boolean);
+    if (!messageIds.length) {
+      return res.status(400).json({ ok: false, error: 'bad_request' });
+    }
+    const out = await messageService.bulkPermanentlyDeleteUserMedia({
+      userId: req.circleUserId,
+      messageIds,
+    });
+    return res.status(200).json({ ok: true, ...out });
+  } catch (e) {
+    console.error('[storage media bulk delete]', e);
     return res.status(500).json({ ok: false, error: 'server_error' });
   }
 });
@@ -1844,8 +1902,15 @@ app.get('/circles', (_req, res) => {
     r2Presign: r2.isR2Configured(),
     socket: {
       url: `http://localhost:${PORT}`,
-      clientEmit: ['identify'],
-      serverEmit: ['receive_message', 'message_deleted', 'identified', 'identify_error'],
+      clientEmit: ['identify', 'chat_typing'],
+      serverEmit: [
+        'receive_message',
+        'message_deleted',
+        'identified',
+        'identify_error',
+        'peer_typing',
+        'dm_read_state',
+      ],
     },
     http: {
       home: '/',
@@ -1865,6 +1930,7 @@ app.get('/circles', (_req, res) => {
       userLookupByCircleId: 'GET /api/users/lookup-by-circle-id?circleId=BG#########',
       userDiscover: 'GET /api/users/discover?search=&limit=30',
       userPublicProfile: 'GET /api/users/:targetUserId/profile',
+      userProfileFollows: 'GET /api/users/:targetUserId/follows?mode=following|followers',
       privateChatByCircleId: 'POST /api/private-chats/by-circle-id { circleId }',
       markRead: 'POST /api/chats/:chatId/mark-read',
       chatMyStorageSummary: 'GET /api/chats/:chatId/my-storage-summary',
@@ -2008,6 +2074,21 @@ io.on('connection', (socket) => {
     socket.data.chatId = chatId;
     socket.emit('identified', { ok: true, chatId });
     console.log(`[circle] ${socket.id} joined chat:${chatId}`);
+  });
+
+  socket.on('chat_typing', (payload) => {
+    const roomChatId = socket.data.chatId;
+    const fromUserId = socket.data.userId;
+    if (!roomChatId || !fromUserId) return;
+    if (payload == null || typeof payload !== 'object') return;
+    const pChat = typeof payload.chatId === 'string' ? payload.chatId.trim() : '';
+    if (pChat !== roomChatId) return;
+    const typing = Boolean(payload.typing);
+    socket.to(`chat:${roomChatId}`).emit('peer_typing', {
+      chatId: roomChatId,
+      userId: fromUserId,
+      typing,
+    });
   });
 
   socket.on('identify_app', (payload, ack) => {

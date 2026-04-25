@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { Keyboard, Platform, StyleSheet, useWindowDimensions, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
@@ -10,6 +10,7 @@ import { useShellTheme } from '../contexts/ShellThemeContext';
 import CircleInfoScreen from '../screens/CircleInfoScreen';
 import E2eeInfoScreen from '../screens/E2eeInfoScreen';
 import {
+  getNavigationState,
   setActiveTab,
   setBadges,
   useNavigationStore,
@@ -23,6 +24,7 @@ import ExploreScreen from '../src/explore/screens/ExploreScreen';
 import ChatsScreen from '../src/chats/screens/ChatsScreen';
 import RoomsScreen from '../src/rooms/screens/RoomsScreen';
 import ProfileScreen from '../screens/tabs/ProfileScreen';
+import { UserProfileScreenCaptureGuard } from './UserProfileScreenCaptureGuard';
 
 type Props = {
   onOpenCircle: (circleId: string) => void;
@@ -37,6 +39,11 @@ export default function AppShell({ onOpenCircle, onOpenUserProfile, onOpenReport
   const { session } = useAuthStore();
   const { theme } = useShellTheme();
   const { activeTab, badges } = useNavigationStore();
+  /** Native: only mount tabs the user has opened (default shell used to mount all five at once). */
+  const [tabsEverMounted, setTabsEverMounted] = useState<Set<NavTabId>>(() => {
+    const t = getNavigationState().activeTab;
+    return new Set<NavTabId>(TABS.includes(t) ? [t] : ['chats']);
+  });
   const [keyboardVisible, setKeyboardVisible] = useState(false);
   const [circleInfoSlug, setCircleInfoSlug] = useState<string | null>(null);
   const [e2eeInfoOpen, setE2eeInfoOpen] = useState(false);
@@ -58,6 +65,15 @@ export default function AppShell({ onOpenCircle, onOpenUserProfile, onOpenReport
   useEffect(() => {
     setBadges({ roomsLive: true });
   }, []);
+
+  useEffect(() => {
+    setTabsEverMounted((prev) => {
+      if (prev.has(activeTab)) return prev;
+      const next = new Set(prev);
+      next.add(activeTab);
+      return next;
+    });
+  }, [activeTab]);
 
   useEffect(() => {
     if (Platform.OS === 'web') return;
@@ -107,24 +123,33 @@ export default function AppShell({ onOpenCircle, onOpenUserProfile, onOpenReport
     }
   }, []);
 
-  const tabScreen = useMemo(
-    () => ({
-      drops: <DropsScreen />,
-      explore: <ExploreScreen onOpenCircle={onOpenCircle} onOpenCircleInfo={setCircleInfoSlug} />,
-      chats: (
-        <ChatsScreen
-          webPathname={Platform.OS === 'web' ? webPathname : undefined}
-          onOpenChat={onOpenCircle}
-          onOpenCircleInfo={setCircleInfoSlug}
-          onOpenUserProfile={onOpenUserProfile}
-          onOpenReportUser={onOpenReportUser}
-          onOpenE2eeInfo={openE2eeInfo}
-        />
-      ),
-      rooms: <RoomsScreen onOpenCircleChat={onOpenCircle} />,
-      you: <ProfileScreen onSignOut={onSignOut} onOpenAdminLiveChat={() => onOpenCircle('dm:support:me')} />,
-    }),
-    [onOpenCircle, onOpenReportUser, onOpenUserProfile, onSignOut, openE2eeInfo, webPathname]
+  const renderTab = useCallback(
+    (tab: NavTabId) => {
+      switch (tab) {
+        case 'drops':
+          return <DropsScreen />;
+        case 'explore':
+          return <ExploreScreen onOpenCircle={onOpenCircle} onOpenCircleInfo={setCircleInfoSlug} />;
+        case 'chats':
+          return (
+            <ChatsScreen
+              webPathname={Platform.OS === 'web' ? webPathname : undefined}
+              onOpenChat={onOpenCircle}
+              onOpenCircleInfo={setCircleInfoSlug}
+              onOpenUserProfile={onOpenUserProfile}
+              onOpenReportUser={onOpenReportUser}
+              onOpenE2eeInfo={openE2eeInfo}
+            />
+          );
+        case 'rooms':
+          return <RoomsScreen onOpenCircleChat={onOpenCircle} />;
+        case 'you':
+          return <ProfileScreen onSignOut={onSignOut} onOpenAdminLiveChat={() => onOpenCircle('dm:support:me')} />;
+        default:
+          return null;
+      }
+    },
+    [activeTab, onOpenCircle, onOpenReportUser, onOpenUserProfile, onSignOut, openE2eeInfo, webPathname]
   );
 
   const dropsNewMode = Platform.OS === 'web' && activeTab === 'drops' && isDropsNewPath(webPathname);
@@ -147,14 +172,16 @@ export default function AppShell({ onOpenCircle, onOpenUserProfile, onOpenReport
         <View style={styles.stage}>
           {Platform.OS === 'web' ? (
             <View style={styles.webActiveTab} key={activeTab}>
-              {tabScreen[activeTab]}
+              {renderTab(activeTab)}
             </View>
           ) : (
-            TABS.map((tab) => (
-              <TabPane key={tab} visible={activeTab === tab}>
-                {tabScreen[tab]}
-              </TabPane>
-            ))
+            TABS.map((tab) =>
+              tabsEverMounted.has(tab) ? (
+                <TabPane key={tab} visible={activeTab === tab}>
+                  {renderTab(tab)}
+                </TabPane>
+              ) : null
+            )
           )}
         </View>
 

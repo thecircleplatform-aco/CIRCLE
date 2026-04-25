@@ -14,6 +14,8 @@ const PRESERVE_EXACT_MESSAGE = new Set<string>([
   'bad_password',
   'server_misconfigured',
   'circle_id_exhausted',
+  'bad_device_fingerprint',
+  'device_account_limit',
 ]);
 
 const OVERRIDES: Record<string, string> = {

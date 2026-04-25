@@ -15,16 +15,19 @@ import {
   Pressable,
   StyleSheet,
   Text,
+  TextInput,
   useWindowDimensions,
   View,
   type LayoutChangeEvent,
   type NativeScrollEvent,
   type NativeSyntheticEvent,
+  type TextStyle,
 } from 'react-native';
 import Animated, { FadeIn, FadeOut, SlideInDown, SlideOutDown } from 'react-native-reanimated';
 import {
   ChevronDown,
   ChevronLeft,
+  ChevronUp,
   Eye,
   EyeOff,
   Ghost,
@@ -32,6 +35,7 @@ import {
   Languages,
   Search,
   Sparkles,
+  X,
 } from 'lucide-react-native';
 import { FlatList as GHFlatList } from 'react-native-gesture-handler';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -43,7 +47,10 @@ import { ChatComposer, type ChatComposerRef } from '../components/ChatComposer';
 import {
   ChatComposerAccessoryPanel,
   type AccessoryTabId,
+  type FavouriteStickerTile,
 } from '../components/ChatComposerAccessoryPanel';
+import { StickerQuickActionsModal } from '../components/stickers/StickerQuickActionsModal';
+import { StickerWorkshopModal } from '../components/stickers/StickerWorkshopModal';
 import { AgentChartCard } from '../components/AgentChartCard';
 import { ImageMessageBubble } from '../components/ImageMessageBubble';
 import { VideoMessageBubble } from '../components/VideoMessageBubble';
@@ -53,10 +60,15 @@ import {
   downloadChatImage,
   type WebGalleryItem,
 } from '../components/mediaViewer';
+import { ScreenProfiler } from '../components/dev/ScreenProfiler';
+import { PeerTypingDotRow, PeerTypingPill } from '../components/PeerTypingIndicator';
 import { TiledChatPattern } from '../components/TiledChatPattern';
 import { MessageActionsMenu } from '../components/MessageActionsMenu';
-import { MessageBubble } from '../components/MessageBubble';
+import { MessageReactionPickerModal } from '../components/MessageReactionPickerModal';
+import { MessageReactionStrip } from '../components/MessageReactionStrip';
+import { MessageBubble, normalizePlainMessageBody } from '../components/MessageBubble';
 import { MentionTextParts } from '../components/MentionTextParts';
+import { HighlightedPlainText } from '../components/HighlightedPlainText';
 import { TranslationPanel } from '../components/TranslationPanel';
 import { PollMessageCard } from '../components/PollMessageCard';
 import { MessageInlineReply } from '../components/quickReply/MessageInlineReply';
@@ -83,6 +95,7 @@ import {
   type ProfileActivity,
 } from '../lib/circleSpacesApi';
 import { presenceFromActivity } from '../lib/userPresence';
+import { runWhenIdle } from '../lib/runWhenIdle';
 import { findUserForMentionToken, type MentionResolveRow } from '../lib/chatMentionUtils';
 import {
   buildReplyTargetFromMessage,
@@ -102,6 +115,7 @@ import {
   createPoll,
   deleteMessage,
   fetchMessages,
+  patchVoiceMessageTranscript,
   postEddieCoach,
   postMessage,
   setGhostMessagePublic,
@@ -113,6 +127,7 @@ import {
   type ServerMessage,
   votePoll,
 } from '../lib/circleMessagesApi';
+import { chatMessageSearchHaystack } from '../lib/chatMessageSearchHaystack';
 import { parseAgentChartPayload } from '../lib/agentMessagePayload';
 import { getShellTheme } from '../lib/shellTheme';
 import { ensureSession } from '../lib/circleSession';
@@ -128,7 +143,15 @@ import { useDmVoiceSocket } from '../hooks/useDmVoiceSocket';
 import { fetchTranslationPrefs, saveTranslationPrefs } from '../lib/translationPrefsApi';
 import { fetchPowerSavingEnabled, savePowerSavingEnabled } from '../lib/powerSavingPrefsApi';
 import { circleApiBaseUrl } from '../lib/circleApiEnv';
+import { sanitizePublicMediaUrl } from '../lib/sanitizeMediaUrl';
 import { getFaceStickerById, normalizeFaceStickerKey, type FaceStickerId } from '../lib/faceStickers';
+import {
+  findStickerBySourceUrl,
+  importStickerFromChatImage,
+  loadCustomStickerPacks,
+  removeStickerBySourceUrl,
+  type CustomStickerPack,
+} from '../lib/customStickerPacksStorage';
 import { compressAndUploadPickedImage, uploadBundledGifFromModule } from '../lib/imageSend';
 import { uploadPickedVideo, type PickedVideo } from '../lib/videoSend';
 import {
@@ -137,6 +160,7 @@ import {
   type VoiceCapturePayload,
 } from '../lib/voiceSend';
 import { transcribeVoicePayload } from '../lib/voiceStt';
+import { transcribeExistingVoiceMessage } from '../lib/voiceTranscribeExisting';
 
 function mergeServerMessage(
   prev: ChatListMessage[],
@@ -195,6 +219,12 @@ function isPendingChatMessage(
   );
 }
 
+function messageSupportsLocalReaction(m: ChatListMessage): boolean {
+  if (isPendingChatMessage(m)) return false;
+  if (m.kind === 'deleted') return false;
+  return true;
+}
+
 function canDeleteForEveryone(m: ChatListMessage, me: string | null): boolean {
   if (!me || isPendingChatMessage(m)) return false;
   if (m.kind === 'deleted') return false;
@@ -237,6 +267,8 @@ type ImageViewerOpen = {
   messageId: string;
   senderName: string;
   createdAt: number;
+  /** Chat sticker message — viewer shows add/remove library actions */
+  isSticker?: boolean;
   /** Multi-image message (2+); opens web carousel / mobile counter */
   galleryUrls?: string[];
   /** 1-based slide index when `galleryUrls` is set */
@@ -258,6 +290,7 @@ function buildImageViewerState(
     messageId: item.id,
     senderName: chatMessageAuthorLabel(item, viewerUserId),
     createdAt: item.sentAt,
+    isSticker: item.sticker === true,
   };
   if (album) {
     base.galleryUrls = album;
@@ -266,8 +299,20 @@ function buildImageViewerState(
   return base;
 }
 
+function stickerPrimaryUrlFromImageMessage(
+  item: Extract<ChatListMessage, { kind: 'image' } | { kind: 'image_pending' }>,
+  slide?: number
+): string {
+  if (item.kind === 'image_pending') return item.localPreviewUri;
+  const album = Array.isArray(item.mediaUrls) && item.mediaUrls.length >= 2 ? item.mediaUrls : null;
+  const urls = album ?? [item.mediaUrl];
+  const i = Math.min(Math.max(0, slide ?? 0), urls.length - 1);
+  return urls[i] ?? item.mediaUrl;
+}
+
 const LIST_TAIL_PADDING = 16;
 const FLOATING_COMPOSER_SPACE = 128;
+const PEER_TYPING_LIST_PAD = 36;
 /** Extra list padding when the Telegram-style emoji/sticker panel is open (footer grows). */
 const ACCESSORY_LIST_PAD = 352;
 /** Same as shell dark `bg` / safe area — avoids a second blue-gray plane behind messages. */
@@ -344,6 +389,8 @@ export default function ChatScreen({
     () => Math.max(120, CHAT_BUBBLE.mediaCapH - CHAT_BUBBLE.padV * 2),
     []
   );
+  /** Standalone video (no quote): no inner bubble padding + taller cap so the clip fills the bubble. */
+  const bubbleVideoFlushMaxH = useMemo(() => Math.max(120, CHAT_BUBBLE.mediaCapH), []);
   /** In-chat sticker (face pack) — very small, transparent chrome (see `sticker` on message). */
   const STICKER_BUBBLE_MAX = 64;
 
@@ -377,19 +424,33 @@ export default function ChatScreen({
   /** 1:1 DMs: other person’s read cursor (from API + `dm_read_state` socket). */
   const [dmPeerLastReadAt, setDmPeerLastReadAt] = useState<number | null>(null);
   const socketRef = useRef<ReturnType<typeof io> | null>(null);
+  const peerRemoteTypingClearRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const localTypingIdleRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const localDraftNonEmptyRef = useRef(false);
+  const localTypingPulseAtRef = useRef(0);
+  const [peerIsTyping, setPeerIsTyping] = useState(false);
   const routeTargetRef = useRef((targetIdProp ?? 'main').trim() || 'main');
   const listRef = useRef<RNFlatList<ChatListMessage> | null>(null);
   const listRefNative = useRef<GHFlatList<ChatListMessage> | null>(null);
   /** Only auto-scroll on layout changes when the user is already near the newest messages. */
   const nearBottomRef = useRef(true);
+  /**
+   * Until this is true, ignore `onScroll` for pin-to-tail (avoids a race where the first scroll event
+   * reports offset 0 at the top while `nearBottomRef` is still true, then `onContentSizeChange` never
+   * runs the initial jump to newest). Reset when `chatId` changes.
+   */
+  const chatListTailAnchoredRef = useRef(false);
   const [showScrollToBottom, setShowScrollToBottom] = useState(false);
   /** In-app emoji / GIF / sticker strip; keeps the typing area “up” like Telegram’s sticker keyboard. */
   const [composerAccessory, setComposerAccessory] = useState<null | { tab: AccessoryTabId }>(null);
   const [mediaAttachOpen, setMediaAttachOpen] = useState(false);
+  const [stickerWorkshopOpen, setStickerWorkshopOpen] = useState(false);
+  const [customStickerPacks, setCustomStickerPacks] = useState<CustomStickerPack[]>([]);
   /** Measured height of the footer column (composer + accessory) for scroll-to-bottom FAB offset. */
   const [footerColumnHeight, setFooterColumnHeight] = useState(0);
 
   const [imageViewer, setImageViewer] = useState<ImageViewerOpen | null>(null);
+  const [stickerQuickSheet, setStickerQuickSheet] = useState<null | { imageUrl: string; messageId: string }>(null);
   const imageViewerGalleryItems = useMemo((): WebGalleryItem[] | undefined => {
     const v = imageViewer;
     if (!v?.galleryUrls?.length) return undefined;
@@ -400,11 +461,41 @@ export default function ChatScreen({
     }));
   }, [imageViewer]);
   const [starredIds, setStarredIds] = useState<Set<string>>(() => new Set());
+  const favouriteStickerTiles = useMemo<FavouriteStickerTile[]>(() => {
+    if (starredIds.size === 0) return [];
+    const imageById = new Map<string, Extract<ChatListMessage, { kind: 'image' }>>();
+    for (const m of messages) {
+      if (m.kind === 'image') {
+        imageById.set(m.id, m);
+      }
+    }
+    const out: FavouriteStickerTile[] = [];
+    for (const id of starredIds) {
+      const m = imageById.get(id);
+      if (!m) continue;
+      const uri = sanitizePublicMediaUrl(m.mediaUrl) || m.mediaUrl;
+      const inferredMime =
+        m.mimeType ||
+        (/\.gif($|[?#])/i.test(uri) ? 'image/gif' : /\.png($|[?#])/i.test(uri) ? 'image/png' : 'image/jpeg');
+      out.push({
+        messageId: m.id,
+        uri,
+        width: Math.max(1, Math.round(m.width || STICKER_BUBBLE_MAX)),
+        height: Math.max(1, Math.round(m.height || STICKER_BUBBLE_MAX)),
+        mimeType: inferredMime,
+        sticker: messageUsesStickerImageLayout(m),
+      });
+    }
+    return out;
+  }, [messages, starredIds]);
   const [contextMenu, setContextMenu] = useState<{
     item: ChatListMessage;
     x: number;
     y: number;
   } | null>(null);
+  /** Device-local quick reactions until server sync exists. */
+  const [localMessageReactions, setLocalMessageReactions] = useState<Record<string, string>>({});
+  const [reactionPickerForMessageId, setReactionPickerForMessageId] = useState<string | null>(null);
   const [translatePickerFor, setTranslatePickerFor] = useState<ChatListMessage | null>(null);
   const [translatePickerMode, setTranslatePickerMode] = useState<'message' | 'preferences'>('message');
   const [translationPanel, setTranslationPanel] = useState<{
@@ -415,6 +506,10 @@ export default function ChatScreen({
   const [translations, setTranslations] = useState<Record<string, { text: string; lang: string }>>(
     () => ({})
   );
+  const [messageSearchOpen, setMessageSearchOpen] = useState(false);
+  const [messageSearchQuery, setMessageSearchQuery] = useState('');
+  const [messageSearchMatchIndex, setMessageSearchMatchIndex] = useState(0);
+  const messageSearchInputRef = useRef<TextInput>(null);
   const [preferredLangCode, setPreferredLangCode] = useState('en');
   /** Default off until prefs load; header toggles chat translation (triple-tap to translate when on). */
   const [autoTranslateEnabled, setAutoTranslateEnabled] = useState(false);
@@ -449,6 +544,57 @@ export default function ChatScreen({
   useEffect(() => {
     setDmPeerLastReadAt(null);
   }, [chatId]);
+
+  useEffect(() => {
+    setLocalMessageReactions({});
+  }, [chatId]);
+
+  const refreshCustomStickerPacks = useCallback(async () => {
+    try {
+      const rows = await loadCustomStickerPacks();
+      setCustomStickerPacks(rows);
+    } catch {
+      setCustomStickerPacks([]);
+    }
+  }, []);
+
+  const addStickerFromViewer = useCallback(
+    async (imageUrl: string) => {
+      try {
+        const r = await importStickerFromChatImage(imageUrl, 'From chat');
+        await refreshCustomStickerPacks();
+        Alert.alert(
+          'Stickers',
+          r === 'duplicate'
+            ? 'Already in your sticker library.'
+            : 'Added to Saved from chat. Open Stickers in the composer to send it.'
+        );
+      } catch (e) {
+        Alert.alert('Stickers', e instanceof Error ? e.message : String(e));
+      }
+    },
+    [refreshCustomStickerPacks]
+  );
+
+  const removeStickerFromViewer = useCallback(
+    async (imageUrl: string) => {
+      try {
+        const ok = await removeStickerBySourceUrl(imageUrl);
+        await refreshCustomStickerPacks();
+        Alert.alert(
+          'Stickers',
+          ok ? 'Removed from your sticker library.' : 'This image is not in your sticker library.'
+        );
+      } catch (e) {
+        Alert.alert('Stickers', e instanceof Error ? e.message : String(e));
+      }
+    },
+    [refreshCustomStickerPacks]
+  );
+
+  useEffect(() => {
+    void refreshCustomStickerPacks();
+  }, [refreshCustomStickerPacks]);
 
   useEffect(() => {
     if (chatMode !== 'dm' || !userId || !routeTarget) {
@@ -491,10 +637,25 @@ export default function ChatScreen({
     return () => clearInterval(id);
   }, [chatMode]);
 
+  /** Below this width the DM “last seen …” line is shortened so the time stays visible (see userPresence). */
+  const dmPresenceCompactHeader = windowWidth < 420;
+
   const dmPeerPresence = useMemo(() => {
-    if (chatMode !== 'dm') return { online: false, label: null as string | null };
-    return presenceFromActivity(dmPeerActivity, Date.now());
-  }, [chatMode, dmPeerActivity, dmPresenceTick]);
+    if (chatMode !== 'dm') {
+      return { online: false, label: null as string | null, accessibilityLabel: null as string | null };
+    }
+    const now = Date.now();
+    const full = presenceFromActivity(dmPeerActivity, now);
+    if (!dmPresenceCompactHeader) {
+      return { online: full.online, label: full.label, accessibilityLabel: full.label };
+    }
+    const vis = presenceFromActivity(dmPeerActivity, now, { compact: true });
+    return {
+      online: vis.online,
+      label: vis.label,
+      accessibilityLabel: full.label ?? vis.label,
+    };
+  }, [chatMode, dmPeerActivity, dmPresenceTick, dmPresenceCompactHeader]);
 
   const openDmPeerProfile = useCallback(() => {
     if (chatMode !== 'dm' || !onOpenUserProfile) return;
@@ -519,6 +680,10 @@ export default function ChatScreen({
   );
 
   const chatContextReady = Boolean(userId && chatId);
+
+  useEffect(() => {
+    chatListTailAnchoredRef.current = false;
+  }, [chatId]);
 
   useEffect(() => {
     let cancelled = false;
@@ -652,33 +817,39 @@ export default function ChatScreen({
   useEffect(() => {
     if (!userId) return;
     let cancelled = false;
-    void (async () => {
-      try {
-        const prefs = await fetchTranslationPrefs(userId);
-        if (cancelled) return;
-        setPreferredLangCode(prefs.targetLang || 'en');
-        setAutoTranslateEnabled(Boolean(prefs.autoTranslateEnabled));
-      } catch (e) {
-        if (!cancelled) {
-          console.warn('[translation prefs] load', e);
+    const { cancel } = runWhenIdle(() => {
+      void (async () => {
+        try {
+          const prefs = await fetchTranslationPrefs(userId);
+          if (cancelled) return;
+          setPreferredLangCode(prefs.targetLang || 'en');
+          setAutoTranslateEnabled(Boolean(prefs.autoTranslateEnabled));
+        } catch (e) {
+          if (!cancelled) {
+            console.warn('[translation prefs] load', e);
+          }
         }
-      }
-    })();
+      })();
+    });
     return () => {
       cancelled = true;
+      cancel();
     };
   }, [userId]);
 
   useEffect(() => {
     let cancelled = false;
-    void (async () => {
-      const enabled = await fetchPowerSavingEnabled();
-      if (!cancelled) {
-        setPowerSavingEnabled(enabled);
-      }
-    })();
+    const { cancel } = runWhenIdle(() => {
+      void (async () => {
+        const enabled = await fetchPowerSavingEnabled();
+        if (!cancelled) {
+          setPowerSavingEnabled(enabled);
+        }
+      })();
+    });
     return () => {
       cancelled = true;
+      cancel();
     };
   }, []);
 
@@ -792,6 +963,29 @@ export default function ChatScreen({
       }
     };
 
+    const onPeerTyping = (payload: unknown) => {
+      if (!payload || typeof payload !== 'object') return;
+      const p = payload as { chatId?: string; userId?: string; typing?: boolean };
+      if (p.chatId !== chatId) return;
+      if (p.userId && userId && p.userId === userId) return;
+      if (p.typing) {
+        setPeerIsTyping(true);
+        if (peerRemoteTypingClearRef.current) {
+          clearTimeout(peerRemoteTypingClearRef.current);
+        }
+        peerRemoteTypingClearRef.current = setTimeout(() => {
+          setPeerIsTyping(false);
+          peerRemoteTypingClearRef.current = null;
+        }, 3600);
+      } else {
+        if (peerRemoteTypingClearRef.current) {
+          clearTimeout(peerRemoteTypingClearRef.current);
+          peerRemoteTypingClearRef.current = null;
+        }
+        setPeerIsTyping(false);
+      }
+    };
+
     socket.on('connect', onConnect);
     socket.on('reconnect', onReconnect);
     socket.on('disconnect', onDisconnect);
@@ -801,8 +995,19 @@ export default function ChatScreen({
     socket.on('identified', onIdentified);
     socket.on('identify_error', onIdentifyError);
     socket.on('dm_read_state', onDmReadState);
+    socket.on('peer_typing', onPeerTyping);
 
     return () => {
+      if (peerRemoteTypingClearRef.current) {
+        clearTimeout(peerRemoteTypingClearRef.current);
+        peerRemoteTypingClearRef.current = null;
+      }
+      const sLeave = socketRef.current;
+      if (sLeave?.connected && localDraftNonEmptyRef.current) {
+        sLeave.emit('chat_typing', { chatId, typing: false });
+        localDraftNonEmptyRef.current = false;
+      }
+      setPeerIsTyping(false);
       socket.off('connect', onConnect);
       socket.off('reconnect', onReconnect);
       socket.off('disconnect', onDisconnect);
@@ -812,10 +1017,57 @@ export default function ChatScreen({
       socket.off('identified', onIdentified);
       socket.off('identify_error', onIdentifyError);
       socket.off('dm_read_state', onDmReadState);
+      socket.off('peer_typing', onPeerTyping);
       socket.disconnect();
       socketRef.current = null;
     };
   }, [userId, chatId, chatMode]);
+
+  /** Emit `chat_typing` to the room so peers can show a typing state (throttled + idle stop). */
+  useEffect(() => {
+    if (!userId || !chatId || !connected) {
+      if (localTypingIdleRef.current) {
+        clearTimeout(localTypingIdleRef.current);
+        localTypingIdleRef.current = null;
+      }
+      return;
+    }
+    const s = socketRef.current;
+    if (!s?.connected) {
+      if (localTypingIdleRef.current) {
+        clearTimeout(localTypingIdleRef.current);
+        localTypingIdleRef.current = null;
+      }
+      return;
+    }
+    if (localTypingIdleRef.current) {
+      clearTimeout(localTypingIdleRef.current);
+      localTypingIdleRef.current = null;
+    }
+    if (!draft.trim()) {
+      if (localDraftNonEmptyRef.current) {
+        s.emit('chat_typing', { chatId, typing: false });
+      }
+      localDraftNonEmptyRef.current = false;
+      return;
+    }
+    localDraftNonEmptyRef.current = true;
+    const now = Date.now();
+    if (now - localTypingPulseAtRef.current >= 1100) {
+      localTypingPulseAtRef.current = now;
+      s.emit('chat_typing', { chatId, typing: true });
+    }
+    localTypingIdleRef.current = setTimeout(() => {
+      s.emit('chat_typing', { chatId, typing: false });
+      localTypingIdleRef.current = null;
+    }, 2700);
+    return () => {
+      if (localTypingIdleRef.current) {
+        clearTimeout(localTypingIdleRef.current);
+        localTypingIdleRef.current = null;
+      }
+    };
+  }, [draft, userId, chatId, connected]);
 
   useEffect(() => {
     if (!userId || !chatId) return;
@@ -1049,6 +1301,94 @@ export default function ChatScreen({
             m.id === tempId && m.kind === 'image_pending' ? { ...m, uploadStatus: 'failed' as const } : m
           )
         );
+        Alert.alert('Sticker', e instanceof Error ? e.message : String(e));
+      }
+    },
+    [userId, chatId, replyTarget, clearReplyTarget]
+  );
+
+  const sendChatCustomSticker = useCallback(
+    async (localUri: string, width: number, height: number) => {
+      const uid = userId;
+      const cid = chatId;
+      if (!uid || !cid) return;
+      setComposerAccessory(null);
+      setMediaAttachOpen(false);
+      Keyboard.dismiss();
+      const clientUploadId = Crypto.randomUUID();
+      const tempId = `pending-image-${clientUploadId}`;
+      const pendingReply = replyTarget ? replySnapshotFromTarget(replyTarget) : undefined;
+      const replyToMessageId = replyTarget?.messageId;
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: tempId,
+          sentAt: Date.now(),
+          kind: 'image_pending' as const,
+          localPreviewUri: localUri,
+          width,
+          height,
+          mimeType: 'image/jpeg',
+          sticker: true,
+          clientUploadId,
+          uploadStatus: 'uploading' as const,
+          ...(pendingReply ? { replyTo: pendingReply } : {}),
+        },
+      ]);
+      requestAnimationFrame(() => {
+        if (Platform.OS === 'web') {
+          listRef.current?.scrollToEnd({ animated: true });
+        } else {
+          listRefNative.current?.scrollToEnd({ animated: true });
+        }
+      });
+      try {
+        const uploaded = await compressAndUploadPickedImage(localUri, width, height);
+        const msg = await postMessage(uid, cid, {
+          type: 'image',
+          mediaUrl: uploaded.publicUrl,
+          width: uploaded.width,
+          height: uploaded.height,
+          mimeType: uploaded.contentType,
+          sticker: true,
+          clientUploadId,
+          ...(replyToMessageId ? { replyToMessageId: replyToMessageId } : {}),
+        });
+        setMessages((prev) => mergeServerMessage(prev, msg));
+        clearReplyTarget();
+      } catch (e) {
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === tempId && m.kind === 'image_pending' ? { ...m, uploadStatus: 'failed' as const } : m
+          )
+        );
+        Alert.alert('Sticker', e instanceof Error ? e.message : String(e));
+      }
+    },
+    [userId, chatId, replyTarget, clearReplyTarget]
+  );
+
+  const sendFavouriteStickerResend = useCallback(
+    async (tile: FavouriteStickerTile) => {
+      const uid = userId;
+      const cid = chatId;
+      if (!uid || !cid) return;
+      setComposerAccessory(null);
+      Keyboard.dismiss();
+      const replyToMessageId = replyTarget?.messageId;
+      try {
+        const msg = await postMessage(uid, cid, {
+          type: 'image',
+          mediaUrl: tile.uri,
+          width: tile.width,
+          height: tile.height,
+          mimeType: tile.mimeType,
+          sticker: tile.sticker,
+          ...(replyToMessageId ? { replyToMessageId } : {}),
+        });
+        setMessages((prev) => mergeServerMessage(prev, msg));
+        clearReplyTarget();
+      } catch (e) {
         Alert.alert('Sticker', e instanceof Error ? e.message : String(e));
       }
     },
@@ -1303,6 +1643,12 @@ export default function ChatScreen({
         void voice.discardSession();
         return true;
       }
+      if (messageSearchOpen) {
+        setMessageSearchOpen(false);
+        setMessageSearchQuery('');
+        Keyboard.dismiss();
+        return true;
+      }
       if (replyTarget) {
         clearReplyTarget();
         return true;
@@ -1325,6 +1671,7 @@ export default function ChatScreen({
     mediaAttachOpen,
     composerAccessory,
     voiceChromeOpen,
+    messageSearchOpen,
     replyTarget,
     onGoHome,
     voice.discardSession,
@@ -1396,6 +1743,7 @@ export default function ChatScreen({
   );
 
   const onListScroll = useCallback((e: NativeSyntheticEvent<NativeScrollEvent>) => {
+    if (!chatListTailAnchoredRef.current) return;
     const { contentOffset, layoutMeasurement, contentSize } = e.nativeEvent;
     const threshold = 140;
     if (contentSize.height <= layoutMeasurement.height + 2) {
@@ -1410,6 +1758,7 @@ export default function ChatScreen({
   }, []);
 
   const scrollToBottom = useCallback(() => {
+    chatListTailAnchoredRef.current = true;
     nearBottomRef.current = true;
     setShowScrollToBottom(false);
     if (Platform.OS === 'web') {
@@ -1420,6 +1769,17 @@ export default function ChatScreen({
   }, []);
 
   const onListContentSizeChange = useCallback(() => {
+    if (!chatListTailAnchoredRef.current && messagesRef.current.length > 0) {
+      chatListTailAnchoredRef.current = true;
+      nearBottomRef.current = true;
+      setShowScrollToBottom(false);
+      if (Platform.OS === 'web') {
+        listRef.current?.scrollToEnd({ animated: false });
+      } else {
+        listRefNative.current?.scrollToEnd({ animated: false });
+      }
+      return;
+    }
     if (!nearBottomRef.current) return;
     if (Platform.OS === 'web') {
       listRef.current?.scrollToEnd({ animated: false });
@@ -1520,6 +1880,56 @@ export default function ChatScreen({
     onOpenUserProfile(sid);
   }, [menuItem, onOpenUserProfile, chatMode, routeTarget]);
 
+  const applyChatReaction = useCallback((messageId: string, emoji: string) => {
+    setLocalMessageReactions((prev) => {
+      const cur = prev[messageId];
+      if (cur === emoji) {
+        const next = { ...prev };
+        delete next[messageId];
+        return next;
+      }
+      return { ...prev, [messageId]: emoji };
+    });
+  }, []);
+
+  const onMenuTranscribeVoice = useCallback(() => {
+    const item = menuItem;
+    const uid = userId;
+    const cid = chatId;
+    if (!item || item.kind !== 'voice' || !uid || !cid) return;
+    if ('noForward' in item && item.noForward) {
+      Alert.alert('Transcribe', 'Transcription is not available for protected messages in this chat.');
+      return;
+    }
+    void (async () => {
+      if (Platform.OS === 'web') {
+        Alert.alert(
+          'Transcribe',
+          'Voice transcription uses on-device speech recognition and is available in the Circle mobile app.'
+        );
+        return;
+      }
+      try {
+        const text = await transcribeExistingVoiceMessage({
+          mimeType: item.mimeType,
+          mediaUrl: item.mediaUrl,
+          audioBase64: item.audioBase64,
+        });
+        if (!text?.trim()) {
+          Alert.alert(
+            'Transcribe',
+            'Could not detect speech in this clip. Check that speech recognition is enabled, or try a clearer recording.'
+          );
+          return;
+        }
+        const updated = await patchVoiceMessageTranscript(uid, cid, item.id, text.trim());
+        setMessages((prev) => mergeServerMessage(prev, updated));
+      } catch (e) {
+        Alert.alert('Transcribe failed', e instanceof Error ? e.message : String(e));
+      }
+    })();
+  }, [menuItem, userId, chatId]);
+
   const openProfileFromMention = useCallback(
     async (mentionWithAt: string) => {
       const uid = userId?.trim();
@@ -1613,6 +2023,33 @@ export default function ChatScreen({
             },
           ]
         : [];
+    const voiceTranscribeItem =
+      menuItem.kind === 'voice' && !('noForward' in menuItem && menuItem.noForward)
+        ? [
+            {
+              key: 'transcribe_voice',
+              label:
+                'voiceTranscript' in menuItem &&
+                typeof menuItem.voiceTranscript === 'string' &&
+                menuItem.voiceTranscript.trim()
+                  ? 'Transcribe again…'
+                  : 'Transcribe',
+              onPress: onMenuTranscribeVoice,
+            },
+          ]
+        : [];
+    const reactMenuItem =
+      userId && messageSupportsLocalReaction(menuItem)
+        ? [
+            {
+              key: 'react',
+              label: localMessageReactions[menuItem.id] ? 'Change reaction…' : 'React…',
+              onPress: () => {
+                setReactionPickerForMessageId(menuItem.id);
+              },
+            },
+          ]
+        : [];
     if (isPendingChatMessage(menuItem)) {
       return [
         ...profileItem,
@@ -1625,8 +2062,16 @@ export default function ChatScreen({
         },
       ];
     }
-    return [...profileItem, ...primaryMessageActions];
-  }, [menuItem, primaryMessageActions, userId, onMenuViewProfile, onMenuReportMessage]);
+    return [...profileItem, ...voiceTranscribeItem, ...reactMenuItem, ...primaryMessageActions];
+  }, [
+    menuItem,
+    primaryMessageActions,
+    userId,
+    localMessageReactions,
+    onMenuViewProfile,
+    onMenuReportMessage,
+    onMenuTranscribeVoice,
+  ]);
 
   const persistTranslationPrefs = useCallback(
     async (next: { targetLang: string; autoTranslateEnabled: boolean }) => {
@@ -1656,6 +2101,47 @@ export default function ChatScreen({
     setTranslatePickerMode('preferences');
     setTranslatePickerFor(null);
   }, []);
+
+  const messageSearchNormalized = useMemo(
+    () => messageSearchQuery.trim().toLowerCase(),
+    [messageSearchQuery]
+  );
+
+  const messageSearchMatchingIndices = useMemo(() => {
+    if (!messageSearchOpen || !messageSearchNormalized) return [];
+    const out: number[] = [];
+    for (let i = 0; i < messages.length; i += 1) {
+      const m = messages[i]!;
+      const tr = translations[m.id]?.text;
+      if (chatMessageSearchHaystack(m, tr).includes(messageSearchNormalized)) {
+        out.push(i);
+      }
+    }
+    return out;
+  }, [messages, translations, messageSearchOpen, messageSearchNormalized]);
+
+  const messageSearchActiveHighlight = messageSearchOpen ? messageSearchQuery.trim() : '';
+
+  useEffect(() => {
+    setMessageSearchMatchIndex(0);
+  }, [messageSearchNormalized, messageSearchOpen]);
+
+  const jumpMessageSearchMatch = useCallback(
+    (delta: number) => {
+      const matches = messageSearchMatchingIndices;
+      if (!matches.length) return;
+      setMessageSearchMatchIndex((prev) => {
+        const next = (prev + delta + matches.length) % matches.length;
+        const idx = matches[next]!;
+        requestAnimationFrame(() => {
+          const list = Platform.OS === 'web' ? listRef.current : listRefNative.current;
+          list?.scrollToIndex({ index: idx, animated: true, viewPosition: 0.35 });
+        });
+        return next;
+      });
+    },
+    [messageSearchMatchingIndices]
+  );
 
   const renderItem = useCallback(
     ({ item }: { item: ChatListMessage }) => {
@@ -1743,6 +2229,20 @@ export default function ChatScreen({
         isStickerBubble || (item.kind === 'image_pending' && item.uploadStatus === 'uploading')
           ? undefined
           : () => applyQuickReply(item);
+      const videoFlushLayout =
+        (item.kind === 'video' || item.kind === 'video_pending') &&
+        !quoted &&
+        !isStickerBubble;
+      /** Standalone photo: no inner bubble padding so the image fills the bubble (like video). */
+      const imageFlushLayout =
+        (item.kind === 'image' || item.kind === 'image_pending') && !quoted && !isStickerBubble;
+      const mediaFlushLayout = videoFlushLayout || imageFlushLayout;
+      const videoMediaMaxW = videoFlushLayout
+        ? Math.max(96, incomingBubbleMax)
+        : bubbleMediaMaxW;
+      const videoMediaMaxH = videoFlushLayout ? bubbleVideoFlushMaxH : bubbleMediaMaxH;
+      const imageBubbleMaxW = imageFlushLayout ? Math.max(96, incomingBubbleMax) : imBubble.w;
+      const imageBubbleMaxH = imageFlushLayout ? bubbleVideoFlushMaxH : imBubble.h;
       const isPlainTextBody = item.kind === 'text' || item.kind == null;
       /** Time always in a fixed footer row (not inline) so the clock stays in one place. */
       const showInlineTextMeta = false;
@@ -1752,6 +2252,9 @@ export default function ChatScreen({
         !showTimeOnMedia &&
         !isVoiceKind &&
         item.kind !== 'deleted';
+      const plainBodyIsEmpty =
+        isPlainTextBody &&
+        normalizePlainMessageBody(typeof item.text === 'string' ? item.text : '').length === 0;
       const receiptColor =
         chatMode === 'dm' ? dmReceiptColorForOutgoing(item, userId, chatMode, dmPeerLastReadAt) : null;
       const voiceTone = isOutgoing ? 'outgoing' : 'incoming';
@@ -1859,6 +2362,7 @@ export default function ChatScreen({
                       bubbleVariant="incoming"
                       dense={false}
                       onMentionPress={openProfileFromMention}
+                      highlightQuery={messageSearchActiveHighlight}
                     />
                   ) : null}
                   <View style={styles.agentMessageHeadOuter}>
@@ -1920,6 +2424,7 @@ export default function ChatScreen({
                         text={chartPayload.plainText}
                         isOutgoing={false}
                         onMentionPress={openProfileFromMention}
+                        highlightQuery={messageSearchActiveHighlight}
                       />
                     </Text>
                   ) : null}
@@ -1938,6 +2443,13 @@ export default function ChatScreen({
                 </View>
               </Pressable>
             </SwipeableMessageBubble>
+            {messageSupportsLocalReaction(item) && localMessageReactions[item.id] ? (
+              <MessageReactionStrip
+                emoji={localMessageReactions[item.id]}
+                isOutgoing={false}
+                onClear={() => applyChatReaction(item.id, localMessageReactions[item.id]!)}
+              />
+            ) : null}
           </View>
         );
       }
@@ -2027,6 +2539,11 @@ export default function ChatScreen({
                           style={[
                             styles.bubble,
                             isStickerBubble ? styles.bubbleSticker : bubbleSkin,
+                            mediaFlushLayout && styles.bubbleMediaFlush,
+                            mediaFlushLayout && styles.bubbleMediaFlushRadius,
+                            isVoiceKind && styles.bubbleVoiceTight,
+                            isPlainTextBody && showListMeta && styles.bubblePlainWithMeta,
+                            plainBodyIsEmpty && showListMeta && styles.bubblePlainMetaOnly,
                             { maxWidth: incomingBubbleMax },
                             !isStickerBubble && bubbleShadow,
                           ]}
@@ -2039,13 +2556,17 @@ export default function ChatScreen({
                               bubbleVariant="incoming"
                               dense={isVoiceKind}
                               onMentionPress={openProfileFromMention}
+                              highlightQuery={messageSearchActiveHighlight}
                             />
                           ) : null}
                           {item.kind === 'deleted' ? (
                             <Text style={styles.bubbleText}>
-                              <Text style={styles.deletedBubbleBody}>
-                                {item.text?.trim() ? item.text : 'This message was deleted'}
-                              </Text>
+                              <HighlightedPlainText
+                                text={item.text?.trim() ? item.text : 'This message was deleted'}
+                                highlightQuery={messageSearchActiveHighlight}
+                                style={styles.deletedBubbleBody}
+                                matchStyle={styles.messageSearchHlMatch}
+                              />
                               <Text style={styles.deletedTombstoneMeta}>
                                 {`\u00A0\u00A0`}
                                 {time}
@@ -2058,10 +2579,12 @@ export default function ChatScreen({
                               audioBase64={item.audioBase64}
                               mimeType={item.mimeType}
                               durationMs={item.durationMs}
+                              voiceTranscript={item.voiceTranscript}
                               senderInitial={voiceInitial}
                               sentTimeLabel={time}
                               tone={voiceTone}
                               fillWidth={!!quoted}
+                              highlightQuery={messageSearchActiveHighlight}
                             />
                           ) : item.kind === 'voice_pending' ? (
                             <View>
@@ -2070,10 +2593,12 @@ export default function ChatScreen({
                                 mediaUrl={item.playUri}
                                 mimeType={item.mimeType}
                                 durationMs={item.durationMs}
+                                voiceTranscript={item.voiceTranscript}
                                 senderInitial={voiceInitial}
                                 sentTimeLabel={time}
                                 tone={voiceTone}
                                 fillWidth={!!quoted}
+                                highlightQuery={messageSearchActiveHighlight}
                               />
                               {item.uploadStatus === 'uploading' ? (
                                 <Text style={styles.uploadingHint}>Sending voice…</Text>
@@ -2088,24 +2613,38 @@ export default function ChatScreen({
                                 uri={item.localPreviewUri}
                                 width={item.width}
                                 height={item.height}
-                                maxWidth={imBubble.w}
-                                maxHeight={imBubble.h}
+                                maxWidth={imageBubbleMaxW}
+                                maxHeight={imageBubbleMaxH}
                                 displayMode={isStickerBubble ? 'sticker' : 'default'}
                                 timeOverlay={imageTimeOverlayForBubble}
                                 timeOverlayVariant={timeOverlayVariant}
                                 sendingOverlay={item.uploadStatus === 'uploading'}
-                                onOpen={
-                                  item.uploadStatus !== 'uploading'
+                                onStickerPress={
+                                  isStickerBubble && item.uploadStatus !== 'uploading'
                                     ? () =>
-                                        setImageViewer({
+                                        setStickerQuickSheet({
                                           imageUrl: item.localPreviewUri,
-                                          thumbnailUrl: item.localPreviewUri,
                                           messageId: item.id,
-                                          senderName: chatMessageAuthorLabel(item, userId),
-                                          createdAt: item.sentAt,
                                         })
                                     : undefined
                                 }
+                                onOpen={
+                                  isStickerBubble
+                                    ? undefined
+                                    : item.uploadStatus !== 'uploading'
+                                      ? () =>
+                                          setImageViewer({
+                                            imageUrl: item.localPreviewUri,
+                                            thumbnailUrl: item.localPreviewUri,
+                                            messageId: item.id,
+                                            senderName: chatMessageAuthorLabel(item, userId),
+                                            createdAt: item.sentAt,
+                                            isSticker: item.sticker === true,
+                                          })
+                                      : undefined
+                                }
+                                flushInBubble={imageFlushLayout}
+                                bubbleTone={timeOverlayVariant === 'outgoing' ? 'outgoing' : 'incoming'}
                                 onQuickReplyDoubleTap={imageDoubleTapToReply}
                               />
                               {item.uploadStatus === 'failed' ? (
@@ -2118,8 +2657,8 @@ export default function ChatScreen({
                                 uri={item.localPreviewUri}
                                 width={item.width}
                                 height={item.height}
-                                maxWidth={bubbleMediaMaxW}
-                                maxHeight={bubbleMediaMaxH}
+                                maxWidth={videoMediaMaxW}
+                                maxHeight={videoMediaMaxH}
                                 timeOverlay={showTimeOnMedia ? time : undefined}
                                 timeOverlayVariant={timeOverlayVariant}
                                 sendingOverlay={item.uploadStatus === 'uploading'}
@@ -2133,8 +2672,8 @@ export default function ChatScreen({
                               uri={item.mediaUrl}
                               width={item.width}
                               height={item.height}
-                              maxWidth={bubbleMediaMaxW}
-                              maxHeight={bubbleMediaMaxH}
+                              maxWidth={videoMediaMaxW}
+                              maxHeight={videoMediaMaxH}
                               timeOverlay={showTimeOnMedia ? time : undefined}
                               timeOverlayVariant={timeOverlayVariant}
                             />
@@ -2159,14 +2698,28 @@ export default function ChatScreen({
                               }
                               width={item.width}
                               height={item.height}
-                              maxWidth={imBubble.w}
-                              maxHeight={imBubble.h}
+                              maxWidth={imageBubbleMaxW}
+                              maxHeight={imageBubbleMaxH}
                               displayMode={isStickerBubble ? 'sticker' : 'default'}
                               timeOverlay={imageTimeOverlayForBubble}
                               timeOverlayVariant={timeOverlayVariant}
-                              onOpen={(slide) =>
-                                setImageViewer(buildImageViewerState(item, userId, slide))
+                              onStickerPress={
+                                isStickerBubble
+                                  ? (slide) =>
+                                      setStickerQuickSheet({
+                                        imageUrl: stickerPrimaryUrlFromImageMessage(item, slide),
+                                        messageId: item.id,
+                                      })
+                                  : undefined
                               }
+                              onOpen={
+                                isStickerBubble
+                                  ? undefined
+                                  : (slide) =>
+                                      setImageViewer(buildImageViewerState(item, userId, slide))
+                              }
+                              flushInBubble={imageFlushLayout}
+                              bubbleTone={timeOverlayVariant === 'outgoing' ? 'outgoing' : 'incoming'}
                               onQuickReplyDoubleTap={imageDoubleTapToReply}
                             />
                           ) : item.kind === 'poll' ? (
@@ -2184,6 +2737,7 @@ export default function ChatScreen({
                                 })();
                               }}
                               disabled={!connected}
+                              highlightQuery={messageSearchActiveHighlight}
                             />
                           ) : (
                             <MessageBubble
@@ -2196,10 +2750,17 @@ export default function ChatScreen({
                               metaIncomingColor={CHAT_BUBBLE.metaIncoming}
                               metaOutgoingColor={CHAT_BUBBLE.metaOutgoing}
                               onMentionPress={openProfileFromMention}
+                              highlightQuery={messageSearchActiveHighlight}
                             />
                           )}
                           {showListMeta ? (
-                            <View style={[styles.metaRow, styles.metaRowIncoming]}>
+                            <View
+                              style={[
+                                styles.metaRow,
+                                styles.metaRowFootIncoming,
+                                plainBodyIsEmpty && styles.metaRowTight,
+                              ]}
+                            >
                               {receiptColor ? (
                                 <View
                                   style={[styles.dmReceiptDot, { backgroundColor: receiptColor }]}
@@ -2214,11 +2775,12 @@ export default function ChatScreen({
                   </Pressable>
                   {translatedText ? (
                     <View style={[styles.translatedCard, styles.translatedCardIncoming]}>
-                      <Text style={styles.translatedText}>
+                      <Text style={[styles.translatedText, styles.translatedCaptionIncoming]}>
                         <MentionTextParts
                           text={translatedText}
                           isOutgoing={false}
                           onMentionPress={openProfileFromMention}
+                          highlightQuery={messageSearchActiveHighlight}
                         />
                       </Text>
                       <Text style={styles.translatedBy}>Translated by Circle</Text>
@@ -2288,6 +2850,11 @@ export default function ChatScreen({
                   style={[
                     styles.bubble,
                     isStickerBubble ? styles.bubbleSticker : bubbleSkin,
+                    mediaFlushLayout && styles.bubbleMediaFlush,
+                    mediaFlushLayout && styles.bubbleMediaFlushRadius,
+                    isVoiceKind && styles.bubbleVoiceTight,
+                    isPlainTextBody && showListMeta && styles.bubblePlainWithMeta,
+                    plainBodyIsEmpty && showListMeta && styles.bubblePlainMetaOnly,
                     { maxWidth: incomingBubbleMax },
                     !isStickerBubble && bubbleShadow,
                   ]}
@@ -2300,18 +2867,17 @@ export default function ChatScreen({
                   bubbleVariant={isOutgoing ? 'outgoing' : 'incoming'}
                   dense={isVoiceKind}
                   onMentionPress={openProfileFromMention}
+                  highlightQuery={messageSearchActiveHighlight}
                 />
               ) : null}
               {item.kind === 'deleted' ? (
                 <Text style={styles.bubbleText}>
-                  <Text
-                    style={[
-                      styles.deletedBubbleBody,
-                      isOutgoing && styles.deletedBubbleBodyOutgoing,
-                    ]}
-                  >
-                    {item.text?.trim() ? item.text : 'This message was deleted'}
-                  </Text>
+                  <HighlightedPlainText
+                    text={item.text?.trim() ? item.text : 'This message was deleted'}
+                    highlightQuery={messageSearchActiveHighlight}
+                    style={[styles.deletedBubbleBody, isOutgoing && styles.deletedBubbleBodyOutgoing]}
+                    matchStyle={styles.messageSearchHlMatch}
+                  />
                   <Text
                     style={[
                       styles.inlineMeta,
@@ -2329,11 +2895,13 @@ export default function ChatScreen({
                   audioBase64={item.audioBase64}
                   mimeType={item.mimeType}
                   durationMs={item.durationMs}
+                  voiceTranscript={item.voiceTranscript}
                   senderInitial={voiceInitial}
                   sentTimeLabel={time}
                   receiptDotColor={receiptColor ?? undefined}
                   tone={voiceTone}
                   fillWidth={!!quoted}
+                  highlightQuery={messageSearchActiveHighlight}
                 />
               ) : item.kind === 'voice_pending' ? (
                 <View>
@@ -2342,11 +2910,13 @@ export default function ChatScreen({
                     mediaUrl={item.playUri}
                     mimeType={item.mimeType}
                     durationMs={item.durationMs}
+                    voiceTranscript={item.voiceTranscript}
                     senderInitial={voiceInitial}
                     sentTimeLabel={time}
                     receiptDotColor={receiptColor ?? undefined}
                     tone={voiceTone}
                     fillWidth={!!quoted}
+                    highlightQuery={messageSearchActiveHighlight}
                   />
                   {item.uploadStatus === 'uploading' ? (
                     <Text style={styles.uploadingHint}>Sending voice…</Text>
@@ -2361,25 +2931,39 @@ export default function ChatScreen({
                     uri={item.localPreviewUri}
                     width={item.width}
                     height={item.height}
-                    maxWidth={imBubble.w}
-                    maxHeight={imBubble.h}
+                    maxWidth={imageBubbleMaxW}
+                    maxHeight={imageBubbleMaxH}
                     displayMode={isStickerBubble ? 'sticker' : 'default'}
                     timeOverlay={imageTimeOverlayForBubble}
                     timeOverlayVariant={timeOverlayVariant}
                     receiptDotColor={receiptColor ?? undefined}
                     sendingOverlay={item.uploadStatus === 'uploading'}
-                    onOpen={
-                      item.uploadStatus !== 'uploading'
+                    onStickerPress={
+                      isStickerBubble && item.uploadStatus !== 'uploading'
                         ? () =>
-                            setImageViewer({
+                            setStickerQuickSheet({
                               imageUrl: item.localPreviewUri,
-                              thumbnailUrl: item.localPreviewUri,
                               messageId: item.id,
-                              senderName: chatMessageAuthorLabel(item, userId),
-                              createdAt: item.sentAt,
                             })
                         : undefined
                     }
+                    onOpen={
+                      isStickerBubble
+                        ? undefined
+                        : item.uploadStatus !== 'uploading'
+                          ? () =>
+                              setImageViewer({
+                                imageUrl: item.localPreviewUri,
+                                thumbnailUrl: item.localPreviewUri,
+                                messageId: item.id,
+                                senderName: chatMessageAuthorLabel(item, userId),
+                                createdAt: item.sentAt,
+                                isSticker: item.sticker === true,
+                              })
+                          : undefined
+                    }
+                    flushInBubble={imageFlushLayout}
+                    bubbleTone={timeOverlayVariant === 'outgoing' ? 'outgoing' : 'incoming'}
                     onQuickReplyDoubleTap={imageDoubleTapToReply}
                   />
                   {item.uploadStatus === 'failed' ? (
@@ -2392,8 +2976,8 @@ export default function ChatScreen({
                     uri={item.localPreviewUri}
                     width={item.width}
                     height={item.height}
-                    maxWidth={bubbleMediaMaxW}
-                    maxHeight={bubbleMediaMaxH}
+                    maxWidth={videoMediaMaxW}
+                    maxHeight={videoMediaMaxH}
                     timeOverlay={showTimeOnMedia ? time : undefined}
                     timeOverlayVariant={timeOverlayVariant}
                     receiptDotColor={receiptColor ?? undefined}
@@ -2408,8 +2992,8 @@ export default function ChatScreen({
                   uri={item.mediaUrl}
                   width={item.width}
                   height={item.height}
-                  maxWidth={bubbleMediaMaxW}
-                  maxHeight={bubbleMediaMaxH}
+                  maxWidth={videoMediaMaxW}
+                  maxHeight={videoMediaMaxH}
                   timeOverlay={showTimeOnMedia ? time : undefined}
                   timeOverlayVariant={timeOverlayVariant}
                   receiptDotColor={receiptColor ?? undefined}
@@ -2435,15 +3019,29 @@ export default function ChatScreen({
                   }
                   width={item.width}
                   height={item.height}
-                  maxWidth={imBubble.w}
-                  maxHeight={imBubble.h}
+                  maxWidth={imageBubbleMaxW}
+                  maxHeight={imageBubbleMaxH}
                   displayMode={isStickerBubble ? 'sticker' : 'default'}
                   timeOverlay={imageTimeOverlayForBubble}
                   timeOverlayVariant={timeOverlayVariant}
                   receiptDotColor={receiptColor ?? undefined}
-                  onOpen={(slide) =>
-                    setImageViewer(buildImageViewerState(item, userId, slide))
+                  onStickerPress={
+                    isStickerBubble
+                      ? (slide) =>
+                          setStickerQuickSheet({
+                            imageUrl: stickerPrimaryUrlFromImageMessage(item, slide),
+                            messageId: item.id,
+                          })
+                      : undefined
                   }
+                  onOpen={
+                    isStickerBubble
+                      ? undefined
+                      : (slide) =>
+                          setImageViewer(buildImageViewerState(item, userId, slide))
+                  }
+                  flushInBubble={imageFlushLayout}
+                  bubbleTone={timeOverlayVariant === 'outgoing' ? 'outgoing' : 'incoming'}
                   onQuickReplyDoubleTap={imageDoubleTapToReply}
                 />
               ) : item.kind === 'poll' ? (
@@ -2461,6 +3059,7 @@ export default function ChatScreen({
                     })();
                   }}
                   disabled={!connected}
+                  highlightQuery={messageSearchActiveHighlight}
                 />
               ) : (
                 <>
@@ -2477,14 +3076,16 @@ export default function ChatScreen({
                     metaIncomingColor={CHAT_BUBBLE.metaIncoming}
                     metaOutgoingColor={CHAT_BUBBLE.metaOutgoing}
                     onMentionPress={openProfileFromMention}
+                    highlightQuery={messageSearchActiveHighlight}
                   />
                   {translatedText ? (
                     <View style={[styles.translatedCard, styles.translatedCardOutgoing]}>
-                      <Text style={styles.translatedText}>
+                      <Text style={[styles.translatedText, styles.translatedCaptionOutgoing]}>
                         <MentionTextParts
                           text={translatedText}
                           isOutgoing={false}
                           onMentionPress={openProfileFromMention}
+                          highlightQuery={messageSearchActiveHighlight}
                         />
                       </Text>
                       <Text style={styles.translatedBy}>Translated by Circle</Text>
@@ -2496,7 +3097,8 @@ export default function ChatScreen({
                 <View
                   style={[
                     styles.metaRow,
-                    isOutgoing ? styles.metaRowOutgoing : styles.metaRowIncoming,
+                    isOutgoing ? styles.metaRowFootOutgoing : styles.metaRowFootIncoming,
+                    plainBodyIsEmpty && styles.metaRowTight,
                   ]}
                 >
                   {receiptColor ? (
@@ -2519,12 +3121,21 @@ export default function ChatScreen({
             </View>
             )}
           </View>
+          {messageSupportsLocalReaction(item) && localMessageReactions[item.id] ? (
+            <MessageReactionStrip
+              emoji={localMessageReactions[item.id]}
+              isOutgoing={isOutgoing}
+              onClear={() => applyChatReaction(item.id, localMessageReactions[item.id]!)}
+            />
+          ) : null}
         </View>
       );
     },
     [
       userId,
       applyQuickReply,
+      applyChatReaction,
+      localMessageReactions,
       toggleGhostPublicForMessage,
       darkMode,
       scrollToMessageId,
@@ -2544,6 +3155,7 @@ export default function ChatScreen({
       chatMode,
       routeTarget,
       dmPeerLastReadAt,
+      messageSearchActiveHighlight,
     ]
   );
 
@@ -2570,9 +3182,10 @@ export default function ChatScreen({
         LIST_TAIL_PADDING +
         FLOATING_COMPOSER_SPACE +
         composerBottomInset +
-        (composerAccessory ? ACCESSORY_LIST_PAD : 0),
+        (composerAccessory ? ACCESSORY_LIST_PAD : 0) +
+        (peerIsTyping ? PEER_TYPING_LIST_PAD : 0),
     }),
-    [composerBottomInset, composerAccessory]
+    [composerBottomInset, composerAccessory, peerIsTyping]
   );
 
   const accessoryOpen = composerAccessory != null;
@@ -2675,6 +3288,7 @@ export default function ChatScreen({
   return (
     <SafeAreaView style={[styles.safe, darkMode && styles.safeDark]} edges={['top', 'left', 'right']}>
       <StatusBar style={darkMode ? 'light' : 'dark'} />
+      <ScreenProfiler id="Chat">
       <View style={styles.flex}>
         <View style={[styles.header, darkMode && styles.headerDark]}>
           <View style={styles.headerRow}>
@@ -2711,6 +3325,17 @@ export default function ChatScreen({
                         <Text style={[styles.avatarText, darkMode && styles.avatarTextDark]}>{headerAvatarLabel}</Text>
                       )}
                     </View>
+                    {dmPeerFlagSource ? (
+                      <Image
+                        source={dmPeerFlagSource}
+                        style={[
+                          styles.headerAvatarCountryFlag,
+                          darkMode && styles.headerAvatarCountryFlagDark,
+                        ]}
+                        resizeMode="cover"
+                        accessibilityLabel="Peer country"
+                      />
+                    ) : null}
                     {dmPeerPresence.online ? (
                       <View
                         style={[
@@ -2737,6 +3362,17 @@ export default function ChatScreen({
                       <Text style={[styles.avatarText, darkMode && styles.avatarTextDark]}>{headerAvatarLabel}</Text>
                     )}
                   </View>
+                  {dmPeerFlagSource ? (
+                    <Image
+                      source={dmPeerFlagSource}
+                      style={[
+                        styles.headerAvatarCountryFlag,
+                        darkMode && styles.headerAvatarCountryFlagDark,
+                      ]}
+                      resizeMode="cover"
+                      accessibilityLabel="Peer country"
+                    />
+                  ) : null}
                 </View>
               )}
               <Pressable
@@ -2766,26 +3402,42 @@ export default function ChatScreen({
                   </Text>
                 ) : chatMode === 'dm' ? (
                   <View style={styles.dmHeaderSubtitleRow}>
-                    <Text
-                      style={[
-                        styles.headerSubtitle,
-                        darkMode && styles.headerSubtitleDark,
-                        styles.dmHeaderSubtitleText,
-                        dmPeerPresence.online &&
-                          (darkMode ? styles.headerSubtitleDmOnlineDark : styles.headerSubtitleDmOnline),
-                      ]}
-                      numberOfLines={1}
-                    >
-                      {dmPeerPresence.label ?? ' '}
-                    </Text>
-                    {dmPeerFlagSource ? (
-                      <Image
-                        source={dmPeerFlagSource}
-                        style={styles.dmHeaderCountryFlag}
-                        resizeMode="cover"
-                        accessibilityLabel="Peer country"
-                      />
-                    ) : null}
+                    {peerIsTyping ? (
+                      <Animated.View
+                        entering={FadeIn.duration(200)}
+                        style={styles.dmHeaderTypingLine}
+                        accessibilityLabel="Peer is typing"
+                      >
+                        <Text
+                          style={[
+                            styles.headerSubtitle,
+                            darkMode && styles.headerSubtitleDark,
+                            styles.dmHeaderSubtitleText,
+                            styles.dmHeaderTypingLabel,
+                          ]}
+                          numberOfLines={1}
+                        >
+                          Typing
+                        </Text>
+                        <PeerTypingDotRow darkMode={darkMode} />
+                      </Animated.View>
+                    ) : (
+                      <Text
+                        style={[
+                          styles.headerSubtitle,
+                          darkMode && styles.headerSubtitleDark,
+                          styles.dmHeaderSubtitleText,
+                          dmPeerPresence.online &&
+                            (darkMode ? styles.headerSubtitleDmOnlineDark : styles.headerSubtitleDmOnline),
+                        ]}
+                        numberOfLines={1}
+                        accessibilityLabel={
+                          dmPeerPresence.accessibilityLabel ?? dmPeerPresence.label ?? undefined
+                        }
+                      >
+                        {dmPeerPresence.label ?? ' '}
+                      </Text>
+                    )}
                   </View>
                 ) : (
                   <View style={styles.dmHeaderSubtitleRow}>
@@ -2843,15 +3495,142 @@ export default function ChatScreen({
                 />
               </Pressable>
               <Pressable
-                style={({ pressed }) => [styles.headerIconBtn, pressed && { opacity: 0.65 }]}
+                style={({ pressed }) => [
+                  styles.headerIconBtn,
+                  messageSearchOpen && (darkMode ? styles.headerSearchIconActiveDark : styles.headerSearchIconActive),
+                  pressed && { opacity: 0.65 },
+                ]}
                 hitSlop={10}
                 accessibilityRole="button"
-                accessibilityLabel="Search"
+                accessibilityLabel={messageSearchOpen ? 'Close message search' : 'Search messages in this chat'}
+                onPress={() => {
+                  setMessageSearchOpen((prev) => {
+                    const next = !prev;
+                    if (!next) {
+                      setMessageSearchQuery('');
+                      Keyboard.dismiss();
+                    } else {
+                      setTimeout(() => messageSearchInputRef.current?.focus(), 60);
+                    }
+                    return next;
+                  });
+                }}
               >
-                <Search size={20} color={darkMode ? '#cbd5e1' : '#7a8697'} strokeWidth={2.2} />
+                <Search
+                  size={20}
+                  color={
+                    messageSearchOpen
+                      ? darkMode
+                        ? '#22d3ee'
+                        : '#0284c7'
+                      : darkMode
+                        ? '#cbd5e1'
+                        : '#7a8697'
+                  }
+                  strokeWidth={2.2}
+                />
               </Pressable>
             </View>
           </View>
+          {messageSearchOpen ? (
+            <View style={[styles.messageSearchRow, darkMode && styles.messageSearchRowDark]}>
+              <TextInput
+                ref={messageSearchInputRef}
+                value={messageSearchQuery}
+                onChangeText={setMessageSearchQuery}
+                placeholder="Search messages…"
+                placeholderTextColor={darkMode ? '#64748b' : '#94a3b8'}
+                style={[
+                  styles.messageSearchInput,
+                  darkMode && styles.messageSearchInputDark,
+                  Platform.OS === 'web' &&
+                    ({
+                      outlineWidth: 0,
+                      outlineStyle: 'solid',
+                      outlineColor: 'transparent',
+                      boxShadow: 'none',
+                    } as TextStyle),
+                ]}
+                autoCorrect={false}
+                autoCapitalize="none"
+                autoComplete="off"
+                returnKeyType="search"
+                accessibilityLabel="Message search field"
+              />
+              <Text
+                style={[styles.messageSearchCount, darkMode && styles.messageSearchCountDark]}
+                numberOfLines={1}
+              >
+                {messageSearchMatchingIndices.length
+                  ? `${messageSearchMatchIndex + 1}/${messageSearchMatchingIndices.length}`
+                  : messageSearchNormalized
+                    ? '0'
+                    : '—'}
+              </Text>
+              <Pressable
+                onPress={() => jumpMessageSearchMatch(-1)}
+                disabled={!messageSearchMatchingIndices.length}
+                style={({ pressed }) => [
+                  styles.messageSearchNavBtn,
+                  !messageSearchMatchingIndices.length && styles.messageSearchNavBtnDisabled,
+                  pressed && messageSearchMatchingIndices.length > 0 && { opacity: 0.65 },
+                ]}
+                accessibilityRole="button"
+                accessibilityLabel="Previous search result"
+              >
+                <ChevronUp
+                  size={22}
+                  color={
+                    messageSearchMatchingIndices.length
+                      ? darkMode
+                        ? '#e2e8f0'
+                        : '#475569'
+                      : darkMode
+                        ? '#475569'
+                        : '#cbd5e1'
+                  }
+                  strokeWidth={2.2}
+                />
+              </Pressable>
+              <Pressable
+                onPress={() => jumpMessageSearchMatch(1)}
+                disabled={!messageSearchMatchingIndices.length}
+                style={({ pressed }) => [
+                  styles.messageSearchNavBtn,
+                  !messageSearchMatchingIndices.length && styles.messageSearchNavBtnDisabled,
+                  pressed && messageSearchMatchingIndices.length > 0 && { opacity: 0.65 },
+                ]}
+                accessibilityRole="button"
+                accessibilityLabel="Next search result"
+              >
+                <ChevronDown
+                  size={22}
+                  color={
+                    messageSearchMatchingIndices.length
+                      ? darkMode
+                        ? '#e2e8f0'
+                        : '#475569'
+                      : darkMode
+                        ? '#475569'
+                        : '#cbd5e1'
+                  }
+                  strokeWidth={2.2}
+                />
+              </Pressable>
+              <Pressable
+                onPress={() => {
+                  setMessageSearchOpen(false);
+                  setMessageSearchQuery('');
+                  Keyboard.dismiss();
+                }}
+                style={({ pressed }) => [styles.messageSearchNavBtn, pressed && { opacity: 0.65 }]}
+                accessibilityRole="button"
+                accessibilityLabel="Close search"
+              >
+                <X size={20} color={darkMode ? '#cbd5e1' : '#64748b'} strokeWidth={2.2} />
+              </Pressable>
+            </View>
+          ) : null}
         </View>
 
         <KeyboardAvoidingView
@@ -2880,10 +3659,14 @@ export default function ChatScreen({
                   data={messages}
                   keyExtractor={keyExtractor}
                   renderItem={renderItem}
+                  initialNumToRender={18}
+                  maxToRenderPerBatch={12}
+                  windowSize={14}
+                  updateCellsBatchingPeriod={50}
                   onScrollToIndexFailed={onScrollToIndexFailed}
                   contentContainerStyle={listPadding}
                   onScroll={onListScroll}
-                  scrollEventThrottle={100}
+                  scrollEventThrottle={32}
                   onContentSizeChange={onListContentSizeChange}
                   keyboardShouldPersistTaps="handled"
                   keyboardDismissMode={accessoryOpen ? 'none' : 'on-drag'}
@@ -2900,10 +3683,14 @@ export default function ChatScreen({
                   data={messages}
                   keyExtractor={keyExtractor}
                   renderItem={renderItem}
+                  initialNumToRender={18}
+                  maxToRenderPerBatch={12}
+                  windowSize={14}
+                  updateCellsBatchingPeriod={50}
                   onScrollToIndexFailed={onScrollToIndexFailed}
                   contentContainerStyle={listPadding}
                   onScroll={onListScroll}
-                  scrollEventThrottle={100}
+                  scrollEventThrottle={32}
                   onContentSizeChange={onListContentSizeChange}
                   keyboardShouldPersistTaps="handled"
                   keyboardDismissMode={
@@ -2916,6 +3703,16 @@ export default function ChatScreen({
                   }
                 />
               )}
+              {peerIsTyping ? (
+                <Animated.View
+                  pointerEvents="none"
+                  entering={FadeIn.duration(200)}
+                  exiting={FadeOut.duration(160)}
+                  style={[styles.typingPillOverPattern, { bottom: footerTypingReserve + 4 }]}
+                >
+                  <PeerTypingPill darkMode={darkMode} />
+                </Animated.View>
+              ) : null}
             </View>
 
             {accessoryOpen ? (
@@ -2993,6 +3790,18 @@ export default function ChatScreen({
                       void sendChatFaceSticker(id);
                     }}
                     onEddieCoachAsk={chatContextReady ? askEddieCoach : undefined}
+                    customStickerPacks={customStickerPacks}
+                    onOpenStickerWorkshop={() => {
+                      setStickerWorkshopOpen(true);
+                      setComposerAccessory(null);
+                    }}
+                    onSendCustomSticker={(_packId, _stickerId, uri, w, h) => {
+                      void sendChatCustomSticker(uri, w, h);
+                    }}
+                    favouriteStickerTiles={favouriteStickerTiles}
+                    onSendFavouriteSticker={(t) => {
+                      void sendFavouriteStickerResend(t);
+                    }}
                   />
                 </Animated.View>
               ) : null}
@@ -3015,6 +3824,7 @@ export default function ChatScreen({
           </View>
         </KeyboardAvoidingView>
       </View>
+      </ScreenProfiler>
 
       <ChatMediaAttachModal
         visible={mediaAttachOpen}
@@ -3027,12 +3837,27 @@ export default function ChatScreen({
           void sendChatVideo(picked);
         }}
       />
+      <StickerWorkshopModal
+        visible={stickerWorkshopOpen}
+        onClose={() => setStickerWorkshopOpen(false)}
+        darkMode={darkMode}
+        onPacksChanged={() => void refreshCustomStickerPacks()}
+      />
       <MessageActionsMenu
         visible={!!contextMenu}
         anchorX={contextMenu?.x ?? 0}
         anchorY={contextMenu?.y ?? 0}
         items={contextMenuItems}
         onClose={() => setContextMenu(null)}
+      />
+      <MessageReactionPickerModal
+        visible={reactionPickerForMessageId != null}
+        onClose={() => setReactionPickerForMessageId(null)}
+        onPick={(emoji) => {
+          if (reactionPickerForMessageId) {
+            applyChatReaction(reactionPickerForMessageId, emoji);
+          }
+        }}
       />
       <TranslationLanguagePicker
         visible={translatePickerMode === 'preferences' || !!translatePickerFor}
@@ -3082,6 +3907,31 @@ export default function ChatScreen({
         languageLabel={translationPanel?.languageLabel ?? preferredLangLabel}
         onClose={() => setTranslationPanel(null)}
       />
+      <StickerQuickActionsModal
+        visible={stickerQuickSheet != null}
+        imageUrl={stickerQuickSheet?.imageUrl ?? ''}
+        messageId={stickerQuickSheet?.messageId ?? ''}
+        isStarred={
+          stickerQuickSheet?.messageId ? starredIds.has(stickerQuickSheet.messageId) : false
+        }
+        isInLibrary={
+          stickerQuickSheet?.imageUrl
+            ? Boolean(findStickerBySourceUrl(customStickerPacks, stickerQuickSheet.imageUrl))
+            : false
+        }
+        darkMode={darkMode}
+        onClose={() => setStickerQuickSheet(null)}
+        onAddToLibrary={addStickerFromViewer}
+        onRemoveFromLibrary={removeStickerFromViewer}
+        onToggleFavorite={(id) => {
+          setStarredIds((prev) => {
+            const next = new Set(prev);
+            if (next.has(id)) next.delete(id);
+            else next.add(id);
+            return next;
+          });
+        }}
+      />
       <MediaViewer
         visible={imageViewer != null && !!imageViewer.imageUrl}
         imageUrl={imageViewer?.imageUrl ?? ''}
@@ -3111,16 +3961,18 @@ export default function ChatScreen({
           }
         }}
         onReact={(id, emoji) => {
-          Alert.alert('Reaction', `${emoji} on message ${id.slice(0, 8)}…`);
+          applyChatReaction(id, emoji);
         }}
         onStar={(id) => {
-          if (starredIds.has(id)) {
-            Alert.alert('Starred', 'Already in your starred list for this session.');
-            return;
-          }
-          setStarredIds((prev) => new Set(prev).add(id));
-          Alert.alert('Starred', 'Saved locally for this session.');
+          setStarredIds((prev) => {
+            const next = new Set(prev);
+            if (next.has(id)) next.delete(id);
+            else next.add(id);
+            return next;
+          });
         }}
+        onAddStickerToLibrary={addStickerFromViewer}
+        onRemoveStickerFromLibrary={removeStickerFromViewer}
         onPin={(_messageId) => {
           Alert.alert('Pin', 'Pinned messages will connect to the server in a future update.');
         }}
@@ -3187,7 +4039,7 @@ const styles = StyleSheet.create({
     right: 0,
     width: '100%',
     zIndex: 8,
-    paddingHorizontal: 0,
+    paddingHorizontal: 8,
     backgroundColor: 'transparent',
     borderTopWidth: 0,
   },
@@ -3259,6 +4111,13 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: 'transparent',
   },
+  typingPillOverPattern: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    zIndex: 3,
+    alignItems: 'center',
+  },
   header: {
     paddingHorizontal: 10,
     paddingTop: 6,
@@ -3317,6 +4176,34 @@ const styles = StyleSheet.create({
     borderRadius: 6,
     borderWidth: 2,
     backgroundColor: '#22c55e',
+    zIndex: 1,
+  },
+  headerAvatarCountryFlag: {
+    position: 'absolute',
+    left: -4,
+    top: -3,
+    width: 20,
+    height: 13,
+    borderRadius: 3,
+    borderWidth: 2,
+    borderColor: '#ffffff',
+    overflow: 'hidden',
+    zIndex: 2,
+    ...Platform.select({
+      ios: {
+        shadowColor: '#0f172a',
+        shadowOpacity: 0.22,
+        shadowRadius: 2,
+        shadowOffset: { width: 0, height: 1 },
+      },
+      android: { elevation: 3 },
+      default: {
+        boxShadow: '0 1px 3px rgba(15, 23, 42, 0.28)',
+      },
+    }),
+  },
+  headerAvatarCountryFlagDark: {
+    borderColor: '#0f172a',
   },
   avatarWrap: {
     width: 38,
@@ -3349,6 +4236,7 @@ const styles = StyleSheet.create({
     minWidth: 0,
     borderRadius: 7,
     paddingVertical: 2,
+    alignItems: 'flex-start',
   },
   headerMetaPressed: {
     opacity: 0.7,
@@ -3368,6 +4256,68 @@ const styles = StyleSheet.create({
   headerTranslateOnDark: {
     backgroundColor: 'rgba(34, 211, 238, 0.12)',
   },
+  headerSearchIconActive: {
+    backgroundColor: 'rgba(148, 163, 184, 0.2)',
+  },
+  headerSearchIconActiveDark: {
+    backgroundColor: 'rgba(51, 65, 85, 0.55)',
+  },
+  messageSearchRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    marginTop: 6,
+    paddingVertical: 6,
+    paddingHorizontal: 4,
+    borderRadius: 10,
+    backgroundColor: 'rgba(255, 255, 255, 0.65)',
+    borderWidth: 0,
+  },
+  messageSearchRowDark: {
+    backgroundColor: 'rgba(30, 41, 59, 0.85)',
+    borderWidth: 0,
+  },
+  messageSearchInput: {
+    flex: 1,
+    minWidth: 0,
+    fontSize: 15,
+    fontWeight: '500',
+    color: '#0f172a',
+    paddingVertical: Platform.OS === 'ios' ? 8 : 6,
+    paddingHorizontal: 10,
+    borderRadius: 8,
+    backgroundColor: '#ffffff',
+    borderWidth: 0,
+  },
+  messageSearchInputDark: {
+    color: '#f1f5f9',
+    backgroundColor: 'rgba(15, 23, 42, 0.9)',
+    borderWidth: 0,
+  },
+  messageSearchCount: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#475569',
+    minWidth: 28,
+    textAlign: 'center',
+    fontVariant: ['tabular-nums'],
+  },
+  messageSearchCountDark: {
+    color: '#94a3b8',
+  },
+  messageSearchNavBtn: {
+    padding: 6,
+    borderRadius: 8,
+  },
+  messageSearchNavBtnDisabled: {
+    opacity: 0.35,
+  },
+  messageSearchHlMatch: {
+    backgroundColor: 'rgba(253, 224, 71, 0.95)',
+    color: '#0f172a',
+    borderRadius: 3,
+    overflow: 'hidden',
+  },
   title: {
     fontSize: 22,
     fontWeight: '700',
@@ -3386,18 +4336,26 @@ const styles = StyleSheet.create({
   dmHeaderSubtitleRow: {
     flexDirection: 'row',
     alignItems: 'center',
+    alignSelf: 'stretch',
     marginTop: -2,
     gap: 6,
     minWidth: 0,
   },
   dmHeaderSubtitleText: {
     flexShrink: 1,
+    flexGrow: 1,
     minWidth: 0,
+    textAlign: 'left',
+    alignSelf: 'stretch',
   },
-  dmHeaderCountryFlag: {
-    width: 18,
-    height: 12,
-    borderRadius: 2,
+  dmHeaderTypingLine: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    alignSelf: 'stretch',
+    minWidth: 0,
+    gap: 6,
+  },
+  dmHeaderTypingLabel: {
     flexShrink: 0,
   },
   headerSubtitleDark: {
@@ -3577,6 +4535,30 @@ const styles = StyleSheet.create({
     elevation: 0,
     shadowOpacity: 0,
   },
+  /** Video-only row: let the player use the full bubble width/height (controls sit on the picture). */
+  bubbleMediaFlush: {
+    paddingVertical: 0,
+    paddingHorizontal: 0,
+  },
+  /** Slightly tighter corners on full-bleed media than on padded text bubbles. */
+  bubbleMediaFlushRadius: {
+    borderRadius: 6,
+  },
+  /** Voice note chrome is self-padded; shrink outer bubble so the row is not overly tall. */
+  bubbleVoiceTight: {
+    paddingVertical: 8,
+    paddingHorizontal: 10,
+  },
+  /** Plain text + footer clock: bubble hugs short messages; time row spans bubble width. */
+  bubblePlainWithMeta: {
+    minWidth: 0,
+  },
+  /** Newline/whitespace-only body: no empty Text block; clock-only chip. */
+  bubblePlainMetaOnly: {
+    minWidth: 0,
+    paddingVertical: 4,
+    paddingHorizontal: 8,
+  },
   bubbleShadowWebIncoming: {
     boxShadow:
       '0 1px 0.5px rgba(11, 20, 26, 0.12), 0 1px 1.5px rgba(11, 20, 26, 0.07)',
@@ -3630,6 +4612,14 @@ const styles = StyleSheet.create({
     color: '#0f172a',
     fontWeight: '600',
   },
+  translatedCaptionIncoming: {
+    textAlign: 'left',
+    alignSelf: 'stretch',
+  },
+  translatedCaptionOutgoing: {
+    textAlign: 'right',
+    alignSelf: 'stretch',
+  },
   translatedBy: {
     marginTop: 3,
     fontSize: 11,
@@ -3669,14 +4659,21 @@ const styles = StyleSheet.create({
   metaRow: {
     flexDirection: 'row',
     alignItems: 'center',
+    alignSelf: 'stretch',
+    width: '100%',
     gap: 5,
-    marginTop: 5,
+    marginTop: 4,
   },
-  metaRowIncoming: {
-    alignSelf: 'flex-start',
+  /** Incoming: clock + receipt hug the outer (left) edge of the bubble. */
+  metaRowFootIncoming: {
+    justifyContent: 'flex-start',
   },
-  metaRowOutgoing: {
-    alignSelf: 'flex-end',
+  /** Outgoing: clock + receipt hug the outer (right) edge of the bubble. */
+  metaRowFootOutgoing: {
+    justifyContent: 'flex-end',
+  },
+  metaRowTight: {
+    marginTop: 0,
   },
   dmReceiptDot: {
     width: 7,
@@ -3695,9 +4692,11 @@ const styles = StyleSheet.create({
   deletedBubbleBody: {
     fontStyle: 'italic',
     color: '#64748B',
+    textAlign: 'left',
   },
   deletedBubbleBodyOutgoing: {
     color: '#64748B',
+    textAlign: 'right',
   },
   deletedTombstoneMeta: {
     color: '#94A3B8',
@@ -3827,6 +4826,7 @@ const styles = StyleSheet.create({
     fontSize: 14,
     lineHeight: 21,
     fontWeight: '500',
+    textAlign: 'left',
   },
   agentMessageBodyGhost: {
     color: '#fecaca',

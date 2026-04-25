@@ -1,15 +1,136 @@
-import React, { useMemo } from 'react';
-import { StyleSheet, View } from 'react-native';
+import React, { useMemo, useState } from 'react';
+import { LayoutChangeEvent, StyleSheet, View } from 'react-native';
+import Svg, { Circle, Defs, LinearGradient, Path, Stop } from 'react-native-svg';
+
+import { useShellTheme } from '../contexts/ShellThemeContext';
+import { CHAT_BUBBLE } from '../lib/chatBubbleTheme';
 
 type Props = {
   levels: number[];
   barCount?: number;
-  /** 0–1 fraction of bars shown as “played” (playback). Omit for live recording (all active). */
+  /** 0–1 fraction shown as “played” (playback). Omit for live recording (full accent). */
   progress?: number;
   height?: number;
-  /** Bar tint for incoming vs outgoing bubbles */
   variant?: 'incoming' | 'outgoing';
+  /**
+   * `wave` — filled waveform (playback-friendly).
+   * `dots` — soft pill / bubble row (compact, for live recording).
+   */
+  presentation?: 'wave' | 'dots';
 };
+
+function resampleLevels(levels: number[], target: number): number[] {
+  if (target <= 0) return [];
+  if (!levels.length) {
+    return Array.from({ length: target }, () => 0.12);
+  }
+  const out: number[] = [];
+  for (let i = 0; i < target; i++) {
+    const t = target <= 1 ? 0 : i / (target - 1);
+    const idx = Math.min(levels.length - 1, Math.max(0, Math.floor(t * (levels.length - 1))));
+    out.push(levels[idx] ?? 0.12);
+  }
+  return out;
+}
+
+function smoothTriple(y: number[]): number[] {
+  return y.map((v, i) => {
+    const a = y[Math.max(0, i - 1)] ?? v;
+    const b = v;
+    const c = y[Math.min(y.length - 1, i + 1)] ?? v;
+    return (a + b * 2 + c) / 4;
+  });
+}
+
+/** Smooth closed path: bottom edge → top wave (Catmull–Rom → cubic) → close. */
+function waveFillPath(
+  width: number,
+  height: number,
+  levels: number[],
+  padY: number,
+  pointBudget: number
+): string {
+  if (width <= 1 || height <= 4) return '';
+  const n = Math.max(20, Math.min(100, Math.floor(pointBudget)));
+  const raw = resampleLevels(levels, n);
+  const sm = smoothTriple(smoothTriple(raw));
+  const mid = height / 2;
+  const maxAmp = Math.max(2, mid - padY);
+  const pts = sm.map((hNorm, i) => {
+    const t = n <= 1 ? 0 : i / (n - 1);
+    const amp = maxAmp * (0.22 + hNorm * 0.78);
+    return { x: t * width, y: mid - amp };
+  });
+
+  let d = `M 0 ${height} L 0 ${pts[0].y}`;
+  for (let i = 0; i < pts.length - 1; i++) {
+    const p0 = pts[Math.max(0, i - 1)];
+    const p1 = pts[i];
+    const p2 = pts[i + 1];
+    const p3 = pts[Math.min(pts.length - 1, i + 2)];
+    const cp1x = p1.x + (p2.x - p0.x) / 6;
+    const cp1y = p1.y + (p2.y - p0.y) / 6;
+    const cp2x = p2.x - (p3.x - p1.x) / 6;
+    const cp2y = p2.y - (p3.y - p1.y) / 6;
+    d += ` C ${cp1x} ${cp1y} ${cp2x} ${cp2y} ${p2.x} ${p2.y}`;
+  }
+  d += ` L ${width} ${height} Z`;
+  return d;
+}
+
+function waveStrokePath(
+  width: number,
+  height: number,
+  levels: number[],
+  padY: number,
+  pointBudget: number
+): string {
+  if (width <= 1 || height <= 4) return '';
+  const n = Math.max(20, Math.min(100, Math.floor(pointBudget)));
+  const raw = resampleLevels(levels, n);
+  const sm = smoothTriple(smoothTriple(raw));
+  const mid = height / 2;
+  const maxAmp = Math.max(2, mid - padY);
+  const pts = sm.map((hNorm, i) => {
+    const t = n <= 1 ? 0 : i / (n - 1);
+    const amp = maxAmp * (0.22 + hNorm * 0.78);
+    return { x: t * width, y: mid - amp };
+  });
+  let d = `M ${pts[0].x} ${pts[0].y}`;
+  for (let i = 0; i < pts.length - 1; i++) {
+    const p0 = pts[Math.max(0, i - 1)];
+    const p1 = pts[i];
+    const p2 = pts[i + 1];
+    const p3 = pts[Math.min(pts.length - 1, i + 2)];
+    const cp1x = p1.x + (p2.x - p0.x) / 6;
+    const cp1y = p1.y + (p2.y - p0.y) / 6;
+    const cp2x = p2.x - (p3.x - p1.x) / 6;
+    const cp2y = p2.y - (p3.y - p1.y) / 6;
+    d += ` C ${cp1x} ${cp1y} ${cp2x} ${cp2y} ${p2.x} ${p2.y}`;
+  }
+  return d;
+}
+
+type DotSpec = { cx: number; cy: number; r: number; opacity: number };
+
+function bubbleDots(width: number, height: number, levels: number[], count: number): DotSpec[] {
+  if (width <= 2 || height <= 4 || count <= 0) return [];
+  const raw = resampleLevels(levels, count);
+  const sm = smoothTriple(raw);
+  const mid = height / 2;
+  const step = width / count;
+  const maxR = Math.min(step * 0.42, height * 0.38);
+  const minR = Math.max(1.8, maxR * 0.35);
+  return sm.map((hNorm, i) => {
+    const cx = (i + 0.5) * step;
+    const t = count <= 1 ? 0 : i / (count - 1);
+    const wobble = Math.sin(t * Math.PI * 2.1) * (height * 0.06);
+    const r = minR + (maxR - minR) * (0.2 + hNorm * 0.8);
+    const cy = mid + wobble + (hNorm - 0.35) * (height * 0.14);
+    const opacity = 0.38 + hNorm * 0.52;
+    return { cx, cy, r, opacity };
+  });
+}
 
 export function WaveformVisualizer({
   levels,
@@ -17,43 +138,108 @@ export function WaveformVisualizer({
   progress,
   height = 34,
   variant = 'incoming',
+  presentation = 'wave',
 }: Props) {
-  const bars = useMemo(() => {
-    const out: number[] = [];
-    if (!levels.length) {
-      for (let i = 0; i < barCount; i++) out.push(0.08);
-      return out;
-    }
-    for (let i = 0; i < barCount; i++) {
-      const t = barCount <= 1 ? 0 : i / (barCount - 1);
-      const idx = Math.min(levels.length - 1, Math.max(0, Math.floor(t * (levels.length - 1))));
-      out.push(levels[idx] ?? 0.1);
-    }
-    return out;
-  }, [levels, barCount]);
+  const { theme } = useShellTheme();
+  const [w, setW] = useState(0);
+  const gradId = useMemo(() => `wf_${Math.random().toString(36).slice(2, 11)}`, []);
+
+  const onLayout = (e: LayoutChangeEvent) => {
+    const next = e.nativeEvent.layout.width;
+    if (next > 0 && Math.abs(next - w) > 0.5) setW(next);
+  };
+
+  const padY = 5;
+  const widthPx = Math.max(32, w || 120);
+  const pointBudget = Math.max(barCount, Math.floor(widthPx / 3.4));
+
+  const fillD = useMemo(
+    () =>
+      presentation === 'dots'
+        ? ''
+        : waveFillPath(widthPx, height, levels, padY, pointBudget),
+    [presentation, widthPx, height, levels, padY, pointBudget]
+  );
+  const strokeD = useMemo(
+    () =>
+      presentation === 'dots'
+        ? ''
+        : waveStrokePath(widthPx, height, levels, padY, pointBudget),
+    [presentation, widthPx, height, levels, padY, pointBudget]
+  );
+
+  const dots = useMemo(() => {
+    if (presentation !== 'dots') return [];
+    return bubbleDots(widthPx, height, levels, Math.min(32, Math.max(12, barCount)));
+  }, [presentation, widthPx, height, levels, barCount]);
 
   const prog = progress == null ? null : Math.max(0, Math.min(1, progress));
+  const outgoing = variant === 'outgoing';
+
+  /** Outgoing bubble is light cyan (`CHAT_BUBBLE.outgoingBg`); white fills read as invisible. */
+  const playedA = outgoing ? CHAT_BUBBLE.metaOutgoing : theme.accent;
+  const playedB = outgoing ? '#0B5C7A' : theme.accent;
+  const idleA = outgoing
+    ? 'rgba(3, 105, 161, 0.42)'
+    : theme.mode === 'dark'
+      ? 'rgba(148,163,184,0.45)'
+      : 'rgba(94,92,230,0.22)';
+  const idleB = outgoing
+    ? 'rgba(14, 116, 144, 0.26)'
+    : theme.mode === 'dark'
+      ? 'rgba(148,163,184,0.28)'
+      : 'rgba(15,23,42,0.12)';
+
+  const strokeTop = outgoing
+    ? 'rgba(3, 105, 161, 0.55)'
+    : theme.mode === 'dark'
+      ? 'rgba(196,181,253,0.55)'
+      : 'rgba(94,92,230,0.35)';
+  const dotFill = outgoing ? CHAT_BUBBLE.metaOutgoing : theme.accent;
+
+  const p0 = prog == null ? 0 : prog;
+  const p1 = prog == null ? 1 : Math.min(1, prog + 0.0001);
 
   return (
-    <View style={[styles.wrap, { height }]}>
-      {bars.map((h, i) => {
-        const minH = 3;
-        const maxH = height - 4;
-        const barH = minH + h * maxH;
-        const played = prog != null && (i + 0.5) / barCount <= prog;
-        const idleStyle = variant === 'outgoing' ? styles.barIdleOutgoing : styles.barIdle;
-        const playedStyle = variant === 'outgoing' ? styles.barPlayedOutgoing : styles.barPlayed;
-        return (
-          <View
-            key={i}
-            style={[
-              styles.bar,
-              { height: barH },
-              played ? playedStyle : idleStyle,
-            ]}
-          />
-        );
-      })}
+    <View style={[styles.wrap, { height }]} onLayout={onLayout}>
+      {w > 0 && presentation === 'dots' && dots.length ? (
+        <Svg width={w} height={height} viewBox={`0 0 ${widthPx} ${height}`}>
+          {dots.map((d, i) => (
+            <Circle
+              key={i}
+              cx={d.cx}
+              cy={d.cy}
+              r={d.r}
+              fill={dotFill}
+              opacity={d.opacity}
+            />
+          ))}
+        </Svg>
+      ) : w > 0 && fillD && presentation === 'wave' ? (
+        <Svg width={w} height={height} viewBox={`0 0 ${widthPx} ${height}`}>
+          <Defs>
+            <LinearGradient id={gradId} x1="0" y1="0" x2={widthPx} y2="0" gradientUnits="userSpaceOnUse">
+              {prog == null ? (
+                <>
+                  <Stop offset="0" stopColor={playedA} stopOpacity={0.92} />
+                  <Stop offset="1" stopColor={playedB} stopOpacity={0.75} />
+                </>
+              ) : (
+                <>
+                  <Stop offset="0" stopColor={playedA} stopOpacity={1} />
+                  <Stop offset={`${p0 * 100}%`} stopColor={playedB} stopOpacity={1} />
+                  <Stop offset={`${p1 * 100}%`} stopColor={idleA} stopOpacity={1} />
+                  <Stop offset="1" stopColor={idleB} stopOpacity={1} />
+                </>
+              )}
+            </LinearGradient>
+          </Defs>
+          <Path d={fillD} fill={`url(#${gradId})`} />
+          <Path d={strokeD} fill="none" stroke={strokeTop} strokeWidth={outgoing ? 1.25 : 1} strokeLinecap="round" strokeLinejoin="round" />
+        </Svg>
+      ) : (
+        <View style={styles.placeholder} />
+      )}
     </View>
   );
 }
@@ -61,28 +247,13 @@ export function WaveformVisualizer({
 const styles = StyleSheet.create({
   wrap: {
     flex: 1,
-    flexDirection: 'row',
-    alignItems: 'flex-end',
-    justifyContent: 'space-between',
-    gap: 2,
     minWidth: 0,
-    paddingHorizontal: 2,
+    justifyContent: 'center',
   },
-  bar: {
+  placeholder: {
     flex: 1,
-    maxWidth: 5,
-    borderRadius: 2,
-  },
-  barIdle: {
-    backgroundColor: 'rgba(15, 23, 42, 0.14)',
-  },
-  barPlayed: {
-    backgroundColor: '#22D3EE',
-  },
-  barIdleOutgoing: {
-    backgroundColor: 'rgba(255, 255, 255, 0.38)',
-  },
-  barPlayedOutgoing: {
-    backgroundColor: '#22D3EE',
+    minHeight: 8,
+    borderRadius: 4,
+    backgroundColor: 'rgba(148,163,184,0.12)',
   },
 });

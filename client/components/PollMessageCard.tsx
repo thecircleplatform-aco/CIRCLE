@@ -1,6 +1,8 @@
 import React from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
+import { HighlightedPlainText } from './HighlightedPlainText';
+
 type PollOption = {
   optionId: string;
   text: string;
@@ -20,13 +22,19 @@ type Props = {
   poll: PollData;
   onVote: (optionId: string) => void;
   disabled?: boolean;
+  highlightQuery?: string;
 };
 
-export function PollMessageCard({ poll, onVote, disabled = false }: Props) {
+export function PollMessageCard({ poll, onVote, disabled = false, highlightQuery = '' }: Props) {
   const maxVotes = Math.max(1, ...poll.options.map((o) => o.votes));
   return (
     <View style={styles.card}>
-      <Text style={styles.question}>{poll.question}</Text>
+      <HighlightedPlainText
+        text={poll.question}
+        highlightQuery={highlightQuery}
+        style={styles.question}
+        matchStyle={styles.pollHighlightMatch}
+      />
       <Text style={styles.sub}>{poll.totalVotes} votes</Text>
       {poll.options.map((o) => {
         const selected = poll.myOptionId === o.optionId;
@@ -44,9 +52,14 @@ export function PollMessageCard({ poll, onVote, disabled = false }: Props) {
           >
             <View style={[styles.fill, { width: `${widthPct}%` }]} />
             <View style={styles.optionRow}>
-              <Text style={[styles.optionText, selected && styles.optionTextSelected]} numberOfLines={1}>
-                {o.text}
-              </Text>
+              <HighlightedPlainText
+                text={o.text}
+                highlightQuery={highlightQuery}
+                style={[styles.optionText, selected && styles.optionTextSelected]}
+                matchStyle={styles.pollHighlightMatch}
+                numberOfLines={1}
+                ellipsizeMode="tail"
+              />
               <Text style={[styles.optionVotes, selected && styles.optionTextSelected]}>{o.votes}</Text>
             </View>
           </Pressable>
@@ -70,6 +83,13 @@ const styles = StyleSheet.create({
   question: {
     fontSize: 14,
     color: '#0f172a',
+    fontWeight: '800',
+  },
+  pollHighlightMatch: {
+    backgroundColor: '#fde047',
+    color: '#713f12',
+    borderRadius: 3,
+    overflow: 'hidden',
     fontWeight: '800',
   },
   sub: {

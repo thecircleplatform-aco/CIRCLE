@@ -129,7 +129,8 @@ export default function DropCard({
   const pollThanksTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const screenW = Dimensions.get('window').width;
-  const carouselSlideW = Math.max(260, screenW - 32);
+  /** Feed is full-bleed; each slide is one viewport width for paging. */
+  const carouselSlideW = Math.max(260, screenW);
 
   useEffect(() => {
     setFollowing(item.authorCircledByMe ?? item.authorFollowedByMe);
@@ -205,7 +206,7 @@ export default function DropCard({
     captionExpanded || !captionNeedsMore ? captionFull : `${captionFull.slice(0, captionShortLen)}…`;
   const captionTokens = useMemo(() => parseInlineRichText(captionShown), [captionShown]);
 
-  const maxMediaH = Math.min(Dimensions.get('window').height * 0.52, 520);
+  const maxMediaH = Math.min(Dimensions.get('window').height * 0.62, 640);
   const dropPermalink = useMemo(() => {
     const postPath = `/drops?post=${encodeURIComponent(item.id)}`;
     if (typeof window !== 'undefined' && window.location?.origin) {
@@ -768,9 +769,12 @@ export default function DropCard({
 
 const styles = StyleSheet.create({
   card: {
-    marginBottom: 16,
-    borderRadius: 10,
-    borderWidth: StyleSheet.hairlineWidth,
+    width: '100%',
+    alignSelf: 'stretch',
+    marginBottom: 12,
+    borderRadius: 0,
+    borderWidth: 0,
+    borderBottomWidth: StyleSheet.hairlineWidth,
     overflow: 'hidden',
   },
   topRow: {

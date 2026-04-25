@@ -11,6 +11,8 @@ function mapAuthError(res, err) {
     BAD_EMAIL: [400, 'bad_email'],
     BAD_PASSWORD: [400, 'bad_password'],
     EMAIL_TAKEN: [409, 'email_taken'],
+    BAD_DEVICE_FINGERPRINT: [400, 'bad_device_fingerprint'],
+    DEVICE_ACCOUNT_LIMIT: [403, 'device_account_limit'],
     BAD_CREDENTIALS: [401, 'bad_credentials'],
     BAD_REFRESH: [401, 'bad_refresh'],
     BAD_TOKEN: [400, 'bad_token'],

@@ -6,8 +6,8 @@ import type { MediaViewerProps } from './types';
 import { WebMediaViewer } from './WebMediaViewer';
 
 /**
- * Premium full-screen / modal image viewer. Platform-specific presentation;
- * extend later for carousel, GIF, video, documents.
+ * Full-screen image viewer. Web: custom layout (edge nav, labelled dock, gallery strip);
+ * native: modal + gestures (see {@link MobileMediaViewer}).
  */
 export function MediaViewer(props: MediaViewerProps) {
   if (!props.visible || !props.imageUrl) {

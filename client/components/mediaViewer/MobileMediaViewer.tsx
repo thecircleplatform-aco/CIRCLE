@@ -1,7 +1,9 @@
 import { BlurChrome } from '../ui/BlurChrome';
 import { Image } from 'expo-image';
+import { Sticker, Trash2 } from 'lucide-react-native';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  ActivityIndicator,
   Dimensions,
   Modal,
   Pressable,
@@ -20,6 +22,7 @@ import Animated, {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 
+import { CHAT_QUICK_REACTION_EMOJIS } from '../../lib/chatQuickReactionEmojis';
 import { sanitizePublicMediaUrl } from '../../lib/sanitizeMediaUrl';
 import { formatViewerHeaderTime } from './formatViewerTime';
 import type { MediaViewerProps } from './types';
@@ -40,6 +43,8 @@ export function MobileMediaViewer(props: MediaViewerProps) {
     messageId,
     imageIndex,
     imageTotal,
+    isSticker = false,
+    isStarred = false,
     onClose,
     onGoToMessage,
     onReply,
@@ -48,11 +53,14 @@ export function MobileMediaViewer(props: MediaViewerProps) {
     onPin,
     onForward,
     onDownload,
+    onAddStickerToLibrary,
+    onRemoveStickerFromLibrary,
   } = props;
 
   const insets = useSafeAreaInsets();
   const [loadErr, setLoadErr] = useState(false);
   const [reactionsOpen, setReactionsOpen] = useState(false);
+  const [stickerBusy, setStickerBusy] = useState(false);
 
   const fullUri = useMemo(
     () => sanitizePublicMediaUrl(imageUrl) || imageUrl,
@@ -227,6 +235,26 @@ export function MobileMediaViewer(props: MediaViewerProps) {
     [messageId, onReact]
   );
 
+  const runStickerAdd = useCallback(async () => {
+    if (!onAddStickerToLibrary || stickerBusy) return;
+    setStickerBusy(true);
+    try {
+      await onAddStickerToLibrary(fullUri);
+    } finally {
+      setStickerBusy(false);
+    }
+  }, [fullUri, onAddStickerToLibrary, stickerBusy]);
+
+  const runStickerRemove = useCallback(async () => {
+    if (!onRemoveStickerFromLibrary || stickerBusy) return;
+    setStickerBusy(true);
+    try {
+      await onRemoveStickerFromLibrary(fullUri);
+    } finally {
+      setStickerBusy(false);
+    }
+  }, [fullUri, onRemoveStickerFromLibrary, stickerBusy]);
+
   return (
     <Modal
       visible={visible}
@@ -280,7 +308,49 @@ export function MobileMediaViewer(props: MediaViewerProps) {
             tint="dark"
             style={[styles.footerBlur, { paddingBottom: Math.max(insets.bottom, 14) }]}
           >
-            <ViewerActions variant="mobile" onAction={onAction} />
+            {isSticker && (onAddStickerToLibrary || onRemoveStickerFromLibrary) ? (
+              <View style={styles.stickerBar}>
+                {onAddStickerToLibrary ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="Add to my stickers"
+                    disabled={stickerBusy}
+                    onPress={() => void runStickerAdd()}
+                    style={({ pressed }) => [
+                      styles.stickerBarBtn,
+                      pressed && !stickerBusy && styles.stickerBarBtnPressed,
+                      stickerBusy && styles.stickerBarBtnDisabled,
+                    ]}
+                  >
+                    {stickerBusy ? (
+                      <ActivityIndicator color="#a7f3d0" size="small" />
+                    ) : (
+                      <>
+                        <Sticker color="#a7f3d0" size={22} strokeWidth={2} />
+                        <Text style={styles.stickerBarTxt}>Add</Text>
+                      </>
+                    )}
+                  </Pressable>
+                ) : null}
+                {onRemoveStickerFromLibrary ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="Remove from my stickers"
+                    disabled={stickerBusy}
+                    onPress={() => void runStickerRemove()}
+                    style={({ pressed }) => [
+                      styles.stickerBarBtn,
+                      pressed && !stickerBusy && styles.stickerBarBtnPressed,
+                      stickerBusy && styles.stickerBarBtnDisabled,
+                    ]}
+                  >
+                    <Trash2 color="#fca5a5" size={22} strokeWidth={2} />
+                    <Text style={styles.stickerBarTxt}>Remove</Text>
+                  </Pressable>
+                ) : null}
+              </View>
+            ) : null}
+            <ViewerActions variant="mobile" onAction={onAction} starFilled={isStarred} />
           </BlurChrome>
 
           {reactionsOpen ? (
@@ -292,7 +362,7 @@ export function MobileMediaViewer(props: MediaViewerProps) {
             >
               <Text style={styles.reactionTitle}>React</Text>
               <View style={styles.reactionRow}>
-                {['❤️', '🔥', '😂', '👍', '😮', '🙏'].map((e) => (
+                {CHAT_QUICK_REACTION_EMOJIS.map((e) => (
                   <Pressable
                     key={e}
                     onPress={() => pickReaction(e)}
@@ -311,6 +381,34 @@ export function MobileMediaViewer(props: MediaViewerProps) {
 }
 
 const styles = StyleSheet.create({
+  stickerBar: {
+    flexDirection: 'row',
+    justifyContent: 'center',
+    gap: 16,
+    paddingTop: 8,
+    paddingBottom: 6,
+    paddingHorizontal: 12,
+  },
+  stickerBarBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingVertical: 10,
+    paddingHorizontal: 16,
+    borderRadius: 12,
+    backgroundColor: 'rgba(255,255,255,0.12)',
+  },
+  stickerBarBtnPressed: {
+    opacity: 0.82,
+  },
+  stickerBarBtnDisabled: {
+    opacity: 0.45,
+  },
+  stickerBarTxt: {
+    color: 'rgba(248,250,252,0.92)',
+    fontSize: 15,
+    fontWeight: '700',
+  },
   root: {
     flex: 1,
     backgroundColor: '#020617',

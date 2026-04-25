@@ -160,6 +160,10 @@ export function RegisterForm({
       else if (msg === 'bad_email') setFormError('Invalid email.');
       else if (msg === 'bad_password') setFormError('Password is too weak.');
       else if (msg === 'rate_limited') setFormError('Too many attempts. Try again in a few minutes.');
+      else if (msg === 'bad_device_fingerprint')
+        setFormError('This device could not be verified for sign-up. Update the app and try again.');
+      else if (msg === 'device_account_limit')
+        setFormError('This device already has the maximum number of accounts (3). Use an existing account or another device.');
       else if (msg === 'network_unreachable')
         setFormError(
           showCircleApiDevHintsInUi()

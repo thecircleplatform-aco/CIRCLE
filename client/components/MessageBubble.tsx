@@ -1,8 +1,17 @@
-import React from 'react';
+import React, { memo } from 'react';
 import { StyleSheet, Text } from 'react-native';
 
 import { MentionTextParts } from './MentionTextParts';
 import { parseInlineRichText } from '../src/shared/composer/richText';
+
+/** Collapse IME / paste noise; trim ends so newline-only bodies don’t reserve a tall Text block. */
+export function normalizePlainMessageBody(raw: string | undefined): string {
+  return (raw ?? '')
+    .replace(/\r\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .replace(/[\u200B-\u200D\uFEFF]/g, '')
+    .trim();
+}
 
 type Props = {
   text?: string;
@@ -14,9 +23,11 @@ type Props = {
   metaIncomingColor: string;
   metaOutgoingColor: string;
   onMentionPress?: (mentionWithAt: string) => void;
+  /** Lowercased or raw query; MentionTextParts trims for matching. */
+  highlightQuery?: string;
 };
 
-export function MessageBubble({
+function MessageBubbleInner({
   text,
   time,
   isOutgoing,
@@ -26,23 +37,37 @@ export function MessageBubble({
   metaIncomingColor,
   metaOutgoingColor,
   onMentionPress,
+  highlightQuery,
 }: Props) {
-  const richParts = parseInlineRichText(text || '');
+  const normalized = normalizePlainMessageBody(text);
+  const richParts = parseInlineRichText(normalized);
+
+  if (!showInlineMeta && normalized.length === 0) {
+    return null;
+  }
+
   return (
-    <Text style={[styles.body, textStyle]}>
-      {richParts.map((part, idx) => (
-        <Text
-          key={`${part.text}-${idx}`}
-          style={[
-            part.bold ? styles.bold : null,
-            part.italic ? styles.italic : null,
-            part.strike ? styles.strike : null,
-            part.mono ? styles.mono : null,
-          ]}
-        >
-          <MentionTextParts text={part.text || ''} isOutgoing={isOutgoing} onMentionPress={onMentionPress} />
-        </Text>
-      ))}
+    <Text style={[styles.body, isOutgoing ? styles.bodyAlignOutgoing : styles.bodyAlignIncoming, textStyle]}>
+      {normalized.length > 0
+        ? richParts.map((part, idx) => (
+            <Text
+              key={`${part.text}-${idx}`}
+              style={[
+                part.bold ? styles.bold : null,
+                part.italic ? styles.italic : null,
+                part.strike ? styles.strike : null,
+                part.mono ? styles.mono : null,
+              ]}
+            >
+              <MentionTextParts
+                text={part.text || ''}
+                isOutgoing={isOutgoing}
+                onMentionPress={onMentionPress}
+                highlightQuery={highlightQuery}
+              />
+            </Text>
+          ))
+        : null}
       {showInlineMeta ? (
         <Text
           style={[
@@ -61,11 +86,20 @@ export function MessageBubble({
   );
 }
 
+export const MessageBubble = memo(MessageBubbleInner);
+
 const styles = StyleSheet.create({
   body: {
     fontSize: 14,
     lineHeight: 20,
     maxWidth: '100%',
+    flexShrink: 1,
+  },
+  bodyAlignIncoming: {
+    textAlign: 'left',
+  },
+  bodyAlignOutgoing: {
+    textAlign: 'right',
   },
   bold: { fontWeight: '800' },
   italic: { fontStyle: 'italic' },

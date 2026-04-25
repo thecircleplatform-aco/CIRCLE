@@ -87,6 +87,18 @@ async function getCircleRow(circleIdRaw) {
   return one('SELECT * FROM circles WHERE id = ? OR slug = ? LIMIT 1', [key, key]);
 }
 
+/** Canonical `circles.id` member_count (after sync). */
+async function getCircleMemberCount(circleIdRaw) {
+  const row = await getCircleRow(circleIdRaw);
+  if (!row) return 0;
+  return Number(row.member_count || 0);
+}
+
+async function getCircleCanonicalId(circleIdRaw) {
+  const row = await getCircleRow(circleIdRaw);
+  return row ? String(row.id) : null;
+}
+
 async function getCircleContext(circleIdRaw, userId) {
   const row = await getCircleRow(circleIdRaw);
   if (!row) {
@@ -649,9 +661,23 @@ async function getUserPublicProfile(viewerUserId, targetUserId) {
     return raw;
   };
 
-  const followersRow = await one(`SELECT COUNT(*)::bigint AS c FROM follows WHERE target_user_id = ?`, [tid]);
+  const followersRow = await one(
+    `SELECT COUNT(*)::bigint AS c
+       FROM follows f
+       JOIN users u ON u.id = f.follower_user_id
+      WHERE f.target_user_id = ?
+        AND COALESCE(u.account_status, 'active') <> 'suspended'`,
+    [tid]
+  );
   const followersCount = Number(followersRow?.c || 0);
-  const followingRow = await one(`SELECT COUNT(*)::bigint AS c FROM follows WHERE follower_user_id = ?`, [tid]);
+  const followingRow = await one(
+    `SELECT COUNT(*)::bigint AS c
+       FROM follows f
+       JOIN users u ON u.id = f.target_user_id
+      WHERE f.follower_user_id = ?
+        AND COALESCE(u.account_status, 'active') <> 'suspended'`,
+    [tid]
+  );
   const followingCount = Number(followingRow?.c || 0);
   const followingMe = await one(
     `SELECT 1 FROM follows WHERE follower_user_id = ? AND target_user_id = ? LIMIT 1`,
@@ -810,6 +836,68 @@ async function getUserPublicProfile(viewerUserId, targetUserId) {
   };
 }
 
+/**
+ * List profile "Circling" (following) or "Circled By" (followers) users.
+ * Reuses public-profile visibility checks by resolving the profile first.
+ */
+async function listUserProfileFollows(viewerUserId, targetUserId, opts = {}) {
+  const tid = String(targetUserId || '').trim();
+  if (!tid) {
+    const err = new Error('BAD_REQUEST');
+    err.code = 'BAD_REQUEST';
+    throw err;
+  }
+  const mode = String(opts.mode || 'following').toLowerCase() === 'followers' ? 'followers' : 'following';
+  const limit = Math.max(1, Math.min(120, Number(opts.limit) || 60));
+
+  // Throws NOT_FOUND / BAD_REQUEST when visibility rules fail.
+  await getUserPublicProfile(viewerUserId, tid);
+
+  const rows =
+    mode === 'followers'
+      ? await many(
+          `SELECT
+              u.id,
+              u.display_name,
+              u.circle_id,
+              u.avatar_url,
+              u.gender,
+              f.created_at
+             FROM follows f
+             JOIN users u ON u.id = f.follower_user_id
+            WHERE f.target_user_id = ?
+              AND COALESCE(u.account_status, 'active') <> 'suspended'
+            ORDER BY f.created_at DESC
+            LIMIT ?`,
+          [tid, limit]
+        )
+      : await many(
+          `SELECT
+              u.id,
+              u.display_name,
+              u.circle_id,
+              u.avatar_url,
+              u.gender,
+              f.created_at
+             FROM follows f
+             JOIN users u ON u.id = f.target_user_id
+            WHERE f.follower_user_id = ?
+              AND COALESCE(u.account_status, 'active') <> 'suspended'
+            ORDER BY f.created_at DESC
+            LIMIT ?`,
+          [tid, limit]
+        );
+
+  return rows.map((r) => ({
+    peerUserId: String(r.id || ''),
+    displayName: String(r.display_name || 'Circle user'),
+    circleId: String(r.circle_id || ''),
+    avatarUrl: r.avatar_url ? String(r.avatar_url) : null,
+    gender: String(r.gender || 'other'),
+    sinceAt: Number(r.created_at || 0),
+  }));
+}
+
 async function blockUser(viewerUserId, targetUserId) {
   const tid = String(targetUserId || '').trim();
   const vid = String(viewerUserId || '').trim();
@@ -823,6 +911,26 @@ async function blockUser(viewerUserId, targetUserId) {
      ON CONFLICT (blocker_user_id, blocked_user_id) DO NOTHING`,
     [vid, tid, Date.now()]
   );
+  return { ok: true };
+}
+
+/** Persist “remove from list” for a 1:1 DM (per viewer). */
+async function hideDmFromList(viewerUserId, peerUserIdRaw) {
+  const peer = String(peerUserIdRaw || '').trim();
+  const vid = String(viewerUserId || '').trim();
+  if (!peer || peer === vid) {
+    const err = new Error('BAD_REQUEST');
+    err.code = 'BAD_REQUEST';
+    throw err;
+  }
+  const [a, b] = vid < peer ? [vid, peer] : [peer, vid];
+  const row = await one('SELECT chat_id FROM private_chats WHERE user1_id = ? AND user2_id = ?', [a, b]);
+  if (!row) {
+    const err = new Error('NOT_FOUND');
+    err.code = 'NOT_FOUND';
+    throw err;
+  }
+  await dmPrefsService.setHiddenFromList(vid, String(row.chat_id), true);
   return { ok: true };
 }
 
@@ -884,10 +992,19 @@ async function listDmChats(userId, { limit = 30, search = '' } = {}) {
         ON m.chat_id = d.chat_id
        AND m.deleted_at IS NULL
       WHERE (d.user1_id = ? OR d.user2_id = ?)
+      AND NOT EXISTS (
+        SELECT 1 FROM dm_chat_member_prefs hid
+        WHERE hid.chat_id = d.chat_id AND hid.user_id = ? AND COALESCE(hid.hidden_from_list, 0) = 1
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM blocked_users blk
+        WHERE (blk.blocker_user_id = ? AND blk.blocked_user_id = (CASE WHEN d.user1_id = ? THEN d.user2_id ELSE d.user1_id END))
+           OR (blk.blocked_user_id = ? AND blk.blocker_user_id = (CASE WHEN d.user1_id = ? THEN d.user2_id ELSE d.user1_id END))
+      )
       GROUP BY d.chat_id, d.created_at, peer_user_id, peer_display_name, peer_avatar_url, peer_gender
       ORDER BY COALESCE(MAX(m.created_at), d.created_at) DESC
       LIMIT ?`,
-    [userId, userId, userId, userId, userId, userId, lim]
+    [userId, userId, userId, userId, userId, userId, userId, userId, userId, userId, userId, lim]
   );
   const supportRows = await many(
     `SELECT
@@ -1293,13 +1410,17 @@ module.exports = {
   listVoiceRoomParticipants,
   getCircleContext,
   joinCircle,
+  getCircleMemberCount,
+  getCircleCanonicalId,
   leaveCircle,
   openOrCreateDm,
   openOrCreateSupportThread,
   listDmChats,
+  hideDmFromList,
   listDiscoverableUsersForDm,
   lookupUserByCircleId,
   getUserPublicProfile,
+  listUserProfileFollows,
   blockUser,
   openPrivateChatByCircleId,
 };

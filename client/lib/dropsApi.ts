@@ -66,7 +66,7 @@ function asObj(v: unknown): Record<string, unknown> {
   return v && typeof v === 'object' ? (v as Record<string, unknown>) : {};
 }
 
-function mapDropPost(r: Record<string, unknown>): DropPost {
+export function mapDropPost(r: Record<string, unknown>): DropPost {
   const payloadRaw = r.payload;
   const payload =
     payloadRaw && typeof payloadRaw === 'object' && !Array.isArray(payloadRaw)

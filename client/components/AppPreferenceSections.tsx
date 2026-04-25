@@ -20,19 +20,19 @@ import { useAppUiLocale } from '../contexts/AppUiLocaleContext';
 import { CIRCLE_PUBLIC_PRIVACY_POLICY_URL } from '../lib/circlePublicLinks';
 import type { ShellTheme } from '../lib/shellTheme';
 
-const SQUIRCLE = 40;
-const S_RADIUS = 12;
+const SQUIRCLE = 34;
+const S_RADIUS = 8;
 
 function cardShadowStyle(t: ShellTheme) {
   if (t.mode === 'dark') return {};
   return Platform.OS === 'web'
-    ? { boxShadow: '0 2px 18px rgba(15, 23, 42, 0.07)' }
+    ? { boxShadow: '0 1px 6px rgba(15, 23, 42, 0.06)' }
     : {
         shadowColor: '#0f172a',
-        shadowOffset: { width: 0, height: 3 },
-        shadowOpacity: 0.08,
-        shadowRadius: 10,
-        elevation: 3,
+        shadowOffset: { width: 0, height: 1 },
+        shadowOpacity: 0.06,
+        shadowRadius: 6,
+        elevation: 2,
       };
 }
 
@@ -75,7 +75,7 @@ function PrefRow({
         ) : null}
       </View>
       {right}
-      {onPress && !right ? <ChevronRight size={20} color={theme.profileChevron} strokeWidth={2} /> : null}
+      {onPress && !right ? <ChevronRight size={18} color={theme.profileChevron} strokeWidth={2} /> : null}
     </>
   );
   const rowStyle = [
@@ -161,7 +161,7 @@ export function AppPreferenceSections({
           theme={theme}
           icon={
             <Squircle backgroundColor="#7c3aed">
-              <Languages size={20} color="#f5f3ff" strokeWidth={2.2} />
+              <Languages size={18} color="#f5f3ff" strokeWidth={2} />
             </Squircle>
           }
           title={t('pref.language')}
@@ -176,7 +176,7 @@ export function AppPreferenceSections({
           theme={theme}
           icon={
             <Squircle backgroundColor="#ea580c">
-              <BatteryMedium size={20} color="#fff7ed" strokeWidth={2.2} />
+              <BatteryMedium size={18} color="#fff7ed" strokeWidth={2} />
             </Squircle>
           }
           title={t('pref.powerSaving')}
@@ -206,7 +206,7 @@ export function AppPreferenceSections({
           theme={theme}
           icon={
             <Squircle backgroundColor={theme.accent}>
-              <Star size={20} color={theme.accentFg} strokeWidth={2.2} />
+              <Star size={18} color={theme.accentFg} strokeWidth={2} />
             </Squircle>
           }
           title="Circle Plus"
@@ -217,7 +217,7 @@ export function AppPreferenceSections({
           theme={theme}
           icon={
             <Squircle backgroundColor="#f59e0b">
-              <Sparkles size={20} color="#fffbeb" strokeWidth={2.2} />
+              <Sparkles size={18} color="#fffbeb" strokeWidth={2} />
             </Squircle>
           }
           title="Circle Stars"
@@ -228,7 +228,7 @@ export function AppPreferenceSections({
           theme={theme}
           icon={
             <Squircle backgroundColor="#db2777">
-              <Briefcase size={20} color="#fdf2f8" strokeWidth={2.2} />
+              <Briefcase size={18} color="#fdf2f8" strokeWidth={2} />
             </Squircle>
           }
           title="Circle for teams"
@@ -239,7 +239,7 @@ export function AppPreferenceSections({
           theme={theme}
           icon={
             <Squircle backgroundColor="#ea580c">
-              <Gift size={20} color="#fff7ed" strokeWidth={2.2} />
+              <Gift size={18} color="#fff7ed" strokeWidth={2} />
             </Squircle>
           }
           title="Send a gift"
@@ -255,7 +255,7 @@ export function AppPreferenceSections({
           theme={theme}
           icon={
             <Squircle backgroundColor="#2563eb">
-              <MessageSquare size={20} color="#eff6ff" strokeWidth={2.2} />
+              <MessageSquare size={18} color="#eff6ff" strokeWidth={2} />
             </Squircle>
           }
           title={t('pref.chatSet')}
@@ -271,7 +271,7 @@ export function AppPreferenceSections({
           theme={theme}
           icon={
             <Squircle backgroundColor="#059669">
-              <Shield size={20} color="#ecfdf5" strokeWidth={2.2} />
+              <Shield size={18} color="#ecfdf5" strokeWidth={2} />
             </Squircle>
           }
           title={t('pref.privacy')}
@@ -282,7 +282,7 @@ export function AppPreferenceSections({
           theme={theme}
           icon={
             <Squircle backgroundColor="#e11d48">
-              <Bell size={20} color="#fff1f2" strokeWidth={2.2} />
+              <Bell size={18} color="#fff1f2" strokeWidth={2} />
             </Squircle>
           }
           title={t('pref.notify')}
@@ -293,7 +293,7 @@ export function AppPreferenceSections({
           theme={theme}
           icon={
             <Squircle backgroundColor="#0284c7">
-              <HardDrive size={20} color="#f0f9ff" strokeWidth={2.2} />
+              <HardDrive size={18} color="#f0f9ff" strokeWidth={2} />
             </Squircle>
           }
           title={t('pref.data')}
@@ -312,7 +312,7 @@ export function AppPreferenceSections({
           theme={theme}
           icon={
             <Squircle backgroundColor="#0ea5e9">
-              <Folder size={20} color="#f0f9ff" strokeWidth={2.2} />
+              <Folder size={18} color="#f0f9ff" strokeWidth={2} />
             </Squircle>
           }
           title={t('pref.folders')}
@@ -325,7 +325,7 @@ export function AppPreferenceSections({
           theme={theme}
           icon={
             <Squircle backgroundColor="#16a34a">
-              <Smartphone size={20} color="#f0fdf4" strokeWidth={2.2} />
+              <Smartphone size={18} color="#f0fdf4" strokeWidth={2} />
             </Squircle>
           }
           title={t('pref.devices')}
@@ -341,7 +341,7 @@ export function AppPreferenceSections({
           theme={theme}
           icon={
             <Squircle backgroundColor="#0ea5e9">
-              <MessageSquare size={20} color="#f0f9ff" strokeWidth={2.2} />
+              <MessageSquare size={18} color="#f0f9ff" strokeWidth={2} />
             </Squircle>
           }
           title={t('pref.admin')}
@@ -358,7 +358,7 @@ export function AppPreferenceSections({
           theme={theme}
           icon={
             <Squircle backgroundColor="#ea580c">
-              <MessageSquare size={20} color="#fff7ed" strokeWidth={2.2} />
+              <MessageSquare size={18} color="#fff7ed" strokeWidth={2} />
             </Squircle>
           }
           title={t('pref.ask')}
@@ -375,7 +375,7 @@ export function AppPreferenceSections({
           theme={theme}
           icon={
             <Squircle backgroundColor="#2563eb">
-              <BookOpen size={20} color="#eff6ff" strokeWidth={2.2} />
+              <BookOpen size={18} color="#eff6ff" strokeWidth={2} />
             </Squircle>
           }
           title={t('pref.faq')}
@@ -390,7 +390,7 @@ export function AppPreferenceSections({
           theme={theme}
           icon={
             <Squircle backgroundColor="#7c3aed">
-              <Sparkles size={20} color="#f5f3ff" strokeWidth={2.2} />
+              <Sparkles size={18} color="#f5f3ff" strokeWidth={2} />
             </Squircle>
           }
           title={t('pref.whats')}
@@ -406,7 +406,7 @@ export function AppPreferenceSections({
           theme={theme}
           icon={
             <Squircle backgroundColor="#059669">
-              <Shield size={20} color="#ecfdf5" strokeWidth={2.2} />
+              <Shield size={18} color="#ecfdf5" strokeWidth={2} />
             </Squircle>
           }
           title={t('pref.policy')}
@@ -429,17 +429,18 @@ export function AppPreferenceSections({
 
 const styles = StyleSheet.create({
   sectionLabel: {
-    fontSize: 15,
-    fontWeight: '700',
-    marginTop: 6,
-    marginBottom: 8,
-    marginLeft: 4,
-    letterSpacing: -0.2,
+    fontSize: 12,
+    fontWeight: '600',
+    marginTop: 4,
+    marginBottom: 6,
+    marginLeft: 2,
+    letterSpacing: 0.4,
+    textTransform: 'uppercase',
   },
   card: {
-    borderRadius: 10,
+    borderRadius: 8,
     overflow: 'hidden',
-    marginBottom: 18,
+    marginBottom: 14,
   },
   squircle: {
     width: SQUIRCLE,
@@ -451,21 +452,21 @@ const styles = StyleSheet.create({
   settingRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 12,
-    paddingHorizontal: 14,
-    paddingVertical: 12,
+    gap: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
   settingRowLast: { borderBottomWidth: 0 },
   rowBody: { flex: 1, minWidth: 0 },
-  rowTitle: { fontSize: 16, fontWeight: '700', letterSpacing: -0.2 },
-  rowSub: { marginTop: 3, fontSize: 13, fontWeight: '500', lineHeight: 18 },
+  rowTitle: { fontSize: 15, fontWeight: '600', letterSpacing: -0.15 },
+  rowSub: { marginTop: 2, fontSize: 12, fontWeight: '500', lineHeight: 17 },
   helpInCardTitle: {
-    fontSize: 15,
-    fontWeight: '800',
-    paddingHorizontal: 14,
-    paddingTop: 12,
+    fontSize: 14,
+    fontWeight: '600',
+    paddingHorizontal: 12,
+    paddingTop: 10,
     paddingBottom: 4,
-    letterSpacing: -0.2,
+    letterSpacing: -0.15,
   },
 });

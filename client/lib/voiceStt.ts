@@ -98,12 +98,12 @@ async function transcribeFileUri(
   });
 }
 
-export async function transcribeVoicePayload(payload: VoiceCapturePayload): Promise<string | null> {
+/** On-device STT from a local `file:` / `content:` URI (iOS / Android). Web returns null. */
+export async function transcribeFromLocalFileUri(fileUri: string): Promise<string | null> {
   if (Platform.OS === 'web') return null;
-  if (!('fileUri' in payload)) return null;
   const speechModule = getSpeechModule();
   if (!speechModule) return null;
-  const uri = payload.fileUri?.trim();
+  const uri = fileUri.trim();
   if (!uri) return null;
   if (typeof speechModule.isRecognitionAvailable === 'function') {
     if (!speechModule.isRecognitionAvailable()) return null;
@@ -115,4 +115,12 @@ export async function transcribeVoicePayload(payload: VoiceCapturePayload): Prom
     return null;
   }
   return transcribeFileUri(uri, speechModule);
+}
+
+export async function transcribeVoicePayload(payload: VoiceCapturePayload): Promise<string | null> {
+  if (Platform.OS === 'web') return null;
+  if (!('fileUri' in payload)) return null;
+  const uri = payload.fileUri?.trim();
+  if (!uri) return null;
+  return transcribeFromLocalFileUri(uri);
 }

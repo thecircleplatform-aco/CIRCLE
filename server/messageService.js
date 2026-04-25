@@ -994,7 +994,8 @@ async function summarizeUserStorageInChat({ userId, chatId }) {
 }
 
 async function listUserSentMedia({ userId, kind = 'image', limit = 100 }) {
-  const mediaType = kind === 'video' ? 'video' : 'image';
+  const k = String(kind || '').toLowerCase();
+  const mediaType = k === 'video' ? 'video' : k === 'voice' ? 'voice' : 'image';
   const lim = Math.min(200, Math.max(1, Number(limit) || 100));
   const rows = await many(
     `SELECT id, chat_id, media_url, thumbnail_url, width, height, created_at
@@ -1020,6 +1021,22 @@ async function listUserSentMedia({ userId, kind = 'image', limit = 100 }) {
       kind: mediaType,
     };
   });
+}
+
+async function bulkPermanentlyDeleteUserMedia({ userId, messageIds }) {
+  const raw = Array.isArray(messageIds) ? messageIds : [];
+  const ids = [...new Set(raw.map((x) => String(x || '').trim()).filter(Boolean))].slice(0, 80);
+  const deleted = [];
+  const errors = [];
+  for (const messageId of ids) {
+    try {
+      await permanentlyDeleteUserMedia({ userId, messageId });
+      deleted.push(messageId);
+    } catch (e) {
+      errors.push({ messageId, code: e && e.code ? String(e.code) : 'UNKNOWN' });
+    }
+  }
+  return { deleted, errors };
 }
 
 /** Same field shape as drops `mapRow` for imageUrl/videoUrl + createdAt (profile "Shared Media" strip). */
@@ -1095,7 +1112,7 @@ async function permanentlyDeleteUserMedia({ userId, messageId }) {
     err.code = 'NOT_FOUND';
     throw err;
   }
-  if (row.sender_id !== userId) {
+  if (String(row.sender_id || '').trim() !== String(userId || '').trim()) {
     const err = new Error('FORBIDDEN');
     err.code = 'FORBIDDEN';
     throw err;
@@ -1110,6 +1127,37 @@ async function permanentlyDeleteUserMedia({ userId, messageId }) {
   }
   await q('DELETE FROM messages WHERE id = ?', [messageId]);
   return { ok: true };
+}
+
+async function updateVoiceMessageTranscript({ chatId, messageId, userId, voiceTranscript }) {
+  if (!(await isMember(userId, chatId))) {
+    const err = new Error('FORBIDDEN');
+    err.code = 'FORBIDDEN';
+    throw err;
+  }
+  const row = nRow(
+    await one(`SELECT * FROM messages WHERE id = ? AND chat_id = ? AND deleted_at IS NULL`, [
+      messageId,
+      chatId,
+    ])
+  );
+  if (!row || row.type !== 'voice') {
+    const err = new Error('NOT_FOUND');
+    err.code = 'NOT_FOUND';
+    throw err;
+  }
+  const tr =
+    typeof voiceTranscript === 'string'
+      ? voiceTranscript.replace(/\s+/g, ' ').trim().slice(0, 4000)
+      : '';
+  await q(`UPDATE messages SET voice_transcript = ? WHERE id = ? AND chat_id = ?`, [
+    tr || null,
+    messageId,
+    chatId,
+  ]);
+  const updated = nRow(await one('SELECT * FROM messages WHERE id = ?', [messageId]));
+  const overlay = await dmPrefsService.effectiveDisableSharing(chatId);
+  return await rowToPayload(updated, overlay, userId);
 }
 
 async function setGhostMessagePublic({ chatId, messageId, userId, ghostPublic }) {
@@ -1221,12 +1269,14 @@ module.exports = {
   rowToPayload,
   deleteMessageForEveryone,
   setGhostMessagePublic,
+  updateVoiceMessageTranscript,
   emitReceiveMessageToChatSockets,
   listUserSentMedia,
   listOwnSentMessageMediaForProfile,
   listDmSharedMediaBetweenUsers,
   summarizeUserStorageInChat,
   permanentlyDeleteUserMedia,
+  bulkPermanentlyDeleteUserMedia,
   cleanupExpiredMessages,
   MESSAGE_RETENTION_MS,
 };

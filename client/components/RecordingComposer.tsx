@@ -1,10 +1,10 @@
-import { Pause, Play, Send, Square, Trash2, Lock } from 'lucide-react-native';
+import { Lock, Pause, Play, Send, Square, Trash2 } from 'lucide-react-native';
 import React, { useMemo } from 'react';
 import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 
+import { useShellTheme } from '../contexts/ShellThemeContext';
 import type { VoiceRecorderControls } from '../hooks/useVoiceRecorder';
-import { VOICE_MAX_DURATION_MS } from '../lib/voiceRecorderConfig';
 import { WaveformVisualizer } from './WaveformVisualizer';
 
 function formatTimer(ms: number) {
@@ -19,6 +19,7 @@ type Props = {
 };
 
 export function RecordingComposer({ voice }: Props) {
+  const { theme } = useShellTheme();
   const {
     phase,
     durationMs,
@@ -61,42 +62,80 @@ export function RecordingComposer({ voice }: Props) {
   const showReview = phase === 'recording' || phase === 'paused';
   const showPreview = phase === 'preview';
 
+  const warnBorder = theme.mode === 'light' ? 'rgba(220, 38, 38, 0.45)' : 'rgba(248, 113, 113, 0.5)';
+  const warnBg = theme.mode === 'light' ? '#fffbeb' : 'rgba(127, 29, 29, 0.22)';
+  const cancelBorder = theme.mode === 'light' ? 'rgba(220, 38, 38, 0.65)' : 'rgba(248, 113, 113, 0.55)';
+  const cancelBg = theme.mode === 'light' ? '#fef2f2' : 'rgba(127, 29, 29, 0.28)';
+  const lockTint = theme.mode === 'light' ? '#1e40af' : theme.accent;
+
   return (
     <GestureDetector gesture={pan}>
       <View
         style={[
           styles.shell,
-          nearLimit && styles.shellWarn,
-          slideCancel && styles.shellCancel,
+          {
+            backgroundColor: theme.elevated,
+            borderColor: theme.border,
+            ...(Platform.OS === 'web'
+              ? {
+                  boxShadow:
+                    theme.mode === 'light'
+                      ? '0 2px 14px rgba(94, 92, 230, 0.08)'
+                      : '0 4px 20px rgba(0, 0, 0, 0.35)',
+                }
+              : {
+                  shadowColor: '#5E5CE6',
+                  shadowOpacity: theme.mode === 'light' ? 0.12 : 0.2,
+                  shadowRadius: 10,
+                  shadowOffset: { width: 0, height: 3 },
+                  elevation: 4,
+                }),
+          },
+          nearLimit && { borderColor: warnBorder, backgroundColor: warnBg },
+          slideCancel && { borderColor: cancelBorder, backgroundColor: cancelBg },
         ]}
       >
         {locked ? (
           <View style={styles.lockRow}>
-            <Lock color="#5E5CE6" size={14} strokeWidth={2.2} />
-            <Text style={styles.lockText}>Hands-free — finish with Stop or Send</Text>
+            <Lock color={theme.accent} size={14} strokeWidth={2.2} />
+            <Text style={[styles.lockText, { color: lockTint }]}>Hands-free — tap Stop or Send when finished</Text>
           </View>
         ) : null}
         {slideCancel && (phase === 'recording' || phase === 'paused') ? (
-          <Text style={styles.cancelHint}>Release to cancel</Text>
+          <Text style={[styles.cancelHint, { color: theme.errorText }]}>Release to cancel</Text>
         ) : null}
         <View style={styles.row}>
           <Pressable
             accessibilityLabel="Delete recording"
             onPress={() => void discardSession()}
-            style={({ pressed }) => [styles.iconBtn, pressed && styles.pressed]}
+            style={({ pressed }) => [
+              styles.iconBtn,
+              { backgroundColor: theme.surface2 },
+              pressed && styles.pressed,
+            ]}
           >
-            <Trash2 color="#b91c1c" size={22} strokeWidth={2} />
+            <Trash2 color={theme.errorText} size={22} strokeWidth={2} />
           </Pressable>
 
           <View style={styles.center}>
             <Text
-              style={[styles.timer, nearLimit && styles.timerWarn]}
+              style={[
+                styles.timer,
+                { color: theme.accent },
+                nearLimit && { color: theme.mode === 'light' ? '#b45309' : '#fbbf24' },
+              ]}
               numberOfLines={1}
             >
               {formatTimer(durationMs)}
               {nearLimit ? ` · ${Math.ceil(remainingMs / 1000)}s` : ''}
             </Text>
-            <WaveformVisualizer levels={waveformLevels} barCount={26} />
+            <WaveformVisualizer
+              levels={waveformLevels}
+              barCount={20}
+              height={22}
+              presentation="dots"
+              variant="incoming"
+            />
           </View>
 
           {showReview ? (
@@ -105,26 +144,38 @@ export function RecordingComposer({ voice }: Props) {
                 <Pressable
                   accessibilityLabel="Pause recording"
                   onPress={() => void pauseEngine()}
-                  style={({ pressed }) => [styles.iconBtn, pressed && styles.pressed]}
+                  style={({ pressed }) => [
+                    styles.iconBtn,
+                    { backgroundColor: theme.surface2 },
+                    pressed && styles.pressed,
+                  ]}
                 >
-                  <Pause color="#0f172a" size={22} strokeWidth={2} />
+                  <Pause color={theme.text} size={22} strokeWidth={2} />
                 </Pressable>
               ) : null}
               {canPause && phase === 'paused' ? (
                 <Pressable
                   accessibilityLabel="Resume recording"
                   onPress={() => void resumeEngine()}
-                  style={({ pressed }) => [styles.iconBtn, pressed && styles.pressed]}
+                  style={({ pressed }) => [
+                    styles.iconBtn,
+                    { backgroundColor: theme.surface2 },
+                    pressed && styles.pressed,
+                  ]}
                 >
-                  <Play color="#0f172a" size={22} strokeWidth={2} />
+                  <Play color={theme.text} size={22} strokeWidth={2} />
                 </Pressable>
               ) : null}
               <Pressable
                 accessibilityLabel="Stop and review"
                 onPress={() => void stopToPreview()}
-                style={({ pressed }) => [styles.iconBtn, styles.stopBtn, pressed && styles.pressed]}
+                style={({ pressed }) => [
+                  styles.iconBtn,
+                  { backgroundColor: theme.text },
+                  pressed && styles.pressed,
+                ]}
               >
-                <Square color="#ffffff" size={18} fill="#ffffff" strokeWidth={0} />
+                <Square color={theme.accentFg} size={18} fill={theme.accentFg} strokeWidth={0} />
               </Pressable>
             </View>
           ) : null}
@@ -133,17 +184,21 @@ export function RecordingComposer({ voice }: Props) {
             <Pressable
               accessibilityLabel="Send voice message"
               onPress={() => void sendFromPreview()}
-              style={({ pressed }) => [styles.sendBtn, pressed && styles.pressed]}
+              style={({ pressed }) => [
+                styles.sendBtn,
+                { backgroundColor: theme.accent },
+                pressed && styles.pressed,
+              ]}
             >
-              <Send color="#ffffff" size={20} strokeWidth={2.2} />
+              <Send color={theme.accentFg} size={20} strokeWidth={2.2} />
             </Pressable>
           ) : null}
         </View>
-        {Platform.OS === 'web' ? (
-          <Text style={styles.webHint}>Swipe left on the bar to cancel · swipe up to lock hands-free</Text>
-        ) : (
-          <Text style={styles.webHint}>Slide left to cancel · slide up to lock</Text>
-        )}
+        <Text style={[styles.hint, { color: theme.textMuted }]}>
+          {Platform.OS === 'web'
+            ? 'Drag left on the bar to discard · drag up to lock hands-free'
+            : 'Slide left to discard · slide up to lock hands-free'}
+        </Text>
       </View>
     </GestureDetector>
   );
@@ -154,46 +209,27 @@ const styles = StyleSheet.create({
     marginHorizontal: 10,
     marginTop: 4,
     marginBottom: 6,
-    paddingVertical: 10,
+    paddingVertical: 8,
     paddingHorizontal: 10,
-    borderRadius: 10,
-    backgroundColor: '#ffffff',
+    borderRadius: 14,
     borderWidth: StyleSheet.hairlineWidth,
-    borderColor: 'rgba(15, 23, 42, 0.08)',
-    ...(Platform.OS === 'web'
-      ? { boxShadow: '0px 2px 12px rgba(15, 23, 42, 0.08)' }
-      : {
-          shadowColor: '#000',
-          shadowOpacity: 0.08,
-          shadowRadius: 8,
-          shadowOffset: { width: 0, height: 2 },
-          elevation: 3,
-        }),
-  },
-  shellWarn: {
-    borderColor: 'rgba(220, 38, 38, 0.45)',
-    backgroundColor: '#fffbeb',
-  },
-  shellCancel: {
-    borderColor: 'rgba(220, 38, 38, 0.65)',
-    backgroundColor: '#fef2f2',
   },
   lockRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
-    marginBottom: 6,
+    gap: 8,
+    marginBottom: 8,
   },
   lockText: {
+    flex: 1,
     fontSize: 12,
     fontWeight: '600',
-    color: '#1e40af',
+    lineHeight: 16,
   },
   cancelHint: {
     fontSize: 12,
     fontWeight: '700',
-    color: '#b91c1c',
-    marginBottom: 6,
+    marginBottom: 8,
     textAlign: 'center',
   },
   row: {
@@ -204,32 +240,25 @@ const styles = StyleSheet.create({
   center: {
     flex: 1,
     minWidth: 0,
-    gap: 4,
+    gap: 3,
   },
   timer: {
-    fontSize: 14,
+    fontSize: 13,
     fontWeight: '800',
-    color: '#0f172a',
     fontVariant: ['tabular-nums'],
-  },
-  timerWarn: {
-    color: '#b45309',
+    letterSpacing: -0.2,
   },
   actions: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 4,
+    gap: 6,
   },
   iconBtn: {
     width: 42,
     height: 42,
-    borderRadius: 10,
+    borderRadius: 12,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: '#f1f5f9',
-  },
-  stopBtn: {
-    backgroundColor: '#0f172a',
   },
   sendBtn: {
     width: 46,
@@ -237,15 +266,16 @@ const styles = StyleSheet.create({
     borderRadius: 23,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: '#5E5CE6',
   },
   pressed: {
     opacity: 0.82,
   },
-  webHint: {
-    marginTop: 8,
+  hint: {
+    marginTop: 6,
     fontSize: 11,
-    color: '#94a3b8',
+    fontWeight: '600',
     textAlign: 'center',
+    lineHeight: 14,
+    letterSpacing: 0.15,
   },
 });

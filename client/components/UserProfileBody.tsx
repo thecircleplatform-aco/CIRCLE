@@ -2,18 +2,20 @@ import * as Clipboard from 'expo-clipboard';
 import {
   Bell,
   BellOff,
+  ChevronDown,
+  ChevronUp,
   MessageCircle,
   MoreHorizontal,
   Phone,
-  QrCode,
   UserPlus,
   Video,
 } from 'lucide-react-native';
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
   Image,
+  Modal,
   Platform,
   Pressable,
   ScrollView,
@@ -27,6 +29,7 @@ import { UserProfileOverflowMenu } from './UserProfileOverflowMenu';
 
 import {
   blockUserApi,
+  fetchUserProfileFollowsApi,
   fetchDmPrefsApi,
   fetchUserProfileDropsApi,
   fetchUserPublicProfileApi,
@@ -34,11 +37,12 @@ import {
   postDmGiftApi,
   postDmPrefsApi,
   postDmSecretChatApi,
+  type ProfileFollowUser,
   type PublicUserProfile,
 } from '../lib/circleSpacesApi';
 import { hasRealtimeVoiceWorkerUrl } from '../lib/realtimeVoiceApi';
 import { circleApiBaseUrl } from '../lib/circleApiEnv';
-import { setCircleCreatorApi } from '../lib/dropsApi';
+import { mapDropPost, setCircleCreatorApi, type DropPost } from '../lib/dropsApi';
 import {
   getDmAutoDeletePref,
   getDisableSharingPref,
@@ -69,17 +73,58 @@ export type UserProfileBodyProps = {
   onOpenEditContact?: (userId: string) => void;
 };
 
-const AV = 100;
-
-function formatJoinedLine(profile: PublicUserProfile): string | null {
-  if (profile.joinedAt <= 0) return null;
-  const d = new Date(profile.joinedAt);
-  return `joined ${d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })}`;
+function asDropRow(raw: unknown): Record<string, unknown> {
+  return raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
 }
+
+/** Image / poster URL for profile strip (column + payload fallbacks). */
+function profileDropPosterUri(post: DropPost): string {
+  const direct = post.imageUrl?.trim();
+  if (direct) return direct;
+  const p = post.payload;
+  if (!p || typeof p !== 'object') return '';
+  const rec = p as Record<string, unknown>;
+  const scalarKeys = [
+    'thumbnailUrl',
+    'posterUrl',
+    'previewUrl',
+    'coverUrl',
+    'thumbUrl',
+    'heroImage',
+    'ogImage',
+    'imageUrl',
+  ] as const;
+  for (const k of scalarKeys) {
+    const v = rec[k];
+    if (typeof v === 'string' && v.trim()) return v.trim();
+  }
+  const urls = rec.imageUrls;
+  if (Array.isArray(urls)) {
+    for (const u of urls) {
+      if (typeof u === 'string' && u.trim()) return u.trim();
+    }
+  }
+  const imgs = rec.images;
+  if (Array.isArray(imgs)) {
+    for (const u of imgs) {
+      if (typeof u === 'string' && u.trim()) return u.trim();
+      if (u && typeof u === 'object' && typeof (u as { url?: unknown }).url === 'string') {
+        const s = String((u as { url: string }).url).trim();
+        if (s) return s;
+      }
+    }
+  }
+  return '';
+}
+
+/** Avatar diameter in the profile hero (kept moderate for dense, professional layout). */
+const AV = 88;
+/** Pull avatar up over the cover by this many pixels (single overlap; avoids stacked negative margins on web). */
+const AVATAR_OVERLAP = Math.round(AV * 0.41);
 
 /**
  * Shared profile content (load + layout) for {@link UserProfileModal} and {@link UserProfileScreen}.
- * Flat “Telegram-style” layout: avatar, status, four actions, username card, Circle me CTA, shared media.
+ * Flat “Telegram-style” layout: avatar, last-seen status with chevron to reveal Circle / Message / Mute / Call / Video, shared media. Account share / QR opens from the display name when wired.
  */
 export function UserProfileBody({
   sessionUserId,
@@ -100,10 +145,16 @@ export function UserProfileBody({
   const [openingDm, setOpeningDm] = useState(false);
   const [drops, setDrops] = useState<unknown[]>([]);
   const [dropsLoading, setDropsLoading] = useState(false);
-  const [dropsLoaded, setDropsLoaded] = useState(false);
   const [dropsError, setDropsError] = useState<string | null>(null);
   const [circleBusy, setCircleBusy] = useState(false);
   const [overflowMenuVisible, setOverflowMenuVisible] = useState(false);
+  /** Peer profile: Circle / Message / … bar starts collapsed; chevron in the status row expands it. */
+  const [peerActionsOpen, setPeerActionsOpen] = useState(false);
+  const [followsOpen, setFollowsOpen] = useState(false);
+  const [followsMode, setFollowsMode] = useState<'following' | 'followers'>('following');
+  const [followRows, setFollowRows] = useState<ProfileFollowUser[]>([]);
+  const [followsLoading, setFollowsLoading] = useState(false);
+  const [followsErr, setFollowsErr] = useState<string | null>(null);
 
   type ProfileCircleUpdatedPayload = {
     actorUserId: string;
@@ -146,7 +197,6 @@ export function UserProfileBody({
       setLoading(true);
       setErr(null);
       setProfile(null);
-      setDropsLoaded(false);
       setDrops([]);
       setDropsError(null);
       try {
@@ -164,6 +214,10 @@ export function UserProfileBody({
       cancelled = true;
     };
   }, [sessionUserId, targetUserId]);
+
+  useEffect(() => {
+    setPeerActionsOpen(false);
+  }, [targetUserId]);
 
   useEffect(() => {
     if (!sessionUserId || !targetUserId || !profile || profile.isSelf) return;
@@ -184,34 +238,36 @@ export function UserProfileBody({
   }, [sessionUserId, targetUserId, profile]);
 
   useEffect(() => {
-    if (!sessionUserId || !targetUserId || dropsLoaded) return;
-    let cancelled = false;
-    (async () => {
-      setDropsLoading(true);
+    if (!sessionUserId || !targetUserId) {
+      setDrops([]);
+      setDropsLoading(false);
       setDropsError(null);
+      return;
+    }
+    let cancelled = false;
+    setDrops([]);
+    setDropsLoading(true);
+    setDropsError(null);
+    void (async () => {
       try {
-        const items = await fetchUserProfileDropsApi(sessionUserId, targetUserId, 30);
+        const items = await fetchUserProfileDropsApi(sessionUserId, targetUserId, 72);
         if (!cancelled) {
           setDrops(items);
-          setDropsLoaded(true);
           setDropsError(null);
         }
       } catch {
         if (!cancelled) {
           setDrops([]);
-          setDropsLoaded(true);
-          setDropsError('Could not load shared media. You can try again later.');
+          setDropsError('Could not load drops. You can try again later.');
         }
       } finally {
-        // Always clear loading. Listing `dropsLoading` in the deps caused a re-run + cleanup
-        // as soon as this became true, cancelling the in-flight request and skipping this when cancelled.
-        setDropsLoading(false);
+        if (!cancelled) setDropsLoading(false);
       }
     })();
     return () => {
       cancelled = true;
     };
-  }, [sessionUserId, targetUserId, dropsLoaded]);
+  }, [sessionUserId, targetUserId]);
 
   useEffect(() => {
     if (!sessionUserId || !targetUserId) return;
@@ -405,13 +461,6 @@ export function UserProfileBody({
     };
   }, [overflowMenuOpenRef, profile, sessionUserId, targetUserId, openOverflowEntry]);
 
-  const mediaDrops = useMemo(() => {
-    return drops.filter((row) => {
-      const r = row as Record<string, unknown>;
-      return Boolean(r.imageUrl || r.videoUrl);
-    });
-  }, [drops]);
-
   const onToggleDmMute = useCallback(() => {
     if (!targetUserId) return;
     toggleMute('private', `dm:${targetUserId}`);
@@ -455,6 +504,36 @@ export function UserProfileBody({
       displayName: profile.displayName || 'Circle member',
     });
   }, [onInviteVoiceCall, targetUserId, profile]);
+
+  const openFollows = useCallback((mode: 'following' | 'followers') => {
+    setFollowsMode(mode);
+    setFollowsOpen(true);
+  }, []);
+
+  useEffect(() => {
+    const uid = sessionUserId?.trim();
+    const tid = targetUserId?.trim();
+    if (!followsOpen || !uid || !tid) return;
+    let cancelled = false;
+    setFollowsLoading(true);
+    setFollowsErr(null);
+    void (async () => {
+      try {
+        const rows = await fetchUserProfileFollowsApi(uid, tid, { mode: followsMode, limit: 80 });
+        if (!cancelled) setFollowRows(rows);
+      } catch (e) {
+        if (!cancelled) {
+          setFollowRows([]);
+          setFollowsErr(e instanceof Error ? e.message : String(e));
+        }
+      } finally {
+        if (!cancelled) setFollowsLoading(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [followsOpen, followsMode, sessionUserId, targetUserId]);
 
   const openReportFlow = useCallback(() => {
     if (!targetUserId) return;
@@ -609,24 +688,14 @@ export function UserProfileBody({
   }, []);
 
   const presence = profile ? presenceFromActivity(profile.activity, Date.now()) : { online: false, label: null as string | null };
-  const joinedLine = profile ? formatJoinedLine(profile) : null;
-  const statusSubtitle = useMemo(() => {
-    if (!profile) return '';
-    if (profile.isSelf) {
-      return joinedLine || 'You';
-    }
-    const bits: string[] = [];
-    if (presence.label) bits.push(presence.label);
-    if (joinedLine) bits.push(joinedLine);
-    return bits.join(' · ');
-  }, [profile, presence.label, joinedLine]);
 
-  const renderSharedMedia = () => {
+  const renderPostedDrops = () => {
+    const zh = (profile?.preferredLanguage || '').toLowerCase().startsWith('zh');
     if (dropsLoading) {
       return (
         <View style={styles.mediaStripPad}>
           <ActivityIndicator color={accentText} />
-          <Text style={[styles.mediaStripStatus, { color: muted }]}>Loading shared media…</Text>
+          <Text style={[styles.mediaStripStatus, { color: muted }]}>{zh ? '加载动态中…' : 'Loading drops…'}</Text>
         </View>
       );
     }
@@ -637,12 +706,20 @@ export function UserProfileBody({
         </View>
       );
     }
-    if (!mediaDrops.length) {
+    const posts = drops
+      .map((raw) => mapDropPost(asDropRow(raw)))
+      .filter((p) => Boolean(p.id));
+    if (!posts.length) {
+      const emptyLabel = profile?.isSelf
+        ? zh
+          ? '你还没有发布过动态。'
+          : "You haven't posted any drops yet."
+        : zh
+          ? '暂无可见动态。'
+          : 'No drops to show yet.';
       return (
         <View style={styles.mediaStripPad}>
-          <Text style={[styles.mediaStripStatus, { color: muted }]}>
-            No shared photos or videos yet.
-          </Text>
+          <Text style={[styles.mediaStripStatus, { color: muted }]}>{emptyLabel}</Text>
         </View>
       );
     }
@@ -652,15 +729,71 @@ export function UserProfileBody({
         showsHorizontalScrollIndicator={false}
         contentContainerStyle={styles.mediaStripInner}
       >
-        {mediaDrops.map((row, idx) => {
-          const r = row as Record<string, unknown>;
-          const key = String(r.id ?? idx);
+        {posts.map((post) => {
+          const posterUri = profileDropPosterUri(post);
+          const videoUrl = post.videoUrl?.trim() || '';
+          const body = (post.text || post.originalText || '').trim();
+          const circleTitle = post.circleTitle?.trim() || '';
+          const postType = post.postType || 'text';
+
+          const textPreview = (() => {
+            if (body) return body.length > 140 ? `${body.slice(0, 139)}…` : body;
+            if (postType === 'poll') return zh ? '投票' : 'Poll';
+            if (postType === 'link') return zh ? '链接' : 'Link';
+            if (postType === 'carousel') return zh ? '图片集' : 'Photos';
+            if (postType === 'video') return zh ? '视频动态' : 'Video';
+            if (postType === 'question') return zh ? '提问' : 'Question';
+            return zh ? '动态' : 'Drop';
+          })();
+
           return (
-            <View key={key} style={[styles.mediaThumbWrap, { borderColor: border, backgroundColor: surface }]}>
-              {r.imageUrl ? (
-                <Image source={{ uri: String(r.imageUrl) }} style={styles.mediaThumb} resizeMode="cover" />
+            <View key={post.id} style={[styles.mediaThumbWrap, { borderColor: border, backgroundColor: surface }]}>
+              {posterUri ? (
+                <View style={styles.mediaThumb}>
+                  <Image source={{ uri: posterUri }} style={StyleSheet.absoluteFillObject} resizeMode="cover" />
+                  {videoUrl ? (
+                    <View style={styles.videoThumbOverlay} pointerEvents="none">
+                      <Video color="#ffffff" size={22} strokeWidth={2.2} />
+                    </View>
+                  ) : null}
+                </View>
+              ) : videoUrl ? (
+                <View
+                  style={[
+                    styles.mediaThumb,
+                    styles.dropTextThumb,
+                    { backgroundColor: darkMode ? '#1e293b' : '#f1f5f9' },
+                  ]}
+                >
+                  <View style={styles.videoStripBadge} pointerEvents="none">
+                    <Video color={accentText} size={16} strokeWidth={2.2} />
+                  </View>
+                  <Text style={[styles.dropThumbText, { color: text }]} numberOfLines={4}>
+                    {textPreview}
+                  </Text>
+                  {circleTitle ? (
+                    <Text style={[styles.dropThumbCircle, { color: muted }]} numberOfLines={1}>
+                      {circleTitle}
+                    </Text>
+                  ) : null}
+                </View>
               ) : (
-                <View style={[styles.mediaThumb, { backgroundColor: darkMode ? '#334155' : '#e2e8f0' }]} />
+                <View
+                  style={[
+                    styles.mediaThumb,
+                    styles.dropTextThumb,
+                    { backgroundColor: darkMode ? '#1e293b' : '#f1f5f9' },
+                  ]}
+                >
+                  <Text style={[styles.dropThumbText, { color: text }]} numberOfLines={4}>
+                    {textPreview}
+                  </Text>
+                  {circleTitle ? (
+                    <Text style={[styles.dropThumbCircle, { color: muted }]} numberOfLines={1}>
+                      {circleTitle}
+                    </Text>
+                  ) : null}
+                </View>
               )}
             </View>
           );
@@ -672,6 +805,7 @@ export function UserProfileBody({
   return (
     <>
     <ScrollView
+      style={styles.scrollFlex}
       keyboardShouldPersistTaps="handled"
       contentContainerStyle={[styles.scrollBody, { backgroundColor: bg }]}
       showsVerticalScrollIndicator={false}
@@ -716,7 +850,7 @@ export function UserProfileBody({
                 />
               )}
             </View>
-            <View style={styles.avatarRing}>
+            <View style={[styles.avatarRing, { marginTop: -AVATAR_OVERLAP }]}>
               {profile.avatarUrl?.trim() ? (
                 <Image source={{ uri: profile.avatarUrl.trim() }} style={styles.avatarImgOnCover} />
               ) : (
@@ -730,187 +864,186 @@ export function UserProfileBody({
                 <View style={[styles.avatarOnlineDot, { borderColor: bg, backgroundColor: '#22c55e' }]} />
               ) : null}
             </View>
-            <Text style={[styles.displayName, { color: text }]} numberOfLines={2}>
-              {profile.displayName}
-            </Text>
+            {onOpenAccountShare && targetUserId ? (
+              <Pressable
+                onPress={onOpenShareOrCopy}
+                style={({ pressed }) => [pressed && { opacity: 0.88 }]}
+                accessibilityRole="button"
+                accessibilityLabel="Profile link and QR code"
+              >
+                <Text style={[styles.displayName, { color: text }]} numberOfLines={2}>
+                  {profile.displayName}
+                </Text>
+              </Pressable>
+            ) : (
+              <Text style={[styles.displayName, { color: text }]} numberOfLines={2}>
+                {profile.displayName}
+              </Text>
+            )}
             {profile.stats ? (
               <View style={styles.followCountsRow}>
-                <View style={styles.followCountItem}>
+                <Pressable
+                  style={styles.followCountItem}
+                  onPress={() => openFollows('following')}
+                  accessibilityRole="button"
+                  accessibilityLabel="Open circling list"
+                >
                   <Text style={[styles.followCountValue, { color: text }]}>
                     {Math.max(0, Math.floor(Number(profile.stats.followingCount || 0)))}
                   </Text>
                   <Text style={[styles.followCountLabel, { color: muted }]}>Circling</Text>
-                </View>
+                </Pressable>
                 <View style={[styles.followCountDivider, { backgroundColor: border }]} />
-                <View style={styles.followCountItem}>
+                <Pressable
+                  style={styles.followCountItem}
+                  onPress={() => openFollows('followers')}
+                  accessibilityRole="button"
+                  accessibilityLabel="Open circled by list"
+                >
                   <Text style={[styles.followCountValue, { color: text }]}>
                     {Math.max(0, Math.floor(Number(profile.stats.followersCount || 0)))}
                   </Text>
                   <Text style={[styles.followCountLabel, { color: muted }]}>Circled By</Text>
-                </View>
+                </Pressable>
               </View>
             ) : null}
             {profile.isSelf ? (
-              joinedLine ? (
-                <View style={styles.statusRow}>
-                  <Text style={[styles.statusLeft, { color: muted }]} numberOfLines={2}>
-                    You
-                  </Text>
-                  <Text style={[styles.statusRight, { color: muted }]} numberOfLines={2}>
-                    {joinedLine}
-                  </Text>
-                </View>
-              ) : (
-                <Text style={[styles.statusLineSingle, { color: muted }]} numberOfLines={2}>
-                  You
-                </Text>
-              )
-            ) : presence.label ? (
-              <View style={styles.statusRow}>
-                <Text
-                  style={[
-                    styles.statusLeft,
-                    {
-                      color: presence.online ? (darkMode ? '#86efac' : '#15803d') : muted,
-                      fontWeight: presence.online ? '700' : '500',
-                    },
-                  ]}
-                  numberOfLines={2}
-                >
-                  {presence.label}
-                </Text>
-                {joinedLine ? (
-                  <Text style={[styles.statusRight, { color: muted }]} numberOfLines={2}>
-                    {joinedLine}
-                  </Text>
-                ) : null}
-              </View>
-            ) : joinedLine ? (
               <Text style={[styles.statusLineSingle, { color: muted }]} numberOfLines={2}>
-                {joinedLine}
+                <Text style={{ fontWeight: '600', color: text }}>You</Text>
               </Text>
             ) : (
-              <Text style={[styles.statusLineSingle, { color: muted }]} numberOfLines={2}>
-                Circle member
-              </Text>
+              <View style={styles.statusRowWithChevron}>
+                <Text
+                  style={[styles.statusLineInRow, { color: muted, textAlign: 'center' }]}
+                  numberOfLines={2}
+                  accessibilityLabel={
+                    presence.label
+                      ? presence.label
+                      : 'Circle member. Use the chevron to show contact actions.'
+                  }
+                >
+                  {presence.label ? (
+                    <Text
+                      style={{
+                        color: presence.online ? (darkMode ? '#86efac' : '#15803d') : muted,
+                        fontWeight: presence.online ? '600' : '500',
+                      }}
+                    >
+                      {presence.label}
+                    </Text>
+                  ) : (
+                    <Text style={{ color: muted, fontWeight: '500' }}>Circle member</Text>
+                  )}
+                </Text>
+                <Pressable
+                  onPress={() => setPeerActionsOpen((o) => !o)}
+                  style={({ pressed }) => [styles.statusChevronBtn, { opacity: pressed ? 0.72 : 1 }]}
+                  hitSlop={10}
+                  accessibilityRole="button"
+                  accessibilityLabel={peerActionsOpen ? 'Hide contact actions' : 'Show contact actions'}
+                  accessibilityState={{ expanded: peerActionsOpen }}
+                >
+                  {peerActionsOpen ? (
+                    <ChevronUp size={18} color={muted} strokeWidth={2} />
+                  ) : (
+                    <ChevronDown size={18} color={muted} strokeWidth={2} />
+                  )}
+                </Pressable>
+              </View>
             )}
           </View>
 
-          {!profile.isSelf ? (
-            <View style={styles.actionsRow}>
+          {!profile.isSelf && peerActionsOpen ? (
+            <View style={[styles.actionBar, { borderColor: border, backgroundColor: surface }]}>
+              <Pressable
+                onPress={() => void onToggleCircle()}
+                disabled={circleBusy}
+                accessibilityRole="button"
+                accessibilityLabel={profile.isFollowing ? 'Uncircle me' : 'Circle me'}
+                style={({ pressed }) => [
+                  styles.actionBarCell,
+                  {
+                    opacity: circleBusy ? 0.65 : pressed ? 0.88 : 1,
+                  },
+                  profile.isFollowing ? { backgroundColor: accentSoft } : null,
+                ]}
+              >
+                {circleBusy ? (
+                  <ActivityIndicator color={iconStroke} size="small" />
+                ) : (
+                  <>
+                    <UserPlus
+                      size={18}
+                      color={profile.isFollowing ? iconStroke : accentText}
+                      strokeWidth={2}
+                    />
+                    <Text style={[styles.actionLabel, { color: text }]}>
+                      {profile.isFollowing ? 'Uncircle' : 'Circle'}
+                    </Text>
+                  </>
+                )}
+              </Pressable>
+              <View style={[styles.actionBarVsep, { backgroundColor: border }]} />
               <Pressable
                 onPress={() => void onMessage()}
                 disabled={openingDm || !onOpenDirectMessage}
                 style={({ pressed }) => [
-                  styles.actionTile,
+                  styles.actionBarCell,
                   {
-                    borderColor: border,
-                    backgroundColor: surface,
-                    opacity: openingDm ? 0.65 : pressed ? 0.92 : !onOpenDirectMessage ? 0.45 : 1,
+                    opacity: openingDm ? 0.65 : pressed ? 0.88 : !onOpenDirectMessage ? 0.45 : 1,
                   },
                 ]}
               >
                 {openingDm ? (
-                  <ActivityIndicator color={iconStroke} />
+                  <ActivityIndicator color={iconStroke} size="small" />
                 ) : (
                   <>
-                    <MessageCircle size={22} color={iconStroke} strokeWidth={2} />
+                    <MessageCircle size={18} color={iconStroke} strokeWidth={2} />
                     <Text style={[styles.actionLabel, { color: text }]}>Message</Text>
                   </>
                 )}
               </Pressable>
+              <View style={[styles.actionBarVsep, { backgroundColor: border }]} />
               <Pressable
                 onPress={onToggleDmMute}
                 style={({ pressed }) => [
-                  styles.actionTile,
-                  {
-                    borderColor: border,
-                    backgroundColor: surface,
-                    opacity: pressed ? 0.92 : 1,
-                  },
-                  isDmMuted && { borderColor: accentText, backgroundColor: accentSoft },
+                  styles.actionBarCell,
+                  { opacity: pressed ? 0.88 : 1 },
+                  isDmMuted && { backgroundColor: accentSoft },
                 ]}
               >
                 {isDmMuted ? (
-                  <BellOff size={22} color={iconStroke} strokeWidth={2} />
+                  <BellOff size={18} color={iconStroke} strokeWidth={2} />
                 ) : (
-                  <Bell size={22} color={iconStroke} strokeWidth={2} />
+                  <Bell size={18} color={iconStroke} strokeWidth={2} />
                 )}
                 <Text style={[styles.actionLabel, { color: text }]}>{isDmMuted ? 'Unmute' : 'Mute'}</Text>
               </Pressable>
+              <View style={[styles.actionBarVsep, { backgroundColor: border }]} />
               <Pressable
                 onPress={() => onCall()}
-                style={({ pressed }) => [
-                  styles.actionTile,
-                  { borderColor: border, backgroundColor: surface, opacity: pressed ? 0.92 : 1 },
-                ]}
+                style={({ pressed }) => [styles.actionBarCell, { opacity: pressed ? 0.88 : 1 }]}
               >
-                <Phone size={22} color={iconStroke} strokeWidth={2} />
+                <Phone size={18} color={iconStroke} strokeWidth={2} />
                 <Text style={[styles.actionLabel, { color: text }]}>Call</Text>
               </Pressable>
+              <View style={[styles.actionBarVsep, { backgroundColor: border }]} />
               <Pressable
                 onPress={() => Alert.alert('Video', 'Coming soon.')}
-                style={({ pressed }) => [
-                  styles.actionTile,
-                  { borderColor: border, backgroundColor: surface, opacity: pressed ? 0.92 : 1 },
-                ]}
+                style={({ pressed }) => [styles.actionBarCell, { opacity: pressed ? 0.88 : 1 }]}
               >
-                <Video size={22} color={iconStroke} strokeWidth={2} />
+                <Video size={18} color={iconStroke} strokeWidth={2} />
                 <Text style={[styles.actionLabel, { color: text }]}>Video</Text>
               </Pressable>
             </View>
           ) : null}
 
-          <View style={[styles.infoCard, { borderColor: border, backgroundColor: surface }]}>
-            <View style={styles.usernameRow}>
-              <View style={{ flex: 1, minWidth: 0 }}>
-                <Text style={[styles.usernameAt, { color: text }]} numberOfLines={1} selectable>
-                  @{profile.circleId?.trim() || 'circle'}
-                </Text>
-                <Text style={[styles.usernameMeta, { color: muted }]}>Username</Text>
-              </View>
-              <Pressable
-                onPress={onOpenShareOrCopy}
-                style={({ pressed }) => [styles.iconBtn, pressed && { opacity: 0.7 }]}
-                accessibilityRole="button"
-                accessibilityLabel={onOpenAccountShare ? 'Profile link and QR code' : 'Copy username'}
-              >
-                <QrCode color={iconStroke} size={24} strokeWidth={2} />
-              </Pressable>
+          <View style={styles.sharedSection}>
+            <View style={[styles.sharedPill, { backgroundColor: accentSoft }]}>
+              <Text style={[styles.sharedPillText, { color: accentText }]}>Drops</Text>
             </View>
+            {renderPostedDrops()}
           </View>
-
-          {!profile.isSelf ? (
-            <Pressable
-              onPress={() => void onToggleCircle()}
-              disabled={circleBusy}
-              accessibilityRole="button"
-              accessibilityLabel={profile.isFollowing ? 'Uncircle me' : 'Circle me'}
-              style={({ pressed }) => [
-                styles.infoCard,
-                styles.circleCtaButton,
-                {
-                  borderColor: border,
-                  backgroundColor: profile.isFollowing ? surface : accentText,
-                  opacity: circleBusy ? 0.65 : pressed ? 0.92 : 1,
-                },
-              ]}
-            >
-              <UserPlus size={22} color={profile.isFollowing ? iconStroke : '#ffffff'} strokeWidth={2} />
-              <Text style={[styles.addContactsText, { color: profile.isFollowing ? text : '#ffffff' }]}>
-                {profile.isFollowing ? 'Uncircle me' : 'Circle me'}
-              </Text>
-            </Pressable>
-          ) : null}
-
-          {dropsLoaded || dropsLoading ? (
-            <View style={styles.sharedSection}>
-              <View style={[styles.sharedPill, { backgroundColor: accentSoft }]}>
-                <Text style={[styles.sharedPillText, { color: accentText }]}>Shared Media</Text>
-              </View>
-              {renderSharedMedia()}
-            </View>
-          ) : null}
 
           {!profile.isSelf && !overflowMenuOpenRef ? (
             <Pressable
@@ -940,18 +1073,117 @@ export function UserProfileBody({
         onReportUser={() => openReportFlow()}
       />
     ) : null}
+    <Modal visible={followsOpen} transparent animationType="fade" onRequestClose={() => setFollowsOpen(false)}>
+      <View style={styles.followsModalRoot}>
+        <Pressable
+          style={styles.followsBackdrop}
+          onPress={() => setFollowsOpen(false)}
+          accessibilityLabel="Close circles list"
+        />
+        <View style={[styles.followsCard, { backgroundColor: surface, borderColor: border }]}>
+          <View style={styles.followsTabs}>
+            <Pressable
+              onPress={() => setFollowsMode('following')}
+              style={({ pressed }) => [
+                styles.followsTabBtn,
+                followsMode === 'following' && { backgroundColor: accentSoft, borderColor: accentText },
+                pressed && { opacity: 0.86 },
+              ]}
+            >
+              <Text style={[styles.followsTabText, { color: followsMode === 'following' ? accentText : muted }]}>
+                Circling
+              </Text>
+            </Pressable>
+            <Pressable
+              onPress={() => setFollowsMode('followers')}
+              style={({ pressed }) => [
+                styles.followsTabBtn,
+                followsMode === 'followers' && { backgroundColor: accentSoft, borderColor: accentText },
+                pressed && { opacity: 0.86 },
+              ]}
+            >
+              <Text style={[styles.followsTabText, { color: followsMode === 'followers' ? accentText : muted }]}>
+                Circled By
+              </Text>
+            </Pressable>
+          </View>
+          {followsLoading ? (
+            <View style={styles.followsBusy}>
+              <ActivityIndicator color={accentText} />
+            </View>
+          ) : followsErr ? (
+            <Text style={[styles.followsErr, { color: '#ef4444' }]}>{followsErr}</Text>
+          ) : followRows.length === 0 ? (
+            <Text style={[styles.followsEmpty, { color: muted }]}>No people yet.</Text>
+          ) : (
+            <ScrollView style={styles.followsList} contentContainerStyle={styles.followsListInner}>
+              {followRows.map((u) => {
+                const av = avatarStyleForGender(u.gender);
+                return (
+                  <View key={`${u.peerUserId}-${u.sinceAt}`} style={[styles.followsRow, { borderColor: border }]}>
+                    {u.avatarUrl ? (
+                      <Image source={{ uri: u.avatarUrl }} style={styles.followsAvatar} />
+                    ) : (
+                      <View style={[styles.followsAvatar, { backgroundColor: av.bg }]}>
+                        <Text style={[styles.followsAvatarText, { color: av.fg }]}>
+                          {(u.displayName.trim().slice(0, 1) || '?').toUpperCase()}
+                        </Text>
+                      </View>
+                    )}
+                    <View style={styles.followsMeta}>
+                      <Text style={[styles.followsName, { color: text }]} numberOfLines={1}>
+                        {u.displayName}
+                      </Text>
+                      <Text style={[styles.followsCircleId, { color: muted }]} numberOfLines={1}>
+                        {u.circleId || 'No Circle ID'}
+                      </Text>
+                    </View>
+                    <Pressable
+                      onPress={() => {
+                        if (!onOpenDirectMessage) return;
+                        onOpenDirectMessage(u.peerUserId);
+                        onAfterOpenDm?.();
+                        setFollowsOpen(false);
+                      }}
+                      disabled={!onOpenDirectMessage}
+                      style={({ pressed }) => [
+                        styles.followsMessageBtn,
+                        {
+                          borderColor: border,
+                          backgroundColor: accentSoft,
+                          opacity: !onOpenDirectMessage ? 0.45 : pressed ? 0.86 : 1,
+                        },
+                      ]}
+                    >
+                      <Text style={[styles.followsMessageBtnText, { color: accentText }]}>Message</Text>
+                    </Pressable>
+                  </View>
+                );
+              })}
+            </ScrollView>
+          )}
+        </View>
+      </View>
+    </Modal>
     </>
   );
 }
 
 const styles = StyleSheet.create({
+  scrollFlex: {
+    flex: 1,
+    ...Platform.select({
+      web: { minHeight: 0 } as const,
+      default: {},
+    }),
+  },
   scrollBody: {
-    paddingBottom: 32,
+    paddingBottom: 28,
     flexGrow: 1,
   },
   content: {
     paddingHorizontal: 16,
-    paddingTop: 8,
+    paddingTop: 4,
   },
   centerPad: {
     paddingVertical: 48,
@@ -971,17 +1203,19 @@ const styles = StyleSheet.create({
   },
   hero: {
     alignItems: 'center',
-    paddingBottom: 20,
+    paddingBottom: 16,
+    ...Platform.select({
+      web: { overflow: 'visible' } as const,
+      default: {},
+    }),
   },
   coverBleed: {
     alignSelf: 'stretch',
     marginHorizontal: -16,
-    marginTop: -8,
-    height: 148,
-    borderBottomLeftRadius: 22,
-    borderBottomRightRadius: 22,
+    height: 112,
+    borderBottomLeftRadius: 12,
+    borderBottomRightRadius: 12,
     overflow: 'hidden',
-    marginBottom: -46,
   },
   coverImage: {
     width: '100%',
@@ -995,9 +1229,8 @@ const styles = StyleSheet.create({
     width: AV,
     height: AV,
     borderRadius: AV / 2,
-    borderWidth: 3,
+    borderWidth: 2,
     borderColor: 'rgba(255,255,255,0.95)',
-    marginTop: 0,
     zIndex: 1,
     ...Platform.select({
       web: { boxShadow: '0 4px 14px rgba(15,23,42,0.18)' },
@@ -1016,7 +1249,7 @@ const styles = StyleSheet.create({
     borderRadius: AV / 2,
     alignItems: 'center',
     justifyContent: 'center',
-    borderWidth: 3,
+    borderWidth: 2,
     borderColor: 'rgba(255,255,255,0.95)',
     zIndex: 1,
     ...Platform.select({
@@ -1031,45 +1264,155 @@ const styles = StyleSheet.create({
     }),
   },
   avatarPhText: {
-    fontSize: 38,
-    fontWeight: '800',
+    fontSize: 32,
+    fontWeight: '700',
   },
   displayName: {
-    marginTop: 14,
-    fontSize: 22,
-    fontWeight: '800',
+    marginTop: 10,
+    fontSize: 17,
+    fontWeight: '700',
     textAlign: 'center',
     alignSelf: 'stretch',
+    letterSpacing: 0.15,
   },
   followCountsRow: {
-    marginTop: 8,
+    marginTop: 6,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 16,
+    gap: 14,
   },
   followCountItem: {
     alignItems: 'center',
-    minWidth: 84,
+    minWidth: 76,
   },
   followCountValue: {
-    fontSize: 16,
-    fontWeight: '800',
-    lineHeight: 20,
+    fontSize: 15,
+    fontWeight: '600',
+    lineHeight: 19,
   },
   followCountLabel: {
     marginTop: 2,
-    fontSize: 12,
-    fontWeight: '600',
-    lineHeight: 16,
+    fontSize: 11,
+    fontWeight: '500',
+    lineHeight: 14,
   },
   followCountDivider: {
     width: StyleSheet.hairlineWidth,
     alignSelf: 'stretch',
     opacity: 0.8,
   },
+  followsModalRoot: {
+    flex: 1,
+    justifyContent: 'center',
+    paddingHorizontal: 14,
+    paddingBottom: 18,
+  },
+  followsBackdrop: {
+    ...StyleSheet.absoluteFillObject,
+    backgroundColor: 'rgba(15, 23, 42, 0.46)',
+  },
+  followsCard: {
+    borderRadius: 12,
+    borderWidth: StyleSheet.hairlineWidth,
+    alignSelf: 'center',
+    width: '100%',
+    maxWidth: 460,
+    maxHeight: '72%',
+    overflow: 'hidden',
+  },
+  followsTabs: {
+    flexDirection: 'row',
+    gap: 8,
+    paddingHorizontal: 12,
+    paddingTop: 12,
+    paddingBottom: 8,
+  },
+  followsTabBtn: {
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: 'transparent',
+    borderRadius: 999,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+  },
+  followsTabText: {
+    fontSize: 12,
+    fontWeight: '800',
+  },
+  followsBusy: {
+    minHeight: 120,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  followsErr: {
+    fontSize: 13,
+    fontWeight: '600',
+    paddingHorizontal: 14,
+    paddingBottom: 14,
+  },
+  followsEmpty: {
+    fontSize: 13,
+    fontWeight: '600',
+    paddingHorizontal: 14,
+    paddingBottom: 14,
+  },
+  followsList: {
+    minHeight: 120,
+  },
+  followsListInner: {
+    paddingHorizontal: 10,
+    paddingBottom: 12,
+  },
+  followsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    marginBottom: 8,
+  },
+  followsAvatar: {
+    width: 34,
+    height: 34,
+    borderRadius: 10,
+    backgroundColor: '#cbd5e1',
+    overflow: 'hidden',
+  },
+  followsAvatarText: {
+    fontSize: 13,
+    fontWeight: '800',
+    textAlign: 'center',
+    lineHeight: 34,
+  },
+  followsMeta: {
+    flex: 1,
+    minWidth: 0,
+  },
+  followsName: {
+    fontSize: 14,
+    fontWeight: '700',
+  },
+  followsCircleId: {
+    marginTop: 1,
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  followsMessageBtn: {
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 999,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+  },
+  followsMessageBtnText: {
+    fontSize: 12,
+    fontWeight: '800',
+  },
   avatarRing: {
     position: 'relative',
+    zIndex: 2,
+    alignSelf: 'center',
   },
   avatarOnlineDot: {
     position: 'absolute',
@@ -1080,77 +1423,47 @@ const styles = StyleSheet.create({
     borderRadius: 6,
     borderWidth: 2,
   },
-  statusRow: {
-    alignSelf: 'stretch',
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    justifyContent: 'space-between',
-    gap: 12,
-    marginTop: 6,
-    width: '100%',
-  },
-  statusLeft: {
-    flex: 1,
-    minWidth: 0,
-    fontSize: 14,
-    fontWeight: '500',
-    textAlign: 'left',
-    lineHeight: 20,
-  },
-  statusRight: {
-    flexShrink: 0,
-    maxWidth: '50%',
-    fontSize: 14,
-    fontWeight: '500',
-    textAlign: 'right',
-    lineHeight: 20,
-  },
   statusLineSingle: {
     marginTop: 6,
-    fontSize: 14,
+    fontSize: 13,
     fontWeight: '500',
     textAlign: 'center',
-    lineHeight: 20,
+    lineHeight: 18,
     alignSelf: 'stretch',
   },
-  actionsRow: {
-    flexDirection: 'row',
-    gap: 10,
-    marginBottom: 20,
-  },
-  actionTile: {
-    flex: 1,
-    minWidth: 0,
-    alignItems: 'center',
+  statusRowWithChevron: {
+    marginTop: 6,
+    alignSelf: 'stretch',
+    position: 'relative',
+    minHeight: 20,
     justifyContent: 'center',
-    paddingVertical: 14,
-    paddingHorizontal: 4,
-    borderRadius: 10,
-    borderWidth: StyleSheet.hairlineWidth,
-    gap: 8,
-    ...Platform.select({
-      web: { boxShadow: '0 1px 3px rgba(0,0,0,0.06)' },
-      default: {
-        shadowColor: '#000',
-        shadowOffset: { width: 0, height: 1 },
-        shadowOpacity: 0.06,
-        shadowRadius: 3,
-        elevation: 2,
-      },
-    }),
   },
-  actionLabel: {
-    fontSize: 11,
-    fontWeight: '700',
+  statusLineInRow: {
+    alignSelf: 'stretch',
+    fontSize: 13,
+    fontWeight: '500',
+    lineHeight: 18,
+    paddingHorizontal: 36,
   },
-  infoCard: {
-    borderRadius: 10,
+  statusChevronBtn: {
+    position: 'absolute',
+    right: 0,
+    top: 0,
+    paddingVertical: 1,
+    paddingHorizontal: 2,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  actionBar: {
+    flexDirection: 'row',
+    alignItems: 'stretch',
+    borderRadius: 8,
     borderWidth: StyleSheet.hairlineWidth,
-    paddingHorizontal: 16,
-    paddingVertical: 14,
-    marginBottom: 12,
+    marginBottom: 14,
+    overflow: 'hidden',
+    minHeight: 52,
     ...Platform.select({
-      web: { boxShadow: '0 1px 3px rgba(0,0,0,0.05)' },
+      web: { boxShadow: '0 1px 2px rgba(15,23,42,0.06)' },
       default: {
         shadowColor: '#000',
         shadowOffset: { width: 0, height: 1 },
@@ -1160,34 +1473,24 @@ const styles = StyleSheet.create({
       },
     }),
   },
-  usernameRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
-  },
-  usernameAt: {
-    fontSize: 18,
-    fontWeight: '800',
-  },
-  usernameMeta: {
-    marginTop: 4,
-    fontSize: 13,
-    fontWeight: '500',
-  },
-  iconBtn: {
-    padding: 8,
-  },
-  circleCtaButton: {
-    flexDirection: 'row',
+  actionBarCell: {
+    flex: 1,
+    minWidth: 0,
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 12,
-    minHeight: 52,
+    paddingVertical: 8,
+    paddingHorizontal: 2,
+    gap: 3,
   },
-  addContactsText: {
-    fontSize: 16,
-    fontWeight: '700',
-    flex: 1,
+  actionBarVsep: {
+    width: StyleSheet.hairlineWidth,
+    alignSelf: 'stretch',
+    opacity: 1,
+  },
+  actionLabel: {
+    fontSize: 10,
+    fontWeight: '600',
+    letterSpacing: 0.15,
   },
   sharedSection: {
     marginTop: 8,
@@ -1228,6 +1531,33 @@ const styles = StyleSheet.create({
   mediaThumb: {
     width: 88,
     height: 96,
+    position: 'relative',
+    overflow: 'hidden',
+  },
+  videoThumbOverlay: {
+    ...StyleSheet.absoluteFillObject,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: 'rgba(15, 23, 42, 0.35)',
+  },
+  dropTextThumb: {
+    paddingHorizontal: 8,
+    paddingVertical: 8,
+    justifyContent: 'flex-start',
+  },
+  dropThumbText: {
+    fontSize: 12,
+    fontWeight: '600',
+    lineHeight: 16,
+  },
+  dropThumbCircle: {
+    marginTop: 6,
+    fontSize: 10,
+    fontWeight: '600',
+  },
+  dropThumbMeta: {
+    fontSize: 10,
+    fontWeight: '700',
   },
   inlineMore: {
     flexDirection: 'row',

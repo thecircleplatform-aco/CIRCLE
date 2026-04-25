@@ -15,6 +15,7 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import CircleCard from '../components/CircleCard';
 import { SearchHeader } from '../components/SearchHeader';
+import { CircleLiveProvider, useCircleLiveSyncDiscoverIds } from '../contexts/CircleLiveContext';
 import { discoverCirclesApi, joinCircleApi, type DiscoverCircle } from '../lib/circleSpacesApi';
 import { ensureSession } from '../lib/circleSession';
 
@@ -45,7 +46,7 @@ function DiscoverSkeletonCard({ darkMode }: { darkMode: boolean }) {
   );
 }
 
-export default function DiscoverCirclesScreen({
+function DiscoverCirclesScreenInner({
   darkMode = false,
   onOpenCircle,
   onOpenCircleInfo,
@@ -68,6 +69,9 @@ export default function DiscoverCirclesScreen({
   const [error, setError] = useState<string | null>(null);
   const [joiningId, setJoiningId] = useState<string | null>(null);
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const discoverCircleIds = useMemo(() => items.map((c) => c.circleId), [items]);
+  useCircleLiveSyncDiscoverIds(discoverCircleIds);
 
   useEffect(() => {
     if (debounceRef.current) clearTimeout(debounceRef.current);
@@ -148,7 +152,8 @@ export default function DiscoverCirclesScreen({
   const listPadding = useMemo(
     () => ({
       paddingHorizontal: 16,
-      paddingBottom: 120,
+      /** Extra space so the last card’s CTA clears the bottom tab bar on phones / PWA. */
+      paddingBottom: 168,
       maxWidth: listMaxWidth,
       alignSelf: 'center' as const,
       width: '100%' as const,
@@ -163,6 +168,7 @@ export default function DiscoverCirclesScreen({
           item={item}
           joining={joiningId === item.circleId}
           onOpen={() => void handleJoinOrOpen(item)}
+          showLiveDiscoverStats
           onInfoPress={
             onOpenCircleInfo ? () => onOpenCircleInfo(item.slug || item.circleId) : undefined
           }
@@ -230,6 +236,14 @@ export default function DiscoverCirclesScreen({
         />
       )}
     </SafeAreaView>
+  );
+}
+
+export default function DiscoverCirclesScreen(props: Props) {
+  return (
+    <CircleLiveProvider>
+      <DiscoverCirclesScreenInner {...props} />
+    </CircleLiveProvider>
   );
 }
 

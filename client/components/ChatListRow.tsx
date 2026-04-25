@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { memo, useMemo, useState } from 'react';
 import { Image, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { BellOff, Pin } from 'lucide-react-native';
 import { useShellTheme } from '../contexts/ShellThemeContext';
@@ -17,10 +17,11 @@ type Props = {
   onAvatarPress?: (id: string) => void;
   isPinned?: boolean;
   isMuted?: boolean;
-  onRequestActions?: () => void;
+  /** Long-press / web context menu — stable callback preferred (pass `id`). */
+  onRequestRowActions?: (id: string) => void;
 };
 
-export function ChatListRow({
+function ChatListRowInner({
   id,
   title,
   subtitle,
@@ -31,7 +32,7 @@ export function ChatListRow({
   onAvatarPress,
   isPinned = false,
   isMuted = false,
-  onRequestActions,
+  onRequestRowActions,
 }: Props) {
   const { theme } = useShellTheme();
   const [imgFailed, setImgFailed] = useState(false);
@@ -56,7 +57,7 @@ export function ChatListRow({
         pressed && { backgroundColor: theme.listRowPressed },
       ]}
       onPress={() => onPress(id)}
-      onLongPress={onRequestActions}
+      onLongPress={onRequestRowActions ? () => onRequestRowActions(id) : undefined}
       delayLongPress={420}
     >
       <Pressable
@@ -95,7 +96,7 @@ export function ChatListRow({
       </Pressable>
       <View style={styles.mid}>
         <View style={styles.titleRow}>
-          {isPinned ? <Pin size={14} color={theme.accent} strokeWidth={2.4} style={styles.pinIcon} /> : null}
+          {isPinned ? <Pin size={13} color={theme.accent} strokeWidth={2.2} style={styles.pinIcon} /> : null}
           <Text style={[styles.title, { color: theme.text }]} numberOfLines={1}>
             {title}
           </Text>
@@ -113,18 +114,18 @@ export function ChatListRow({
           <Text style={[styles.time, { color: theme.placeholder }]}>{timestampLabel}</Text>
         ) : null}
         <View style={styles.badgeRow}>
-          {isMuted ? <BellOff size={14} color={theme.placeholder} strokeWidth={2.2} /> : null}
+          {isMuted ? <BellOff size={13} color={theme.placeholder} strokeWidth={2.1} /> : null}
           <UnreadBadge count={badgeCount} />
         </View>
       </View>
     </Pressable>
   );
 
-  if (Platform.OS === 'web' && onRequestActions) {
+  if (Platform.OS === 'web' && onRequestRowActions) {
     const webProps = {
       onContextMenu: (e: { preventDefault: () => void }) => {
         e.preventDefault();
-        onRequestActions();
+        onRequestRowActions(id);
       },
     };
     return (
@@ -137,34 +138,36 @@ export function ChatListRow({
   return pressable;
 }
 
+export const ChatListRow = memo(ChatListRowInner);
+
 const styles = StyleSheet.create({
   webWrap: { width: '100%', alignSelf: 'stretch' },
   row: {
-    minHeight: 74,
+    minHeight: 60,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 12,
-    paddingHorizontal: 14,
-    paddingVertical: 8,
+    gap: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 5,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
-  avatar: { width: 52, height: 52, borderRadius: 26, overflow: 'hidden' },
+  avatar: { width: 48, height: 48, borderRadius: 24, overflow: 'hidden' },
   avatarFallback: {
-    width: 52,
-    height: 52,
-    borderRadius: 26,
+    width: 48,
+    height: 48,
+    borderRadius: 24,
     alignItems: 'center',
     justifyContent: 'center',
     overflow: 'hidden',
   },
-  avatarText: { fontSize: 16, fontWeight: '800' },
+  avatarText: { fontSize: 15, fontWeight: '800' },
   mid: { flex: 1, minWidth: 0 },
-  titleRow: { flexDirection: 'row', alignItems: 'center', gap: 6, minWidth: 0 },
-  pinIcon: { marginTop: 1 },
-  title: { flex: 1, fontSize: 16, fontWeight: '700', minWidth: 0 },
-  subtitle: { marginTop: 2, fontSize: 13, fontWeight: '500' },
+  titleRow: { flexDirection: 'row', alignItems: 'center', gap: 5, minWidth: 0 },
+  pinIcon: { marginTop: 0 },
+  title: { flex: 1, fontSize: 15, fontWeight: '700', minWidth: 0, lineHeight: 19 },
+  subtitle: { marginTop: 1, fontSize: 12, fontWeight: '500', lineHeight: 15 },
   subtitleMuted: { opacity: 0.85 },
-  right: { alignItems: 'flex-end', gap: 6, minWidth: 52 },
-  badgeRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  time: { fontSize: 11, fontWeight: '600' },
+  right: { alignItems: 'flex-end', gap: 4, minWidth: 48 },
+  badgeRow: { flexDirection: 'row', alignItems: 'center', gap: 4 },
+  time: { fontSize: 11, fontWeight: '600', lineHeight: 14 },
 });

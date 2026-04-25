@@ -1045,7 +1045,7 @@ async function listSuggestedCircles({ userId, limit = 4 }) {
  * Drops authored by `authorUserId` visible to `viewerUserId` (public + shared circle posts).
  */
 async function listAuthorPostsForProfile({ viewerUserId, authorUserId, limit = 24 }) {
-  const lim = Math.min(40, Math.max(1, Number(limit) || 24));
+  const lim = Math.min(100, Math.max(1, Number(limit) || 24));
   const author = String(authorUserId || '').trim();
   if (!author) return [];
   const self = String(viewerUserId || '').trim() === author;

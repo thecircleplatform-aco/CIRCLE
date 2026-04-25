@@ -12,7 +12,6 @@ import {
   Mail,
   Palette,
   Server,
-  Trash2,
   UserRound,
 } from 'lucide-react-native';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
@@ -20,7 +19,6 @@ import {
   Alert,
   ActivityIndicator,
   Image,
-  FlatList,
   Platform,
   Pressable,
   ScrollView,
@@ -40,11 +38,11 @@ import { loadStoredAuth, saveAuthBundle } from '../lib/circleSession';
 import { compressAndUploadPickedImage, pickImageAsset } from '../lib/imageSend';
 import { fetchMyPushDebug, type PushDebugMine } from '../lib/pushApi';
 import { getShellTheme, type ShellTheme } from '../lib/shellTheme';
-import { clearAppCacheData, fetchSentMedia, permanentlyDeleteSentMedia, type SentMediaItem } from '../lib/storageManagerApi';
 import { avatarStyleForGender } from '../lib/userGender';
 import { circleApiBaseUrl, circleApiUrlLooksLocalDev } from '../lib/circleApiEnv';
 import { CIRCLE_PUBLIC_PRIVACY_POLICY_URL } from '../lib/circlePublicLinks';
 import PrivacyPolicyScreen from './PrivacyPolicyScreen';
+import StorageManagementScreen from './settings/StorageManagementScreen';
 
 export type SettingsScreenProps = {
   onBack: () => void;
@@ -167,18 +165,12 @@ export default function SettingsScreen({
   const [profileAvatarUrl, setProfileAvatarUrl] = useState<string | null>(null);
   const [storedGender, setStoredGender] = useState<'male' | 'female' | 'other'>('other');
   const [savingAvatar, setSavingAvatar] = useState(false);
-  const [mediaItems, setMediaItems] = useState<SentMediaItem[]>([]);
-  const [loadingMedia, setLoadingMedia] = useState(false);
-  const [clearingCache, setClearingCache] = useState(false);
-  const [deletingMediaId, setDeletingMediaId] = useState<string | null>(null);
-  const [storageSectionY, setStorageSectionY] = useState<number>(0);
-  const [scrollReady, setScrollReady] = useState(false);
+  const [storageManagerOpen, setStorageManagerOpen] = useState(false);
   const [privacyPolicyOpen, setPrivacyPolicyOpen] = useState(false);
   const [pushDebug, setPushDebug] = useState<PushDebugSnapshot | null>(null);
   const [pushServerDebug, setPushServerDebug] = useState<PushDebugMine | null>(null);
   const [pushDebugLoading, setPushDebugLoading] = useState(false);
   const [pushDebugError, setPushDebugError] = useState<string | null>(null);
-  const scrollRef = React.useRef<ScrollView | null>(null);
 
   useEffect(() => {
     void loadStoredAuth().then((a) => {
@@ -279,75 +271,6 @@ export default function SettingsScreen({
     }
   }, [saveAvatarToProfile, savingAvatar, t]);
 
-  const reloadSentMedia = useCallback(async () => {
-    const activeUserId = session?.userId;
-    if (!activeUserId) return;
-    setLoadingMedia(true);
-    try {
-      const list = await fetchSentMedia(activeUserId, 'image');
-      setMediaItems(list);
-    } catch (e) {
-      Alert.alert(t('settings.storage'), e instanceof Error ? e.message : String(e));
-    } finally {
-      setLoadingMedia(false);
-    }
-  }, [session?.userId, t]);
-
-  useEffect(() => {
-    void reloadSentMedia();
-  }, [reloadSentMedia]);
-
-  const clearLocalCache = useCallback(() => {
-    if (clearingCache) return;
-    Alert.alert(t('settings.clearCacheConfirmTitle'), t('settings.clearCacheConfirmBody'), [
-      { text: t('settings.cancel'), style: 'cancel' },
-      {
-        text: t('settings.clearCacheAction'),
-        style: 'destructive',
-        onPress: () => {
-          setClearingCache(true);
-          void clearAppCacheData()
-            .then(() => {
-              Alert.alert(t('settings.cacheClearedTitle'), t('settings.cacheClearedBody'));
-            })
-            .catch((e) => {
-              Alert.alert(t('settings.storage'), e instanceof Error ? e.message : String(e));
-            })
-            .finally(() => setClearingCache(false));
-        },
-      },
-    ]);
-  }, [clearingCache, t]);
-
-  const deleteMediaItem = useCallback(
-    (item: SentMediaItem) => {
-      if (!session?.userId || deletingMediaId) return;
-      Alert.alert(
-        t('settings.deleteMediaTitle'),
-        t('settings.deleteMediaBody'),
-        [
-          { text: t('settings.cancel'), style: 'cancel' },
-          {
-            text: t('settings.deletePermanently'),
-            style: 'destructive',
-            onPress: () => {
-              setDeletingMediaId(item.messageId);
-              void permanentlyDeleteSentMedia(session.userId, item.messageId)
-                .then(() => {
-                  setMediaItems((prev) => prev.filter((m) => m.messageId !== item.messageId));
-                })
-                .catch((e) => {
-                  Alert.alert(t('settings.storage'), e instanceof Error ? e.message : String(e));
-                })
-                .finally(() => setDeletingMediaId(null));
-            },
-          },
-        ]
-      );
-    },
-    [session?.userId, deletingMediaId, t]
-  );
-
   const cardWrap = useMemo(
     () => [
       styles.card,
@@ -411,13 +334,13 @@ export default function SettingsScreen({
     }
   }, [refreshPushDebug, session?.accessToken]);
 
-  const openStorageManagerSection = useCallback(() => {
-    if (!scrollReady) return;
-    scrollRef.current?.scrollTo({
-      y: Math.max(0, storageSectionY - 12),
-      animated: true,
-    });
-  }, [scrollReady, storageSectionY]);
+  const openStorageManager = useCallback(() => {
+    if (!session?.userId) {
+      Alert.alert(t('settings.storage'), t('settings.storageSignIn'));
+      return;
+    }
+    setStorageManagerOpen(true);
+  }, [session?.userId, t]);
 
   useEffect(() => {
     if (Platform.OS === 'web') return;
@@ -426,6 +349,12 @@ export default function SettingsScreen({
 
   if (privacyPolicyOpen) {
     return <PrivacyPolicyScreen theme={theme} onBack={() => setPrivacyPolicyOpen(false)} />;
+  }
+
+  if (storageManagerOpen && session?.userId) {
+    return (
+      <StorageManagementScreen userId={session.userId} onBack={() => setStorageManagerOpen(false)} />
+    );
   }
 
   return (
@@ -445,12 +374,10 @@ export default function SettingsScreen({
       </View>
 
       <ScrollView
-        ref={scrollRef}
         style={styles.scroll}
         contentContainerStyle={styles.scrollContent}
         keyboardShouldPersistTaps="handled"
         showsVerticalScrollIndicator={false}
-        onLayout={() => setScrollReady(true)}
       >
         <View style={styles.hero}>
           <Pressable
@@ -562,7 +489,7 @@ export default function SettingsScreen({
           onNotificationsNavigate={goYouOrHint}
           onDevicesNavigate={goYouOrHint}
           onAdminContactNavigate={goYouOrHint}
-          onDataStorageNavigate={openStorageManagerSection}
+          onDataStorageNavigate={openStorageManager}
           onPrivacyPolicyPress={() => setPrivacyPolicyOpen(true)}
           privacyPolicySubtitleOverride={CIRCLE_PUBLIC_PRIVACY_POLICY_URL}
         />
@@ -680,12 +607,7 @@ export default function SettingsScreen({
           />
         </View>
 
-        <Text
-          style={[styles.sectionLabel, { color: theme.accent }]}
-          onLayout={(e) => setStorageSectionY(e.nativeEvent.layout.y)}
-        >
-          {t('profile.storageTitle')}
-        </Text>
+        <Text style={[styles.sectionLabel, { color: theme.accent }]}>{t('profile.storageTitle')}</Text>
         <View style={cardWrap}>
           <SettingRow
             theme={theme}
@@ -694,54 +616,11 @@ export default function SettingsScreen({
                 <HardDrive size={20} color="#f0f9ff" strokeWidth={2.2} />
               </Squircle>
             }
-            title={t('profile.clearCache')}
-            subtitle={clearingCache ? t('profile.clearing') : t('profile.clearCacheSub')}
-            onPress={clearLocalCache}
-            disabled={clearingCache}
-            isLast={mediaItems.length === 0}
-            right={clearingCache ? <ActivityIndicator size="small" color={theme.accent} /> : undefined}
+            title={t('profile.openStorageTools')}
+            subtitle={t('profile.openStorageToolsSub')}
+            onPress={openStorageManager}
+            isLast
           />
-          {mediaItems.length > 0 ? (
-            <View style={[styles.mediaListWrap, { borderTopColor: theme.borderSubtle }]}>
-              <View style={styles.mediaListHeader}>
-                <Text style={[styles.mediaListTitle, { color: theme.text }]}>{t('profile.mediaSent')}</Text>
-                <Pressable
-                  style={({ pressed }) => [styles.reloadMediaBtn, pressed && { opacity: 0.75 }]}
-                  onPress={() => void reloadSentMedia()}
-                >
-                  <Text style={[styles.reloadMediaBtnText, { color: theme.accent }]}>{t('profile.refresh')}</Text>
-                </Pressable>
-              </View>
-              {loadingMedia ? <ActivityIndicator size="small" color={theme.accent} /> : null}
-              <FlatList
-                data={mediaItems}
-                horizontal
-                showsHorizontalScrollIndicator={false}
-                keyExtractor={(item) => item.messageId}
-                contentContainerStyle={styles.mediaFlatContent}
-                renderItem={({ item }) => (
-                  <View style={styles.mediaTile}>
-                    <Image
-                      source={{ uri: item.thumbnailUrl || item.mediaUrl }}
-                      style={styles.mediaThumb}
-                      resizeMode="cover"
-                    />
-                    <Pressable
-                      style={({ pressed }) => [
-                        styles.mediaDeleteBtn,
-                        { backgroundColor: theme.mode === 'dark' ? 'rgba(239,68,68,0.25)' : 'rgba(239,68,68,0.14)' },
-                        pressed && { opacity: 0.8 },
-                      ]}
-                      onPress={() => deleteMediaItem(item)}
-                      disabled={deletingMediaId === item.messageId}
-                    >
-                      <Trash2 size={14} color="#dc2626" />
-                    </Pressable>
-                  </View>
-                )}
-              />
-            </View>
-          ) : null}
         </View>
         <Text style={[styles.storageNote, { color: theme.textMuted }]}>
           {t('settings.storageNote')}
@@ -919,55 +798,6 @@ const styles = StyleSheet.create({
     fontSize: 16,
     fontWeight: '800',
     color: '#b91c1c',
-  },
-  mediaListWrap: {
-    borderTopWidth: StyleSheet.hairlineWidth,
-    paddingHorizontal: 14,
-    paddingVertical: 12,
-  },
-  mediaListHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    marginBottom: 8,
-  },
-  mediaListTitle: {
-    fontSize: 14,
-    fontWeight: '700',
-    letterSpacing: -0.2,
-  },
-  reloadMediaBtn: {
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-  },
-  reloadMediaBtnText: {
-    fontSize: 13,
-    fontWeight: '700',
-  },
-  mediaFlatContent: {
-    gap: 10,
-  },
-  mediaTile: {
-    width: 84,
-    height: 84,
-    borderRadius: 7,
-    overflow: 'hidden',
-    position: 'relative',
-    backgroundColor: '#e2e8f0',
-  },
-  mediaThumb: {
-    width: '100%',
-    height: '100%',
-  },
-  mediaDeleteBtn: {
-    position: 'absolute',
-    top: 5,
-    right: 5,
-    width: 24,
-    height: 24,
-    borderRadius: 8,
-    alignItems: 'center',
-    justifyContent: 'center',
   },
   storageNote: {
     fontSize: 12,
