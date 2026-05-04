@@ -5,6 +5,8 @@ const dmPrefsService = require('./dmPrefsService');
 
 const DEFAULT_CHAT_ID = 'circle-main';
 const GHOST_AGENT_ID = 'ghost-agent';
+/** Stable sender for DM system lines (call history, etc.); not a chat member, rows use `sender_kind = system`. */
+const CIRCLE_SYSTEM_USER_ID = 'circle-system';
 
 const GHOST_MASK_PLACEHOLDER =
   'This Ghost Security reply is only fully visible to the member who used /ghost here. They can reveal it to everyone using the eye toggle on their view of this message.';
@@ -129,6 +131,28 @@ async function getDmPeerLastReadAt(viewerUserId, chatId) {
   ]);
   if (!row) return 0;
   return Number(row.last_read_at) || 0;
+}
+
+/** For 1:1 DMs only — rejects when either party has blocked the other. */
+async function assertPrivateDmNotBlocked(senderId, chatId) {
+  const pc = await one('SELECT user1_id, user2_id FROM private_chats WHERE chat_id = ? LIMIT 1', [chatId]);
+  if (!pc) return;
+  const u1 = String(pc.user1_id || '');
+  const u2 = String(pc.user2_id || '');
+  const peer = u1 === senderId ? u2 : u2 === senderId ? u1 : null;
+  if (!peer) return;
+  const blk = await one(
+    `SELECT 1 FROM blocked_users
+      WHERE (blocker_user_id = ? AND blocked_user_id = ?)
+         OR (blocker_user_id = ? AND blocked_user_id = ?)
+      LIMIT 1`,
+    [senderId, peer, peer, senderId]
+  );
+  if (blk) {
+    const err = new Error('BLOCKED');
+    err.code = 'BLOCKED';
+    throw err;
+  }
 }
 
 async function isMember(userId, chatId) {
@@ -308,7 +332,11 @@ const MESSAGE_RETENTION_MS = 60 * 24 * 60 * 60 * 1000;
 async function tombstonePayload(row) {
   const r = nRow(row);
   const replyPart = parseReplyFields(r);
-  const senderProfile = await senderProfileForUser(r.sender_id);
+  const senderKind = String(r.sender_kind || 'member').toLowerCase();
+  const senderProfile =
+    senderKind === 'support'
+      ? { senderDisplayName: 'Support', senderAvatarUrl: undefined }
+      : await senderProfileForUser(r.sender_id);
   return {
     id: r.id,
     sentAt: r.created_at,
@@ -317,6 +345,7 @@ async function tombstonePayload(row) {
     kind: 'deleted',
     text: 'This message was deleted',
     deletedForEveryone: true,
+    ...(senderKind === 'support' ? { senderKind: 'support' } : {}),
     ...(senderProfile?.senderDisplayName ? { senderDisplayName: senderProfile.senderDisplayName } : {}),
     ...(senderProfile?.senderAvatarUrl ? { senderAvatarUrl: senderProfile.senderAvatarUrl } : {}),
     ...replyPart,
@@ -335,13 +364,19 @@ async function rowToPayload(row, overlayNoForward = false, viewerUserId = null) 
   const replyPart = parseReplyFields(r);
   const senderKind = String(r.sender_kind || 'member').toLowerCase();
   const senderProfile =
-    senderKind === 'support'
-      ? { senderDisplayName: 'Support', senderAvatarUrl: undefined }
-      : await senderProfileForUser(r.sender_id);
+    senderKind === 'system'
+      ? { senderDisplayName: 'Circle', senderAvatarUrl: undefined }
+      : senderKind === 'support'
+        ? { senderDisplayName: 'Support', senderAvatarUrl: undefined }
+        : await senderProfileForUser(r.sender_id);
   const supportAdminProfile =
     senderKind === 'support' && typeof r.authored_by_user_id === 'string' && r.authored_by_user_id.trim()
       ? await senderProfileForUser(r.authored_by_user_id)
       : null;
+  const viewerIsAdmin =
+    typeof viewerUserId === 'string' && viewerUserId.trim().length >= 8
+      ? await isAdminUser(viewerUserId.trim())
+      : false;
   const showNoForward = Boolean(overlayNoForward) || Number(r.no_forward || 0) === 1;
   const base = {
     id: r.id,
@@ -351,7 +386,8 @@ async function rowToPayload(row, overlayNoForward = false, viewerUserId = null) 
     ...(senderProfile?.senderDisplayName ? { senderDisplayName: senderProfile.senderDisplayName } : {}),
     ...(senderProfile?.senderAvatarUrl ? { senderAvatarUrl: senderProfile.senderAvatarUrl } : {}),
     ...(senderKind === 'support' ? { senderKind: 'support' } : {}),
-    ...(supportAdminProfile?.senderDisplayName
+    ...(senderKind === 'system' ? { senderKind: 'system' } : {}),
+    ...(viewerIsAdmin && supportAdminProfile?.senderDisplayName
       ? { supportAdminDisplayName: supportAdminProfile.senderDisplayName }
       : {}),
     ...(showNoForward ? { noForward: true } : {}),
@@ -491,6 +527,7 @@ async function createPollMessage({ chatId, creatorId, question, options }) {
     err.code = 'FORBIDDEN';
     throw err;
   }
+  await assertPrivateDmNotBlocked(creatorId, chatId);
   const nfBit = (await dmPrefsService.effectiveDisableSharing(chatId)) ? 1 : 0;
   const cleanQuestion = String(question || '').trim().slice(0, 220);
   const cleanOptions = Array.isArray(options)
@@ -615,6 +652,7 @@ async function createMessage({ chatId, senderId, body }) {
     err.code = 'FORBIDDEN';
     throw err;
   }
+  await assertPrivateDmNotBlocked(senderId, chatId);
 
   const viewerForPayload =
     senderId === GHOST_AGENT_ID &&
@@ -1199,6 +1237,45 @@ async function setGhostMessagePublic({ chatId, messageId, userId, ghostPublic })
 }
 
 /**
+ * Insert a centered-style DM system line (1:1 `private_chats` only). Caller emits sockets if needed.
+ * @returns {Promise<string>} new message id
+ */
+async function insertDmSystemNotice(chatId, text) {
+  if (typeof chatId !== 'string' || !chatId.trim()) {
+    const err = new Error('BAD_REQUEST');
+    err.code = 'BAD_REQUEST';
+    throw err;
+  }
+  const line = typeof text === 'string' ? text.trim().slice(0, 2000) : '';
+  if (!line) {
+    const err = new Error('BAD_REQUEST');
+    err.code = 'BAD_REQUEST';
+    throw err;
+  }
+  const pc = await one('SELECT chat_id FROM private_chats WHERE chat_id = ? LIMIT 1', [chatId]);
+  if (!pc) {
+    const err = new Error('NOT_DM');
+    err.code = 'NOT_DM';
+    throw err;
+  }
+  await upsertUser({ userId: CIRCLE_SYSTEM_USER_ID, displayName: 'Circle' });
+  const id = newId();
+  const createdAt = now();
+  const status = 'sent';
+  const nfBit = (await dmPrefsService.effectiveDisableSharing(chatId)) ? 1 : 0;
+  await q(
+    `INSERT INTO messages (
+        id, chat_id, sender_id, type, text, media_url, thumbnail_url,
+        duration_ms, mime_type, width, height, inline_audio_base64, voice_transcript,
+        client_upload_id, status, created_at, reply_to_message_id, reply_to_snapshot, no_forward,
+        ghost_requester_id, ghost_public, authored_by_user_id, sender_kind
+      ) VALUES (?, ?, ?, 'text', ?, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, ?, ?, NULL, NULL, ?, NULL, 0, NULL, 'system')`,
+    [id, chatId, CIRCLE_SYSTEM_USER_ID, line, status, createdAt, nfBit]
+  );
+  return id;
+}
+
+/**
  * Emit `receive_message` with per-viewer payloads when a Ghost reply is scoped to one requester.
  */
 async function emitReceiveMessageToChatSockets(io, chatId, messageId) {
@@ -1271,6 +1348,7 @@ module.exports = {
   setGhostMessagePublic,
   updateVoiceMessageTranscript,
   emitReceiveMessageToChatSockets,
+  insertDmSystemNotice,
   listUserSentMedia,
   listOwnSentMessageMediaForProfile,
   listDmSharedMediaBetweenUsers,

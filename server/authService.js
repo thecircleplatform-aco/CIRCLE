@@ -9,6 +9,8 @@ const { getServerEnv } = require('./envConfig');
 
 const ACCESS_TTL = '15m';
 const REFRESH_TTL_SEC = 7 * 24 * 60 * 60;
+/** Short-lived pairing code shown as QR on a signed-in device for signing in elsewhere. */
+const QR_LOGIN_TTL_MS = 5 * 60 * 1000;
 /** Max new accounts per distinct client device fingerprint (registration only). */
 const MAX_ACCOUNTS_PER_DEVICE_FINGERPRINT = 3;
 const MIN_DEVICE_FINGERPRINT_LEN = 32;
@@ -73,6 +75,41 @@ async function issueRefreshPair(userId) {
     [refreshId, userId, refreshHash, now + REFRESH_TTL_SEC * 1000, now]
   );
   return { refreshId, refreshRaw };
+}
+
+async function buildAuthBundleForUser(userId) {
+  const row = await one('SELECT * FROM users WHERE id = ?', [userId]);
+  if (!row || !row.id) {
+    const e = new Error('NOT_FOUND');
+    e.code = 'NOT_FOUND';
+    throw e;
+  }
+  const session = await messageService.bootstrapSession({
+    userId: row.id,
+    displayName: row.display_name,
+  });
+  const { refreshRaw } = await issueRefreshPair(row.id);
+  const accessToken = signAccess(row.id);
+
+  const countryRaw = row.country != null ? String(row.country).trim() : '';
+  const country = countryRaw ? countryRaw.slice(0, 96) : null;
+
+  return {
+    accessToken,
+    refreshToken: refreshRaw,
+    userId: row.id,
+    circleId: row.circle_id || null,
+    displayName: row.display_name,
+    email: row.email || null,
+    chatId: session.chatId,
+    isVerified: Boolean(Number(row.is_verified)),
+    accountStatus: row.account_status || (Number(row.profile_completed) ? 'active' : 'pending_completion'),
+    requiresCompletion: !Number(row.profile_completed),
+    needsOnboarding: !Number(row.onboarding_completed),
+    avatarUrl: row.avatar_url || null,
+    gender: normalizeGender(row.gender, 'other'),
+    country,
+  };
 }
 
 function validatePasswordStrength(password) {
@@ -226,32 +263,7 @@ async function login({ emailOrCircleId, password }) {
     throw e;
   }
 
-  const session = await messageService.bootstrapSession({
-    userId: row.id,
-    displayName: row.display_name,
-  });
-  const { refreshRaw } = await issueRefreshPair(row.id);
-  const accessToken = signAccess(row.id);
-
-  const countryRaw = row.country != null ? String(row.country).trim() : '';
-  const country = countryRaw ? countryRaw.slice(0, 96) : null;
-
-  return {
-    accessToken,
-    refreshToken: refreshRaw,
-    userId: row.id,
-    circleId: row.circle_id || null,
-    displayName: row.display_name,
-    email: row.email || null,
-    chatId: session.chatId,
-    isVerified: Boolean(Number(row.is_verified)),
-    accountStatus: row.account_status || (Number(row.profile_completed) ? 'active' : 'pending_completion'),
-    requiresCompletion: !Number(row.profile_completed),
-    needsOnboarding: !Number(row.onboarding_completed),
-    avatarUrl: row.avatar_url || null,
-    gender: normalizeGender(row.gender, 'other'),
-    country,
-  };
+  return await buildAuthBundleForUser(row.id);
 }
 
 async function refresh(refreshToken) {
@@ -477,6 +489,113 @@ async function getAccountCenter(userId) {
       mentions: Boolean(Number(row.notify_mentions)),
       emailNotifications: Boolean(Number(row.notify_email)),
     },
+  };
+}
+
+function buildSecurityScanNote(snap) {
+  const parts = [];
+  if (snap.blockedByCount > 0) {
+    parts.push(
+      `${snap.blockedByCount} other account(s) currently list you as blocked in Circle (stored server-side).`
+    );
+  } else {
+    parts.push('No other accounts currently list you as blocked in Circle.');
+  }
+  if (snap.pendingModerationReports > 0) {
+    parts.push(`${snap.pendingModerationReports} open moderation report(s) reference your user.`);
+  } else {
+    parts.push('No open moderation reports target your user ID.');
+  }
+  if (snap.postingMuted) {
+    parts.push('Posting is temporarily limited on your account until the mute window ends.');
+  } else {
+    parts.push('Posting limits are in the normal tier.');
+  }
+  return parts.join(' ');
+}
+
+/**
+ * Live trust / visibility snapshot for Circle Status (counts + derived scores).
+ * `lastSecurityScanAt` / `securityScanSummary` come from the last explicit refresh unless empty.
+ */
+async function computeAccountTrustSnapshot(userId) {
+  const uid = String(userId || '').trim();
+  if (uid.length < 8) {
+    const e = new Error('BAD_REQUEST');
+    e.code = 'BAD_REQUEST';
+    throw e;
+  }
+  const row = await one(
+    `SELECT
+       posting_muted_until,
+       COALESCE(profile_security_scan_at, 0) AS profile_security_scan_at,
+       COALESCE(profile_security_scan_note, '') AS profile_security_scan_note
+     FROM users
+     WHERE id = ?`,
+    [uid]
+  );
+  if (!row) {
+    const e = new Error('NOT_FOUND');
+    e.code = 'NOT_FOUND';
+    throw e;
+  }
+  const blockedBy = await one('SELECT COUNT(*) AS c FROM blocked_users WHERE blocked_user_id = ?', [uid]);
+  const iBlocked = await one('SELECT COUNT(*) AS c FROM blocked_users WHERE blocker_user_id = ?', [uid]);
+  const pendingReports = await one(
+    `SELECT COUNT(*) AS c FROM moderation_reports
+      WHERE target_type = 'user' AND target_id = ? AND status = 'pending'`,
+    [uid]
+  );
+  const nBlockedBy = Number(blockedBy?.c || 0);
+  const nIBlocked = Number(iBlocked?.c || 0);
+  const nPending = Number(pendingReports?.c || 0);
+  const mutedUntil = Number(row.posting_muted_until || 0);
+  const postingMuted = mutedUntil > Date.now();
+
+  let health = 94;
+  health -= Math.min(36, nBlockedBy * 6);
+  health -= Math.min(18, nPending * 6);
+  if (postingMuted) health -= 22;
+  health -= Math.min(12, nIBlocked * 2);
+  health = Math.round(Math.max(38, Math.min(98, health)));
+  const attention = 100 - health;
+  const shadowRisk = Math.min(28, nBlockedBy * 4 + nPending * 5 + (postingMuted ? 10 : 0));
+
+  const scanAt = Number(row.profile_security_scan_at || 0);
+  const scanNoteRaw = typeof row.profile_security_scan_note === 'string' ? row.profile_security_scan_note.trim() : '';
+
+  return {
+    blockedByCount: nBlockedBy,
+    iBlockedCount: nIBlocked,
+    pendingModerationReports: nPending,
+    postingMuted,
+    healthPercent: health,
+    attentionPercent: attention,
+    shadowRelativeRisk: shadowRisk,
+    lastSecurityScanAt: scanAt > 0 ? scanAt : null,
+    securityScanSummary: scanNoteRaw.length > 0 ? scanNoteRaw : null,
+    generatedAt: Date.now(),
+  };
+}
+
+async function getAccountTrustSnapshot(userId) {
+  return computeAccountTrustSnapshot(userId);
+}
+
+async function refreshAccountTrustSnapshot(userId) {
+  const snap = await computeAccountTrustSnapshot(userId);
+  const now = Date.now();
+  const note = buildSecurityScanNote(snap);
+  await q(`UPDATE users SET profile_security_scan_at = ?, profile_security_scan_note = ? WHERE id = ?`, [
+    now,
+    note.slice(0, 1200),
+    userId,
+  ]);
+  return {
+    ...snap,
+    lastSecurityScanAt: now,
+    securityScanSummary: note,
+    generatedAt: now,
   };
 }
 
@@ -808,6 +927,70 @@ async function logoutAllSessions(userId) {
   await q('DELETE FROM refresh_tokens WHERE user_id = ?', [userId]);
 }
 
+async function revokeSession(userId, sessionId) {
+  const sid = String(sessionId || '').trim();
+  if (!sid) {
+    const e = new Error('BAD_REQUEST');
+    e.code = 'BAD_REQUEST';
+    throw e;
+  }
+  const hit = await one('SELECT id FROM refresh_tokens WHERE id = ? AND user_id = ?', [sid, userId]);
+  if (!hit) {
+    const e = new Error('NOT_FOUND');
+    e.code = 'NOT_FOUND';
+    throw e;
+  }
+  await q('DELETE FROM refresh_tokens WHERE id = ? AND user_id = ?', [sid, userId]);
+  return { ok: true };
+}
+
+async function createQrLoginChallenge(userId) {
+  const uid = String(userId || '').trim();
+  if (!uid) {
+    const e = new Error('BAD_REQUEST');
+    e.code = 'BAD_REQUEST';
+    throw e;
+  }
+  await q('DELETE FROM qr_login_challenges WHERE user_id = ? AND consumed_at IS NULL', [uid]);
+  const id = crypto.randomUUID();
+  const now = Date.now();
+  const expiresAt = now + QR_LOGIN_TTL_MS;
+  await q(
+    `INSERT INTO qr_login_challenges (id, user_id, created_at, expires_at, consumed_at) VALUES (?, ?, ?, ?, NULL)`,
+    [id, uid, now, expiresAt]
+  );
+  return { challengeId: id, expiresAt };
+}
+
+async function redeemQrLoginChallenge(challengeId) {
+  const cid = String(challengeId || '').trim();
+  if (!cid) {
+    const e = new Error('BAD_REQUEST');
+    e.code = 'BAD_REQUEST';
+    throw e;
+  }
+  const row = await one('SELECT * FROM qr_login_challenges WHERE id = ?', [cid]);
+  if (!row) {
+    const e = new Error('QR_NOT_FOUND');
+    e.code = 'QR_NOT_FOUND';
+    throw e;
+  }
+  if (row.consumed_at != null) {
+    const e = new Error('QR_USED');
+    e.code = 'QR_USED';
+    throw e;
+  }
+  const now = Date.now();
+  if (Number(row.expires_at) < now) {
+    const e = new Error('QR_EXPIRED');
+    e.code = 'QR_EXPIRED';
+    throw e;
+  }
+  const bundle = await buildAuthBundleForUser(row.user_id);
+  await q('UPDATE qr_login_challenges SET consumed_at = ? WHERE id = ?', [now, cid]);
+  return bundle;
+}
+
 async function deleteAccount(userId) {
   await q('DELETE FROM users WHERE id = ?', [userId]);
 }
@@ -902,6 +1085,76 @@ async function touchProfileLastActiveThrottled(userId) {
   );
 }
 
+async function requestPasswordReset(email) {
+  const emailNorm = String(email || '').trim().toLowerCase();
+  if (!emailNorm || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailNorm)) {
+    const e = new Error('BAD_EMAIL');
+    e.code = 'BAD_EMAIL';
+    throw e;
+  }
+
+  const row = await one('SELECT id, display_name, email FROM users WHERE email = ?', [emailNorm]);
+  if (!row) {
+    // Don't reveal if email exists - return success to prevent email enumeration
+    return { ok: true, sent: false };
+  }
+
+  const now = Date.now();
+  const resetToken = crypto.randomBytes(32).toString('hex');
+  const resetExpires = now + 60 * 60 * 1000; // 1 hour expiry
+
+  await q('UPDATE users SET password_reset_token = ?, password_reset_expires = ? WHERE id = ?', [
+    resetToken,
+    resetExpires,
+    row.id,
+  ]);
+
+  const resetUrl = `${publicBaseUrl()}/reset-password?token=${encodeURIComponent(resetToken)}`;
+  void mailService
+    .sendMail({
+      to: row.email,
+      subject: 'Reset your Circle password',
+      text: `Hi ${row.display_name},\n\nReset your password:\n${resetUrl}\n\nThis link expires in 1 hour. If you didn't request this, ignore this email.`,
+      html: `<p>Hi <strong>${escapeHtml(row.display_name)}</strong>,</p><p><a href="${resetUrl}">Reset password</a></p><p>This link expires in 1 hour. If you didn't request this, ignore this email.</p>`,
+    })
+    .catch((err) => console.error('[auth] reset password mail', err));
+
+  return { ok: true, sent: true };
+}
+
+async function resetPassword(token, newPassword) {
+  const t = typeof token === 'string' ? token.trim() : '';
+  if (!t) {
+    const e = new Error('BAD_TOKEN');
+    e.code = 'BAD_TOKEN';
+    throw e;
+  }
+
+  if (!validatePasswordStrength(newPassword)) {
+    const e = new Error('BAD_PASSWORD');
+    e.code = 'BAD_PASSWORD';
+    throw e;
+  }
+
+  const row = await one(
+    'SELECT id FROM users WHERE password_reset_token = ? AND password_reset_expires IS NOT NULL AND password_reset_expires > ?',
+    [t, Date.now()]
+  );
+  if (!row) {
+    const e = new Error('BAD_TOKEN');
+    e.code = 'BAD_TOKEN';
+    throw e;
+  }
+
+  const newHash = await bcrypt.hash(newPassword, 10);
+  await q(
+    'UPDATE users SET password_hash = ?, password_reset_token = NULL, password_reset_expires = NULL WHERE id = ?',
+    [newHash, row.id]
+  );
+
+  return { ok: true };
+}
+
 module.exports = {
   register,
   login,
@@ -915,6 +1168,8 @@ module.exports = {
   updateProfile,
   updateExtendedProfile,
   getAccountCenter,
+  getAccountTrustSnapshot,
+  refreshAccountTrustSnapshot,
   getSavedDrops,
   updatePrivacy,
   updateNotifications,
@@ -922,8 +1177,13 @@ module.exports = {
   changePassword,
   listActiveSessions,
   logoutAllSessions,
+  revokeSession,
+  createQrLoginChallenge,
+  redeemQrLoginChallenge,
   deleteAccount,
   signAccess,
   hashRefreshToken,
   publicBaseUrl,
+  requestPasswordReset,
+  resetPassword,
 };

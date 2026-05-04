@@ -1,6 +1,6 @@
 /**
- * Circle voice capture surface. Primary UI lives in {@link RecordingComposer};
- * this entry exists for a clear module boundary (“VoiceRecorder” vs composer chrome).
+ * Circle voice capture surface. Inline recording UI lives in {@link ChatComposer} (`voiceInline`);
+ * {@link RecordingComposer} remains as a standalone module for reuse/tests.
  */
 export { RecordingComposer as VoiceRecorder } from './RecordingComposer';
 export type { VoiceRecorderControls } from '../hooks/useVoiceRecorder';

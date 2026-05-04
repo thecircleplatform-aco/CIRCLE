@@ -1,4 +1,16 @@
-import { ImagePlus, Keyboard as KeyboardIcon, Mic, Send, Smile } from 'lucide-react-native';
+import {
+  ImagePlus,
+  Keyboard as KeyboardIcon,
+  Lock,
+  Mic,
+  Pause,
+  Play,
+  Plus,
+  Send,
+  Smile,
+  Square,
+  Trash2,
+} from 'lucide-react-native';
 import React, {
   forwardRef,
   useCallback,
@@ -10,7 +22,9 @@ import React, {
 } from 'react';
 import {
   ActivityIndicator,
+  Animated,
   Image,
+  Modal,
   NativeSyntheticEvent,
   Platform,
   Pressable,
@@ -19,6 +33,8 @@ import {
   type PointerEvent,
   StyleSheet,
   TextInput,
+  type ViewStyle,
+  type TextStyle,
   type TextInputContentSizeChangeEventData,
   type TextInputKeyPressEventData,
   type TextInputSelectionChangeEventData,
@@ -27,14 +43,20 @@ import {
 
 import { discoverUsersForDmApi, type DiscoverableDmUser } from '../lib/circleSpacesApi';
 import { getActiveMention, mentionDisplayToken, type MentionRange } from '../lib/chatMentionUtils';
+import { CHAT_BUBBLE } from '../lib/chatBubbleTheme';
+import { resolveShadow } from '../lib/platformShadow';
 import type { ReplyTarget } from '../lib/replyTypes';
 import { avatarStyleForGender } from '../lib/userGender';
+import type { VoiceRecorderControls } from '../hooks/useVoiceRecorder';
 import { ReplyPreviewComposer } from './quickReply/ReplyPreviewComposer';
+import { WaveformVisualizer } from './WaveformVisualizer';
 import { parseInlineRichText } from '../src/shared/composer/richText';
+import { Gesture, GestureDetector } from 'react-native-gesture-handler';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 /** Single-line composer height — kept compact for a denser, more “product” feel. */
-const MIN_INPUT_H = 38;
-const INPUT_PAD_V = 6;
+const MIN_INPUT_H = 44;
+const INPUT_PAD_V = 10;
 const ICON = '#1a1a1a';
 const ICON_MUTED = '#8D959E';
 const PLACEHOLDER = '#8696a0';
@@ -42,6 +64,13 @@ const PLACEHOLDER = '#8696a0';
 const COMPOSER_ACCENT_LIGHT = '#475569';
 const COMPOSER_ACCENT_DARK = '#94a3b8';
 const COMMAND_INSET = 44;
+
+function formatVoiceTimer(ms: number) {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  const m = Math.floor(s / 60);
+  const r = s % 60;
+  return `${m}:${r.toString().padStart(2, '0')}`;
+}
 
 const SLASH_COMMANDS = [
   {
@@ -99,6 +128,20 @@ export type ChatComposerProps = {
   onOpenVoiceRooms?: () => void;
   /** When set, typing `@` opens people suggestions (search by name or Circle ID). */
   mentionSessionUserId?: string | null;
+  /** Shorter bar with tighter chrome (e.g. AI Support floating dock). */
+  compactDensity?: boolean;
+  /** Brand-tint ring + glow while there is text; subtle scale pulse on each edit. */
+  typingAccentGlow?: boolean;
+  /** Mic button hint (e.g. AI Support dictate → clean text). */
+  voiceAccessibilityHint?: string;
+  /** Voice timer, waves, pause/stop inside the pill (no separate floating recording bar). */
+  voiceInline?: VoiceRecorderControls | null;
+  /** When false, Send replaces the mic when the draft is empty (e.g. drop replies — no voice capture). */
+  voiceCaptureEnabled?: boolean;
+  /** With `voiceCaptureEnabled={false}`, allow Send with only a pending attachment (no text). */
+  mediaReadyToSend?: boolean;
+  /** Empty-field hint in the composer pill (default: “Write a message…”). */
+  inputPlaceholder?: string;
 };
 
 export const ChatComposer = forwardRef<ChatComposerRef, ChatComposerProps>(
@@ -123,11 +166,24 @@ export const ChatComposer = forwardRef<ChatComposerRef, ChatComposerProps>(
       maxLength: maxMessageLength = 2000,
       onOpenVoiceRooms: _onOpenVoiceRooms,
       mentionSessionUserId = null,
+      compactDensity = false,
+      typingAccentGlow = false,
+      voiceAccessibilityHint,
+      voiceInline = null,
+      voiceCaptureEnabled = true,
+      mediaReadyToSend = false,
+      inputPlaceholder,
     },
     ref
   ) {
+    const insets = useSafeAreaInsets();
     const inputRef = useRef<TextInput>(null);
-    const [inputHeight, setInputHeight] = useState(MIN_INPUT_H);
+    const minBar = compactDensity ? 36 : MIN_INPUT_H;
+    const inputPadV = compactDensity ? 6 : INPUT_PAD_V;
+    const [inputHeight, setInputHeight] = useState(minBar);
+    const pulseScale = useRef(new Animated.Value(1)).current;
+    const ringGlowOpacity = useRef(new Animated.Value(1)).current;
+    const prevDraftRef = useRef<string>('');
     const [commandMenuOpen, setCommandMenuOpen] = useState(false);
     const [textSelection, setTextSelection] = useState<{ start: number; end: number }>({
       start: 0,
@@ -136,12 +192,15 @@ export const ChatComposer = forwardRef<ChatComposerRef, ChatComposerProps>(
     const [mentionRows, setMentionRows] = useState<DiscoverableDmUser[]>([]);
     const [mentionBusy, setMentionBusy] = useState(false);
     const [mentionErr, setMentionErr] = useState<string | null>(null);
+    const [attachMenuOpen, setAttachMenuOpen] = useState(false);
     const mentionReqId = useRef(0);
     const activeMentionRef = useRef<MentionRange | null>(null);
     const hasTyped = value.trim().length > 0;
+    const mediaAugmentsSend = !voiceCaptureEnabled && Boolean(mediaReadyToSend);
     const richSegments = useMemo(() => parseInlineRichText(value), [value]);
     const showInlineSlashButton = false;
-    const canSend = connected && hasTyped;
+    const canSend = connected && (hasTyped || mediaAugmentsSend);
+    const emptyFieldHint = (inputPlaceholder?.trim() || 'Write a message…').trim();
     const leadingValue = value.trimStart();
     const commandHead = leadingValue.split(/\s+/)[0]?.toLowerCase() || '';
     const commandMode = connected && commandHead.startsWith('/');
@@ -271,21 +330,61 @@ export const ChatComposer = forwardRef<ChatComposerRef, ChatComposerProps>(
     );
 
     useEffect(() => {
-      if (value === '') setInputHeight(MIN_INPUT_H);
-    }, [value]);
+      if (value === '') setInputHeight(minBar);
+    }, [value, minBar]);
+
+    useEffect(() => {
+      if (!typingAccentGlow) {
+        pulseScale.setValue(1);
+        ringGlowOpacity.setValue(1);
+        prevDraftRef.current = value;
+        return;
+      }
+      const has = value.trim().length > 0;
+      if (!has) {
+        pulseScale.setValue(1);
+        ringGlowOpacity.setValue(1);
+        prevDraftRef.current = value;
+        return;
+      }
+      if (prevDraftRef.current !== value) {
+        prevDraftRef.current = value;
+        Animated.parallel([
+          Animated.sequence([
+            Animated.timing(pulseScale, { toValue: 1.014, duration: 55, useNativeDriver: true }),
+            Animated.spring(pulseScale, {
+              toValue: 1,
+              friction: 9,
+              tension: 320,
+              useNativeDriver: true,
+            }),
+          ]),
+          Animated.sequence([
+            Animated.timing(ringGlowOpacity, { toValue: 0.42, duration: 70, useNativeDriver: true }),
+            Animated.spring(ringGlowOpacity, {
+              toValue: 1,
+              friction: 8,
+              tension: 280,
+              useNativeDriver: true,
+            }),
+          ]),
+        ]).start();
+      }
+    }, [value, typingAccentGlow, pulseScale, ringGlowOpacity]);
 
     const onContentSizeChange = useCallback(
       (_e: NativeSyntheticEvent<TextInputContentSizeChangeEventData>) => {
         // Keep composer height stable and professional across platforms.
-        setInputHeight(MIN_INPUT_H);
+        setInputHeight(minBar);
       },
-      []
+      [minBar]
     );
 
     const trySend = useCallback(() => {
-      if (!connected || !value.trim()) return;
+      if (!connected) return;
+      if (!value.trim() && !mediaAugmentsSend) return;
       onSend();
-    }, [connected, value, onSend]);
+    }, [connected, value, onSend, mediaAugmentsSend]);
 
     const onWebKeyPress = useCallback(
       (e: NativeSyntheticEvent<TextInputKeyPressEventData>) => {
@@ -333,24 +432,21 @@ export const ChatComposer = forwardRef<ChatComposerRef, ChatComposerProps>(
       }
     }, [connected]);
 
-    const inputWeb = useMemo(
-      () =>
-        Platform.OS === 'web'
-          ? ({
-              minHeight: 18,
-              borderWidth: 0,
-              outlineStyle: 'none',
-              outlineWidth: 0,
-              outlineColor: 'transparent',
-              boxShadow: 'none',
-              /** Must match `inputShell` + inner pill rounding so the field isn’t a sharp rectangle. */
-              borderRadius: 16,
-              // RN Web maps this to CSS `caret-color` so the I-beam is visible on dark UIs.
-              caretColor: darkMode ? COMPOSER_ACCENT_DARK : COMPOSER_ACCENT_LIGHT,
-            } as const)
-          : undefined,
-      [darkMode]
-    );
+    const inputWeb = useMemo((): TextStyle | undefined => {
+      if (Platform.OS !== 'web') return undefined;
+      return {
+        minHeight: 18,
+        borderWidth: 0,
+        outlineStyle: 'none',
+        outlineWidth: 0,
+        outlineColor: 'transparent',
+        boxShadow: 'none',
+        /** Must match `inputShell` + inner pill rounding so the field isn’t a sharp rectangle. */
+        borderRadius: 16,
+        // RN Web maps this to CSS `caret-color` so the I-beam is visible on dark UIs.
+        caretColor: darkMode ? COMPOSER_ACCENT_DARK : COMPOSER_ACCENT_LIGHT,
+      } as unknown as TextStyle;
+    }, [darkMode]);
 
     const voiceWebHandlers =
       Platform.OS === 'web'
@@ -416,8 +512,70 @@ export const ChatComposer = forwardRef<ChatComposerRef, ChatComposerProps>(
       onCollapseAccessory?.();
     }, [connected, onCollapseAccessory]);
 
+    const voiceShowChrome = Boolean(
+      voiceInline &&
+        (voiceInline.phase === 'recording' ||
+          voiceInline.phase === 'paused' ||
+          voiceInline.phase === 'preview')
+    );
+    const voiceRecordingUi = Boolean(
+      voiceInline && (voiceInline.phase === 'recording' || voiceInline.phase === 'paused')
+    );
+    const voicePreviewPhase = Boolean(voiceInline && voiceInline.phase === 'preview');
+
+    const voicePanGesture = useMemo(
+      () =>
+        Gesture.Pan()
+          .enabled(
+            Boolean(
+              voiceInline &&
+                (voiceInline.phase === 'recording' || voiceInline.phase === 'paused')
+            )
+          )
+          .activeOffsetX([-8, 8])
+          .activeOffsetY([-10, 10])
+          .onUpdate((e) => {
+            if (!voiceInline) return;
+            const ph = voiceInline.phase;
+            if (ph !== 'recording' && ph !== 'paused') return;
+            voiceInline.setSlideCancel(e.translationX < -56);
+            if (e.translationY < -52) voiceInline.setLocked(true);
+          })
+          .onEnd((e) => {
+            if (!voiceInline) return;
+            const ph = voiceInline.phase;
+            if ((ph === 'recording' || ph === 'paused') && e.translationX < -56) {
+              void voiceInline.discardSession();
+            }
+            voiceInline.setSlideCancel(false);
+          }),
+      [voiceInline, voiceInline?.phase]
+    );
+
+    const voiceWarnBorder = darkMode ? 'rgba(248, 113, 113, 0.5)' : 'rgba(220, 38, 38, 0.45)';
+    const voiceWarnBg = darkMode ? 'rgba(127, 29, 29, 0.22)' : '#fffbeb';
+    const voiceCancelBorder = darkMode ? 'rgba(248, 113, 113, 0.55)' : 'rgba(220, 38, 38, 0.65)';
+    const voiceCancelBg = darkMode ? 'rgba(127, 29, 29, 0.28)' : '#fef2f2';
+    const voiceAccent = darkMode ? '#38bdf8' : '#0ea5e9';
+    const voiceAccentFg = '#f8fafc';
+    const voiceTrashColor = darkMode ? '#fca5a5' : '#b91c1c';
+
+    useEffect(() => {
+      if (accessoryOpen || voiceShowChrome) setAttachMenuOpen(false);
+    }, [accessoryOpen, voiceShowChrome]);
+
+    const useTypingRing = Boolean(typingAccentGlow && hasTyped);
+    /** Gradient ring carries the accent; inner pill stays softly lifted. */
+    const pillShadowLayer = Platform.OS === 'web' ? styles.pillShadowWeb : styles.pillShadowNative;
+    const webTypingRingGradient: ViewStyle | null =
+      useTypingRing && Platform.OS === 'web'
+        ? ({
+            backgroundImage: 'linear-gradient(125deg, #22d3ee 0%, #818cf8 42%, #38bdf8 100%)',
+          } as ViewStyle)
+        : null;
+
     return (
-      <View style={styles.footer} pointerEvents="box-none">
+      <View style={[styles.footer, compactDensity && styles.footerCompact, { pointerEvents: 'box-none' }]}>
         {showMentionMenu ? (
           <View
             style={[
@@ -532,63 +690,121 @@ export const ChatComposer = forwardRef<ChatComposerRef, ChatComposerProps>(
           </View>
         ) : null}
 
-        <View
-          style={[
-            styles.pill,
-            darkMode ? styles.pillDark : styles.pillLight,
-            Platform.OS === 'web' ? styles.pillShadowWeb : styles.pillShadowNative,
-            Platform.OS === 'web' && styles.pillWeb,
-          ]}
-        >
-          {onOpenSmileyPanel ? (
+        {voiceInline && voiceShowChrome && voiceInline.locked ? (
+          <View style={styles.voiceLockBanner}>
+            <Lock color={voiceAccent} size={13} strokeWidth={2.2} />
+            <Text style={[styles.voiceLockText, { color: darkMode ? '#93c5fd' : '#1e40af' }]}>
+              Hands-free — tap Stop or Send when finished
+            </Text>
+          </View>
+        ) : null}
+        {voiceInline && voiceRecordingUi && voiceInline.slideCancel ? (
+          <Text style={[styles.voiceCancelHint, { color: darkMode ? '#fca5a5' : '#b91c1c' }]}>
+            Release to cancel
+          </Text>
+        ) : null}
+
+        <Animated.View style={{ alignSelf: 'stretch', width: '100%', transform: [{ scale: pulseScale }] }}>
+          <Animated.View
+            style={[
+              {
+                alignSelf: 'stretch',
+                marginHorizontal: compactDensity ? 2 : 10,
+                marginTop: compactDensity ? 0 : 4,
+                marginBottom: compactDensity ? 0 : 8,
+                borderRadius: (compactDensity ? 20 : 30) + (useTypingRing ? 2 : 0),
+                padding: useTypingRing ? 2 : 0,
+                backgroundColor: 'transparent',
+                opacity: ringGlowOpacity,
+              },
+              webTypingRingGradient,
+              useTypingRing && Platform.OS !== 'web' ? { backgroundColor: '#0ea5e9' } : null,
+            ]}
+          >
+            <GestureDetector gesture={voicePanGesture}>
+            <View
+              style={[
+                styles.pill,
+                compactDensity && styles.pillCompact,
+                darkMode ? styles.pillDark : styles.pillLight,
+                pillShadowLayer,
+                Platform.OS === 'web' && styles.pillWeb,
+                Platform.OS === 'web' && compactDensity && styles.pillWebCompact,
+                useTypingRing && { marginHorizontal: 0, marginTop: 0, marginBottom: 0 },
+                voiceInline &&
+                  voiceShowChrome &&
+                  voiceInline.nearLimit && {
+                    borderColor: voiceWarnBorder,
+                    backgroundColor: voiceWarnBg,
+                  },
+                voiceInline &&
+                  voiceShowChrome &&
+                  voiceInline.slideCancel &&
+                  voiceRecordingUi && {
+                    borderColor: voiceCancelBorder,
+                    backgroundColor: voiceCancelBg,
+                  },
+                voiceRecordingUi && (compactDensity ? { paddingRight: 2 } : { paddingRight: 4 }),
+              ]}
+            >
+          {accessoryOpen && onOpenSmileyPanel ? (
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel={
-                accessoryOpen
-                  ? 'Show text keyboard'
-                  : 'Open emoji, GIF, and sticker picker'
-              }
-              onPress={accessoryOpen ? collapseAccessory : openSmiley}
+              accessibilityLabel="Show text keyboard"
+              onPress={collapseAccessory}
               disabled={!connected}
               hitSlop={6}
               style={({ pressed }) => [
                 styles.smileyBtn,
+                compactDensity && styles.smileyBtnCompact,
                 !connected && styles.hitDisabled,
                 pressed && connected && styles.hitPressed,
               ]}
             >
-              {accessoryOpen ? (
-                <KeyboardIcon color={smileyColor} size={20} strokeWidth={2} />
-              ) : (
-                <Smile color={smileyColor} size={20} strokeWidth={2} />
-              )}
+              <KeyboardIcon color={smileyColor} size={compactDensity ? 18 : 20} strokeWidth={2} />
             </Pressable>
           ) : null}
 
-          {onOpenMediaPicker ? (
+          {!accessoryOpen && (onOpenSmileyPanel || onOpenMediaPicker) ? (
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel="Add photo or video"
-              onPress={openMediaPicker}
-              disabled={!connected}
+              accessibilityLabel={
+                onOpenSmileyPanel && onOpenMediaPicker
+                  ? 'Add stickers, GIFs, or media'
+                  : onOpenSmileyPanel
+                    ? 'Open emoji, GIF, and sticker picker'
+                    : 'Add photo or video'
+              }
+              onPress={() => {
+                if (!connected || voiceShowChrome) return;
+                if (onOpenSmileyPanel && onOpenMediaPicker) {
+                  setAttachMenuOpen((v) => !v);
+                  return;
+                }
+                if (onOpenSmileyPanel) openSmiley();
+                else openMediaPicker();
+              }}
+              disabled={!connected || voiceShowChrome}
               hitSlop={6}
               style={({ pressed }) => [
                 styles.smileyBtn,
-                !connected && styles.hitDisabled,
-                pressed && connected && styles.hitPressed,
+                compactDensity && styles.smileyBtnCompact,
+                (!connected || voiceShowChrome) && styles.hitDisabled,
+                pressed && connected && !voiceShowChrome && styles.hitPressed,
               ]}
             >
-              <ImagePlus color={smileyColor} size={20} strokeWidth={2} />
+              <Plus color={smileyColor} size={compactDensity ? 20 : 22} strokeWidth={2.2} />
             </Pressable>
           ) : null}
 
           <View
             style={[
               styles.inputShell,
+              compactDensity && styles.inputShellCompact,
               {
-                minHeight: MIN_INPUT_H,
-                maxHeight: MIN_INPUT_H,
-                height: MIN_INPUT_H,
+                minHeight: minBar,
+                maxHeight: minBar,
+                height: minBar,
               },
               darkMode && styles.inputShellDark,
             ]}
@@ -597,9 +813,14 @@ export const ChatComposer = forwardRef<ChatComposerRef, ChatComposerProps>(
               style={[
                 styles.richOverlay,
                 darkMode && styles.richOverlayDark,
-                { paddingRight: showInlineSlashButton ? COMMAND_INSET : 16 },
+                {
+                  paddingTop: inputPadV,
+                  paddingBottom: inputPadV,
+                  paddingRight: showInlineSlashButton ? COMMAND_INSET : 16,
+                  pointerEvents: 'none',
+                  opacity: voiceShowChrome ? 0 : 1,
+                },
               ]}
-              pointerEvents="none"
             >
               {richSegments.length ? (
                 richSegments.map((part, idx) => (
@@ -617,7 +838,7 @@ export const ChatComposer = forwardRef<ChatComposerRef, ChatComposerProps>(
                 ))
               ) : (
                 <Text style={[styles.richPlaceholder, darkMode && styles.richPlaceholderDark]}>
-                  Write a message…
+                  {emptyFieldHint}
                 </Text>
               )}
             </Text>
@@ -625,10 +846,17 @@ export const ChatComposer = forwardRef<ChatComposerRef, ChatComposerProps>(
               ref={inputRef}
               style={[
                 styles.textInput,
-                { paddingRight: showInlineSlashButton ? COMMAND_INSET : 16 },
+                {
+                  paddingTop: inputPadV,
+                  paddingBottom: inputPadV,
+                  paddingRight: showInlineSlashButton ? COMMAND_INSET : 16,
+                  minHeight: minBar,
+                },
                 inputWeb,
                 styles.textInputTransparent,
+                voiceShowChrome && styles.textInputVoiceHidden,
               ]}
+              pointerEvents={voiceShowChrome ? 'none' : 'auto'}
               underlineColorAndroid="transparent"
               value={value}
               onChangeText={onChangeText}
@@ -638,7 +866,7 @@ export const ChatComposer = forwardRef<ChatComposerRef, ChatComposerProps>(
               placeholderTextColor="transparent"
               selectionColor={darkMode ? COMPOSER_ACCENT_DARK : COMPOSER_ACCENT_LIGHT}
               cursorColor={darkMode ? COMPOSER_ACCENT_DARK : COMPOSER_ACCENT_LIGHT}
-              editable={connected}
+              editable={connected && !voiceShowChrome}
               multiline
               submitBehavior="submit"
               enterKeyHint="send"
@@ -649,6 +877,97 @@ export const ChatComposer = forwardRef<ChatComposerRef, ChatComposerProps>(
               onKeyPress={onWebKeyPress}
               textAlignVertical="top"
             />
+            {voiceShowChrome && voiceInline ? (
+              <View style={styles.voiceInlineOverlay} pointerEvents="box-none">
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Delete recording"
+                  onPress={() => void voiceInline.discardSession()}
+                  style={({ pressed }) => [
+                    styles.voiceTrashBtn,
+                    darkMode && styles.voiceTrashBtnDark,
+                    pressed && styles.hitPressed,
+                  ]}
+                >
+                  <Trash2 color={voiceTrashColor} size={compactDensity ? 17 : 18} strokeWidth={2} />
+                </Pressable>
+                <View style={styles.voiceCenterCluster}>
+                  <View style={styles.voiceMeterRow}>
+                    <Text
+                      style={[
+                        styles.voiceTimerText,
+                        {
+                          color: voiceInline.nearLimit
+                            ? darkMode
+                              ? '#fbbf24'
+                              : '#b45309'
+                            : CHAT_BUBBLE.metaOutgoing,
+                        },
+                      ]}
+                      numberOfLines={1}
+                    >
+                      {formatVoiceTimer(voiceInline.durationMs)}
+                      {voiceInline.nearLimit
+                        ? ` · ${Math.ceil(Math.max(0, voiceInline.maxDurationMs - voiceInline.durationMs) / 1000)}s`
+                        : ''}
+                    </Text>
+                    <View style={styles.voiceStickHost}>
+                      <WaveformVisualizer
+                        levels={voiceInline.waveformLevels}
+                        barCount={compactDensity ? 32 : 40}
+                        height={compactDensity ? 20 : 24}
+                        presentation="sticks"
+                        variant="outgoing"
+                      />
+                    </View>
+                  </View>
+                  {!voicePreviewPhase ? (
+                    <View style={styles.voiceInlineActions}>
+                      {voiceInline.canPause && voiceInline.phase === 'recording' ? (
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityLabel="Pause recording"
+                          onPress={() => void voiceInline.pauseEngine()}
+                          style={({ pressed }) => [
+                            styles.voiceIconBtn,
+                            darkMode && styles.voiceIconBtnDark,
+                            pressed && styles.hitPressed,
+                          ]}
+                        >
+                          <Pause color={darkMode ? '#f1f5f9' : ICON} size={compactDensity ? 18 : 20} strokeWidth={2} />
+                        </Pressable>
+                      ) : null}
+                      {voiceInline.canPause && voiceInline.phase === 'paused' ? (
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityLabel="Resume recording"
+                          onPress={() => void voiceInline.resumeEngine()}
+                          style={({ pressed }) => [
+                            styles.voiceIconBtn,
+                            darkMode && styles.voiceIconBtnDark,
+                            pressed && styles.hitPressed,
+                          ]}
+                        >
+                          <Play color={darkMode ? '#f1f5f9' : ICON} size={compactDensity ? 18 : 20} strokeWidth={2} />
+                        </Pressable>
+                      ) : null}
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel="Stop and review"
+                        onPress={() => void voiceInline.stopToPreview()}
+                        style={({ pressed }) => [
+                          styles.voiceStopBtn,
+                          { backgroundColor: voiceAccent },
+                          pressed && styles.hitPressed,
+                        ]}
+                      >
+                        <Square color={voiceAccentFg} size={14} fill={voiceAccentFg} strokeWidth={0} />
+                      </Pressable>
+                    </View>
+                  ) : null}
+                </View>
+              </View>
+            ) : null}
             {showInlineSlashButton ? (
               <Pressable
                 accessibilityRole="button"
@@ -675,58 +994,166 @@ export const ChatComposer = forwardRef<ChatComposerRef, ChatComposerProps>(
             ) : null}
           </View>
 
-          <View style={styles.rightSlot}>
-            {hasTyped ? (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="Send message"
-                onPress={trySend}
-                disabled={!canSend}
-                style={({ pressed }) => [
-                  styles.sendCircle,
-                  darkMode && styles.sendCircleDark,
-                  !canSend && styles.sendCircleDisabled,
-                  pressed && canSend && styles.sendCirclePressed,
-                ]}
-              >
-                <Send
-                  color={!canSend ? '#64748b' : darkMode ? '#0f172a' : '#f8fafc'}
-                  size={18}
-                  strokeWidth={2}
-                />
-              </Pressable>
-            ) : (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="Voice message"
-                accessibilityHint="Press and hold to record, release to send"
-                disabled={!connected}
-                {...voiceWebHandlers}
-                style={({ pressed }) => [
-                  styles.micCircle,
-                  darkMode && styles.micCircleDark,
-                  isRecordingVoice && connected && styles.micCircleRecording,
-                  !connected && styles.micCircleDisabled,
-                  (pressed || isRecordingVoice) && connected && styles.micCirclePressed,
-                ]}
-              >
-                <Mic
-                  color={
-                    isRecordingVoice && connected
-                      ? '#ffffff'
-                      : !connected
-                        ? '#94a3b8'
-                        : darkMode
-                          ? '#cbd5e1'
-                          : '#475569'
+          {!voiceRecordingUi ? (
+            <View style={[styles.rightSlot, compactDensity && styles.rightSlotCompact]}>
+              {voicePreviewPhase && voiceInline ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Send voice message"
+                  onPress={() => void voiceInline.sendFromPreview()}
+                  disabled={!connected}
+                  style={({ pressed }) => [
+                    styles.sendCircle,
+                    compactDensity && styles.sendCircleCompact,
+                    darkMode && styles.sendCircleDark,
+                    !connected && styles.sendCircleDisabled,
+                    pressed && connected && styles.sendCirclePressed,
+                  ]}
+                >
+                  <Send
+                    color={!connected ? '#64748b' : darkMode ? '#0f172a' : '#f8fafc'}
+                    size={compactDensity ? 17 : 18}
+                    strokeWidth={2}
+                  />
+                </Pressable>
+              ) : hasTyped || mediaAugmentsSend || !voiceCaptureEnabled ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Send message"
+                  onPress={trySend}
+                  disabled={!canSend}
+                  style={({ pressed }) => [
+                    styles.sendCircle,
+                    compactDensity && styles.sendCircleCompact,
+                    darkMode && styles.sendCircleDark,
+                    !canSend && styles.sendCircleDisabled,
+                    pressed && canSend && styles.sendCirclePressed,
+                  ]}
+                >
+                  <Send
+                    color={!canSend ? '#64748b' : darkMode ? '#0f172a' : '#f8fafc'}
+                    size={compactDensity ? 17 : 18}
+                    strokeWidth={2}
+                  />
+                </Pressable>
+              ) : (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Voice message"
+                  accessibilityHint={
+                    voiceAccessibilityHint ?? 'Press and hold to record, release to send'
                   }
-                  size={18}
-                  strokeWidth={2}
-                />
+                  disabled={!connected}
+                  {...voiceWebHandlers}
+                  style={({ pressed }) => [
+                    styles.micCircle,
+                    compactDensity && styles.micCircleCompact,
+                    darkMode && styles.micCircleDark,
+                    isRecordingVoice && connected && styles.micCircleRecording,
+                    !connected && styles.micCircleDisabled,
+                    (pressed || isRecordingVoice) && connected && styles.micCirclePressed,
+                  ]}
+                >
+                  <Mic
+                    color={
+                      isRecordingVoice && connected
+                        ? '#ffffff'
+                        : !connected
+                          ? '#94a3b8'
+                          : darkMode
+                            ? '#cbd5e1'
+                            : '#475569'
+                    }
+                    size={compactDensity ? 17 : 18}
+                    strokeWidth={2}
+                  />
+                </Pressable>
+              )}
+            </View>
+          ) : null}
+            </View>
+            </GestureDetector>
+            {voiceShowChrome && voiceInline && !compactDensity ? (
+              <Text style={[styles.voiceFooterHint, { color: darkMode ? '#94a3b8' : '#64748b' }]}>
+                {Platform.OS === 'web'
+                  ? 'Drag left on the bar to discard · drag up to lock hands-free'
+                  : 'Slide left to discard · slide up to lock hands-free'}
+              </Text>
+            ) : null}
+          </Animated.View>
+        </Animated.View>
+
+        <Modal
+          visible={attachMenuOpen && Boolean(onOpenSmileyPanel && onOpenMediaPicker)}
+          transparent
+          animationType="fade"
+          onRequestClose={() => setAttachMenuOpen(false)}
+        >
+          <View style={styles.attachMenuRoot}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Dismiss"
+              style={styles.attachMenuBackdrop}
+              onPress={() => setAttachMenuOpen(false)}
+            />
+            <View
+              style={[
+                styles.attachMenuCard,
+                darkMode && styles.attachMenuCardDark,
+                {
+                  marginBottom: Math.max(insets.bottom, 10) + (compactDensity ? 48 : 56),
+                  marginHorizontal: compactDensity ? 8 : 12,
+                },
+              ]}
+            >
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Open emoji, GIF, and sticker picker"
+                onPress={() => {
+                  setAttachMenuOpen(false);
+                  openSmiley();
+                }}
+                style={({ pressed }) => [
+                  styles.attachMenuRow,
+                  pressed && (darkMode ? styles.attachMenuRowPressedDark : styles.attachMenuRowPressed),
+                ]}
+              >
+                <Smile color={smileyColor} size={22} strokeWidth={2} />
+                <View style={styles.attachMenuTextCol}>
+                  <Text style={[styles.attachMenuTitle, darkMode && styles.attachMenuTitleDark]}>
+                    Stickers & emoji
+                  </Text>
+                  <Text style={[styles.attachMenuSub, darkMode && styles.attachMenuSubDark]}>
+                    GIFs, stickers, Eddie panel
+                  </Text>
+                </View>
               </Pressable>
-            )}
+              <View style={[styles.attachMenuDivider, darkMode && styles.attachMenuDividerDark]} />
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Add photo or video"
+                onPress={() => {
+                  setAttachMenuOpen(false);
+                  openMediaPicker();
+                }}
+                style={({ pressed }) => [
+                  styles.attachMenuRow,
+                  pressed && (darkMode ? styles.attachMenuRowPressedDark : styles.attachMenuRowPressed),
+                ]}
+              >
+                <ImagePlus color={smileyColor} size={22} strokeWidth={2} />
+                <View style={styles.attachMenuTextCol}>
+                  <Text style={[styles.attachMenuTitle, darkMode && styles.attachMenuTitleDark]}>
+                    Photos & videos
+                  </Text>
+                  <Text style={[styles.attachMenuSub, darkMode && styles.attachMenuSubDark]}>
+                    Gallery or camera
+                  </Text>
+                </View>
+              </Pressable>
+            </View>
           </View>
-        </View>
+        </Modal>
       </View>
     );
   }
@@ -738,6 +1165,10 @@ const styles = StyleSheet.create({
     paddingTop: 6,
     paddingBottom: 2,
     backgroundColor: 'transparent',
+  },
+  footerCompact: {
+    paddingTop: 0,
+    paddingBottom: 0,
   },
   replyPad: {
     marginHorizontal: 12,
@@ -907,24 +1338,39 @@ const styles = StyleSheet.create({
   },
   pill: {
     marginHorizontal: 10,
-    marginTop: 0,
-    marginBottom: 4,
+    marginTop: 4,
+    marginBottom: 8,
     flexDirection: 'row',
     alignItems: 'center',
     alignSelf: 'stretch',
     width: '100%',
-    gap: 2,
+    gap: 4,
+    minHeight: 60,
+    paddingLeft: 8,
+    paddingRight: 8,
+    paddingVertical: 6,
+    borderRadius: 30,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  pillCompact: {
+    marginHorizontal: 2,
+    marginTop: 0,
+    marginBottom: 0,
+    minHeight: 44,
     paddingLeft: 4,
     paddingRight: 4,
     paddingVertical: 2,
     borderRadius: 20,
-    borderWidth: StyleSheet.hairlineWidth,
+    gap: 2,
   },
   pillWeb: {
     /** Fill available footer width so it adapts across browser sizes. */
     width: '100%',
     marginHorizontal: 0,
     maxWidth: '100%',
+  },
+  pillWebCompact: {
+    marginHorizontal: 0,
   },
   pillLight: {
     backgroundColor: '#ffffff',
@@ -935,21 +1381,31 @@ const styles = StyleSheet.create({
     borderColor: 'rgba(255, 255, 255, 0.1)',
   },
   pillShadowWeb: {
-    boxShadow: '0 10px 28px rgba(15, 23, 42, 0.2), 0 2px 8px rgba(15, 23, 42, 0.14)',
+    boxShadow: 'none',
+    elevation: 0,
+    shadowOpacity: 0,
+    shadowRadius: 0,
+    shadowOffset: { width: 0, height: 0 },
   },
   pillShadowNative: {
-    shadowColor: '#0f172a',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.08,
-    shadowRadius: 8,
+    ...resolveShadow({
+      shadowColor: '#0f172a',
+      shadowOffset: { width: 0, height: 2 },
+      shadowOpacity: 0.08,
+      shadowRadius: 8,
+    }),
     elevation: 3,
   },
   smileyBtn: {
-    width: 32,
-    height: 36,
+    width: 40,
+    height: 44,
     alignItems: 'center',
     justifyContent: 'center',
     marginLeft: 0,
+  },
+  smileyBtnCompact: {
+    width: 34,
+    height: 38,
   },
   hitDisabled: {
     opacity: 0.55,
@@ -962,15 +1418,16 @@ const styles = StyleSheet.create({
     minWidth: 0,
     position: 'relative',
     justifyContent: 'center',
-    borderRadius: 16,
+    borderRadius: 22,
     backgroundColor: 'transparent',
     borderWidth: 0,
     overflow: 'hidden',
   },
+  inputShellCompact: {
+    borderRadius: 16,
+  },
   richOverlay: {
     ...StyleSheet.absoluteFillObject,
-    paddingTop: INPUT_PAD_V,
-    paddingBottom: INPUT_PAD_V,
     paddingLeft: 12,
     fontSize: 15,
     lineHeight: 20,
@@ -998,12 +1455,9 @@ const styles = StyleSheet.create({
     fontSize: 15,
     lineHeight: 20,
     color: ICON,
-    paddingTop: INPUT_PAD_V,
-    paddingBottom: INPUT_PAD_V,
     paddingLeft: 12,
     margin: 0,
     backgroundColor: 'transparent',
-    minHeight: MIN_INPUT_H - 2,
   },
   textInputTransparent: {
     color: 'transparent',
@@ -1035,15 +1489,24 @@ const styles = StyleSheet.create({
     color: '#94a3b8',
   },
   rightSlot: {
-    width: 40,
-    height: 40,
+    width: 44,
+    height: 44,
     alignItems: 'center',
     justifyContent: 'center',
   },
+  rightSlotCompact: {
+    width: 40,
+    height: 40,
+  },
+  micCircleCompact: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+  },
   micCircle: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
+    width: 40,
+    height: 40,
+    borderRadius: 20,
     backgroundColor: '#f1f5f9',
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: 'rgba(15, 23, 42, 0.1)',
@@ -1065,11 +1528,16 @@ const styles = StyleSheet.create({
   micCirclePressed: {
     opacity: 0.92,
   },
+  sendCircleCompact: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+  },
   sendCircle: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
-    backgroundColor: '#1e293b',
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    backgroundColor: '#1da1f2',
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: 'rgba(15, 23, 42, 0.2)',
     alignItems: 'center',
@@ -1085,5 +1553,196 @@ const styles = StyleSheet.create({
   },
   sendCirclePressed: {
     opacity: 0.9,
+  },
+  textInputVoiceHidden: {
+    opacity: 0,
+  },
+  voiceLockBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginHorizontal: 12,
+    marginBottom: 4,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 10,
+    backgroundColor: 'rgba(14, 165, 233, 0.08)',
+  },
+  voiceLockText: {
+    flex: 1,
+    fontSize: 12,
+    fontWeight: '600',
+    lineHeight: 16,
+  },
+  voiceCancelHint: {
+    fontSize: 12,
+    fontWeight: '700',
+    textAlign: 'center',
+    marginBottom: 4,
+    marginHorizontal: 12,
+  },
+  voiceInlineOverlay: {
+    ...StyleSheet.absoluteFillObject,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'flex-start',
+    width: '100%',
+    paddingLeft: 4,
+    paddingRight: 6,
+    gap: 6,
+  },
+  /** Fills space right of trash; timer + sticks + controls are centered as a group. */
+  voiceCenterCluster: {
+    flexGrow: 1,
+    flexShrink: 1,
+    flexBasis: 0,
+    minWidth: 0,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 10,
+    paddingHorizontal: 2,
+  },
+  /** Timer + stick waveform (compact strip, sticks align after timer). */
+  voiceMeterRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    flexShrink: 1,
+    minWidth: 0,
+    maxWidth: '78%',
+  },
+  voiceStickHost: {
+    flexGrow: 0,
+    flexShrink: 1,
+    minWidth: 52,
+    maxWidth: 200,
+    alignSelf: 'stretch',
+    justifyContent: 'flex-start',
+  },
+  voiceTimerText: {
+    flexShrink: 0,
+    fontSize: 11,
+    fontWeight: '800',
+    fontVariant: ['tabular-nums'],
+    letterSpacing: -0.2,
+  },
+  voiceInlineActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexShrink: 0,
+    gap: 4,
+  },
+  voiceTrashBtn: {
+    flexShrink: 0,
+    width: 30,
+    height: 30,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: 'rgba(148, 163, 184, 0.16)',
+  },
+  voiceTrashBtnDark: {
+    backgroundColor: 'rgba(148, 163, 184, 0.12)',
+  },
+  voiceIconBtn: {
+    width: 30,
+    height: 30,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: 'rgba(148, 163, 184, 0.16)',
+  },
+  voiceIconBtnDark: {
+    backgroundColor: 'rgba(51, 65, 85, 0.55)',
+  },
+  voiceStopBtn: {
+    width: 30,
+    height: 30,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  voiceFooterHint: {
+    marginTop: 2,
+    marginBottom: 2,
+    marginHorizontal: 12,
+    fontSize: 11,
+    fontWeight: '600',
+    textAlign: 'center',
+    lineHeight: 14,
+  },
+  attachMenuRoot: {
+    flex: 1,
+    flexDirection: 'column',
+    justifyContent: 'flex-end',
+    backgroundColor: 'rgba(15, 23, 42, 0.42)',
+  },
+  attachMenuBackdrop: {
+    flex: 1,
+    width: '100%',
+  },
+  attachMenuCard: {
+    borderRadius: 16,
+    overflow: 'hidden',
+    backgroundColor: '#ffffff',
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: 'rgba(148, 163, 184, 0.45)',
+    ...(Platform.OS === 'web'
+      ? { boxShadow: '0 10px 40px rgba(15, 23, 42, 0.18)' }
+      : {
+          shadowColor: '#0f172a',
+          shadowOffset: { width: 0, height: 4 },
+          shadowOpacity: 0.12,
+          shadowRadius: 12,
+          elevation: 8,
+        }),
+  },
+  attachMenuCardDark: {
+    backgroundColor: 'rgba(30, 41, 59, 0.98)',
+    borderColor: 'rgba(148, 163, 184, 0.22)',
+  },
+  attachMenuRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    paddingVertical: 14,
+    paddingHorizontal: 14,
+    backgroundColor: 'transparent',
+  },
+  attachMenuRowPressed: {
+    backgroundColor: 'rgba(226, 232, 240, 0.65)',
+  },
+  attachMenuRowPressedDark: {
+    backgroundColor: 'rgba(51, 65, 85, 0.55)',
+  },
+  attachMenuTextCol: {
+    flex: 1,
+    minWidth: 0,
+  },
+  attachMenuTitle: {
+    fontSize: 15,
+    fontWeight: '700',
+    color: '#0f172a',
+  },
+  attachMenuTitleDark: {
+    color: '#f1f5f9',
+  },
+  attachMenuSub: {
+    marginTop: 2,
+    fontSize: 12,
+    fontWeight: '600',
+    color: '#64748b',
+  },
+  attachMenuSubDark: {
+    color: '#94a3b8',
+  },
+  attachMenuDivider: {
+    height: StyleSheet.hairlineWidth,
+    backgroundColor: 'rgba(148, 163, 184, 0.35)',
+    marginLeft: 14,
+  },
+  attachMenuDividerDark: {
+    backgroundColor: 'rgba(148, 163, 184, 0.22)',
   },
 });

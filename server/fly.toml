@@ -1,4 +1,4 @@
-# Circle API — public URL: https://status.thecircleplatform.org (custom domain on Fly)
+# Circle API — Fly app hostname: https://silent-frost-6804.fly.dev (custom domains may alias the same app)
 # Deploy: cd server && fly deploy
 #
 # DM auto-delete purge runs in-process (setInterval every 15m in server.js). Keep at least one
@@ -8,6 +8,9 @@ primary_region = "sin"
 
 [build]
   dockerfile = "Dockerfile"
+
+[deploy]
+  release_command = "node scripts/run-migrations.js"
 
 [http_service]
   internal_port = 8080

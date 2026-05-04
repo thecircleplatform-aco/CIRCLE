@@ -103,7 +103,25 @@ fly secrets set \
 fly secrets set DEEPSEEK_API_KEY="sk-..."
 ```
 
-## 5) Deploy
+## 5) Database schema (migrations)
+
+Schema is defined in `db.js` (`runMigrations()`). It is **idempotent** (safe to run many times).
+
+| When it runs | What happens |
+|--------------|----------------|
+| **`fly deploy`** | `[deploy].release_command` runs `node scripts/run-migrations.js` **before** new machines receive traffic. If this fails, the deploy rolls back. |
+| **`node server.js` / `npm start`** | `initDb()` calls `runMigrations()` on startup, so a running server always picks up new DDL after a restart. |
+
+**Manual run** (local or any host with `DATABASE_URL`):
+
+```bash
+cd server
+npm run migrate
+```
+
+Recent additions include **`user_call_prefs`** (DM/WebRTC call settings: `GET`/`PATCH` `/api/me/call-prefs`).
+
+## 6) Deploy
 
 From repo root (PowerShell):
 
@@ -118,13 +136,13 @@ cd server
 fly deploy --ha=false
 ```
 
-## 6) Verify
+## 7) Verify
 
 - `https://<app>.fly.dev/` — status page (`Circle Backend Online`)
 - `https://<app>.fly.dev/health`
 - With a custom domain (example: `status.thecircleplatform.org`): same paths on `https://status.thecircleplatform.org/health`
 
-## 7) Custom domain on Fly
+## 8) Custom domain on Fly
 
 Example hostname: **`status.thecircleplatform.org`** → same Fly app as in `server/fly.toml`.
 
@@ -149,7 +167,7 @@ fly secrets set \
 
 4. **CORS** — `CORS_ORIGINS` must list every browser origin that calls this API (admin UI, Expo web, marketing site). Add or keep `http://localhost:5175` (etc.) for local dev.
 
-## 8) WebSocket signaling
+## 9) WebSocket signaling
 
 Use namespace: `/voice`
 
@@ -166,7 +184,7 @@ Server emits:
 - `voice:participant_muted`
 - `voice:signal`
 
-## 9) Leaving an old Fly account
+## 10) Leaving an old Fly account
 
 There is nothing app-specific stored in git besides the placeholder `app` name in `server/fly.toml`. On the machine you used before, you can remove old state if needed:
 

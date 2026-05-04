@@ -1,4 +1,6 @@
+const crypto = require('crypto');
 const authService = require('./authService');
+const dmP2pCallService = require('./dmP2pCallService');
 const { hit } = require('./rateLimit');
 
 function normalizeToken(input) {
@@ -12,6 +14,12 @@ function normalizeToken(input) {
 function safeString(v, max = 128) {
   if (typeof v !== 'string') return '';
   return v.trim().slice(0, max);
+}
+
+function sanitizeChatText(raw) {
+  if (typeof raw !== 'string') return '';
+  const s = raw.replace(/\r/g, '').replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g, '').trim();
+  return s.slice(0, 500);
 }
 
 function setupVoiceSignaling(io) {
@@ -64,9 +72,14 @@ function setupVoiceSignaling(io) {
         ack?.({ ok: false, error: 'rate_limited', retryAfterMs: lim.retryAfterMs });
         return;
       }
-      const roomId = safeString(payload?.roomId, 64);
+      const roomId = safeString(payload?.roomId, 128);
       if (!roomId) {
         ack?.({ ok: false, error: 'bad_room_id' });
+        return;
+      }
+      const dmGate = dmP2pCallService.assertCanJoinDmCallRoom(userId, roomId);
+      if (!dmGate.ok) {
+        ack?.({ ok: false, error: dmGate.error || 'dm_call_join_denied' });
         return;
       }
       socket.join(roomId);
@@ -83,7 +96,7 @@ function setupVoiceSignaling(io) {
     });
 
     socket.on('voice:leave_room', (payload, ack) => {
-      const roomId = safeString(payload?.roomId, 64);
+      const roomId = safeString(payload?.roomId, 128);
       if (!roomId) {
         ack?.({ ok: false, error: 'bad_room_id' });
         return;
@@ -101,7 +114,7 @@ function setupVoiceSignaling(io) {
     });
 
     socket.on('voice:mute', (payload, ack) => {
-      const roomId = safeString(payload?.roomId, 64);
+      const roomId = safeString(payload?.roomId, 128);
       if (!roomId || !joinedRooms.has(roomId)) {
         ack?.({ ok: false, error: 'not_in_room' });
         return;
@@ -123,7 +136,7 @@ function setupVoiceSignaling(io) {
         ack?.({ ok: false, error: 'rate_limited', retryAfterMs: lim.retryAfterMs });
         return;
       }
-      const roomId = safeString(payload?.roomId, 64);
+      const roomId = safeString(payload?.roomId, 128);
       const toSocketId = safeString(payload?.toSocketId, 64);
       if (!roomId || !joinedRooms.has(roomId) || !toSocketId) {
         ack?.({ ok: false, error: 'bad_signal_target' });
@@ -147,6 +160,38 @@ function setupVoiceSignaling(io) {
         payload: payload?.payload || null,
       });
       ack?.({ ok: true });
+    });
+
+    socket.on('voice:room_chat_send', (payload, ack) => {
+      const lim = voiceHit('chat', 48, 60_000);
+      if (!lim.ok) {
+        ack?.({ ok: false, error: 'rate_limited', retryAfterMs: lim.retryAfterMs });
+        return;
+      }
+      const roomId = safeString(payload?.roomId, 128);
+      if (!roomId || !joinedRooms.has(roomId)) {
+        ack?.({ ok: false, error: 'not_in_room' });
+        return;
+      }
+      const dmGate = dmP2pCallService.assertCanJoinDmCallRoom(userId, roomId);
+      if (!dmGate.ok) {
+        ack?.({ ok: false, error: dmGate.error || 'dm_call_join_denied' });
+        return;
+      }
+      const text = sanitizeChatText(payload?.text);
+      if (!text.length) {
+        ack?.({ ok: false, error: 'empty' });
+        return;
+      }
+      const message = {
+        id: typeof crypto.randomUUID === 'function' ? crypto.randomUUID() : `m_${Date.now()}_${Math.random().toString(16).slice(2)}`,
+        roomId,
+        userId,
+        text,
+        sentAt: Date.now(),
+      };
+      voiceNsp.to(roomId).emit('voice:room_chat', message);
+      ack?.({ ok: true, message });
     });
 
     socket.on('disconnect', () => {

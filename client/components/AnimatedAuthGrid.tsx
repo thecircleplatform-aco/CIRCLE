@@ -97,12 +97,23 @@ export function AnimatedAuthGrid() {
     [grid.rows]
   );
 
+  /** Restrained cyan + slate grid (aligned with app primary) — reads enterprise, not “startup rainbow”. */
   const verticalPalette = useMemo(
-    () => ['rgba(88,178,255,0.2)', 'rgba(181,110,255,0.2)', 'rgba(78,233,170,0.18)', 'rgba(255,131,191,0.2)'],
+    () => [
+      'rgba(34,158,217,0.14)',
+      'rgba(100,116,139,0.12)',
+      'rgba(34,158,217,0.1)',
+      'rgba(148,163,184,0.1)',
+    ],
     []
   );
   const horizontalPalette = useMemo(
-    () => ['rgba(255,186,92,0.18)', 'rgba(95,203,255,0.16)', 'rgba(184,124,255,0.18)', 'rgba(124,255,212,0.16)'],
+    () => [
+      'rgba(148,163,184,0.11)',
+      'rgba(34,158,217,0.12)',
+      'rgba(71,85,105,0.1)',
+      'rgba(34,158,217,0.09)',
+    ],
     []
   );
 
@@ -151,7 +162,7 @@ const lineStyles = StyleSheet.create({
     width: 280,
     height: 280,
     borderRadius: 140,
-    backgroundColor: 'rgba(124,92,255,0.45)',
+    backgroundColor: 'rgba(34,158,217,0.22)',
     top: -44,
     left: -64,
   },
@@ -160,7 +171,7 @@ const lineStyles = StyleSheet.create({
     width: 320,
     height: 320,
     borderRadius: 160,
-    backgroundColor: 'rgba(73,191,255,0.38)',
+    backgroundColor: 'rgba(100,116,139,0.18)',
     bottom: -86,
     right: -72,
   },
@@ -169,7 +180,7 @@ const lineStyles = StyleSheet.create({
     width: 260,
     height: 260,
     borderRadius: 130,
-    backgroundColor: 'rgba(255,126,180,0.32)',
+    backgroundColor: 'rgba(34,158,217,0.14)',
     top: '36%',
     right: '-18%',
   },

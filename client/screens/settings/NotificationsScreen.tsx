@@ -23,6 +23,8 @@ function ToggleRow({
   rowStyle,
   labelColor,
   hintColor,
+  accent,
+  switchThumbOn,
 }: {
   label: string;
   hint: string;
@@ -32,6 +34,8 @@ function ToggleRow({
   rowStyle: object;
   labelColor: string;
   hintColor: string;
+  accent: string;
+  switchThumbOn: string;
 }) {
   return (
     <View style={rowStyle}>
@@ -43,8 +47,8 @@ function ToggleRow({
         value={enabled}
         onValueChange={onValueChange}
         disabled={disabled}
-        thumbColor={enabled ? '#c7d2fe' : '#f8fafc'}
-        trackColor={{ false: '#cbd5e1', true: '#6366f1' }}
+        thumbColor={enabled ? switchThumbOn : '#f8fafc'}
+        trackColor={{ false: '#cbd5e1', true: accent }}
       />
     </View>
   );
@@ -53,6 +57,7 @@ function ToggleRow({
 export default function NotificationsScreen({ onBack, value, savingKey, onToggle }: Props) {
   const { mode, theme } = useShellTheme();
   const dark = mode === 'dark';
+  const switchThumbOn = dark ? '#e0f2fe' : '#f0f9ff';
   const rowStyle = [
     styles.row,
     { borderColor: theme.border, backgroundColor: theme.surface2 },
@@ -76,6 +81,8 @@ export default function NotificationsScreen({ onBack, value, savingKey, onToggle
           rowStyle={rowStyle}
           labelColor={theme.text}
           hintColor={theme.textMuted}
+          accent={theme.accent}
+          switchThumbOn={switchThumbOn}
           onValueChange={(v) => onToggle('messages', v)}
         />
         <ToggleRow
@@ -86,6 +93,8 @@ export default function NotificationsScreen({ onBack, value, savingKey, onToggle
           rowStyle={rowStyle}
           labelColor={theme.text}
           hintColor={theme.textMuted}
+          accent={theme.accent}
+          switchThumbOn={switchThumbOn}
           onValueChange={(v) => onToggle('circleActivity', v)}
         />
         <ToggleRow
@@ -96,6 +105,8 @@ export default function NotificationsScreen({ onBack, value, savingKey, onToggle
           rowStyle={rowStyle}
           labelColor={theme.text}
           hintColor={theme.textMuted}
+          accent={theme.accent}
+          switchThumbOn={switchThumbOn}
           onValueChange={(v) => onToggle('voiceRoomReminders', v)}
         />
         <ToggleRow
@@ -106,6 +117,8 @@ export default function NotificationsScreen({ onBack, value, savingKey, onToggle
           rowStyle={rowStyle}
           labelColor={theme.text}
           hintColor={theme.textMuted}
+          accent={theme.accent}
+          switchThumbOn={switchThumbOn}
           onValueChange={(v) => onToggle('mentions', v)}
         />
         <ToggleRow
@@ -116,6 +129,8 @@ export default function NotificationsScreen({ onBack, value, savingKey, onToggle
           rowStyle={rowStyle}
           labelColor={theme.text}
           hintColor={theme.textMuted}
+          accent={theme.accent}
+          switchThumbOn={switchThumbOn}
           onValueChange={(v) => onToggle('emailNotifications', v)}
         />
       </ScrollView>

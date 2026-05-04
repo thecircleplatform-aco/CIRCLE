@@ -1,11 +1,12 @@
 import React from 'react';
-import { Modal, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Modal, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import {
   clearIncomingDmVoiceInvite,
   requestDmCalleeJoinMeeting,
   setActiveTab,
   useNavigationStore,
 } from '../hooks/useNavigationStore';
+import { shellPathForTab } from '../lib/chatRoute';
 import { useShellTheme } from '../contexts/ShellThemeContext';
 
 export default function DmIncomingVoiceCallOverlay() {
@@ -33,6 +34,10 @@ export default function DmIncomingVoiceCallOverlay() {
                 const mid = inv.meetingId;
                 clearIncomingDmVoiceInvite();
                 setActiveTab('rooms');
+                if (Platform.OS === 'web' && typeof window !== 'undefined') {
+                  const path = shellPathForTab('rooms');
+                  if (window.location.pathname !== path) window.history.pushState({}, '', path);
+                }
                 requestDmCalleeJoinMeeting(mid);
               }}
             >

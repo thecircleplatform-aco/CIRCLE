@@ -11,6 +11,7 @@ import Animated, {
   withSpring,
 } from 'react-native-reanimated';
 
+import { motionSpringSnap } from '../../lib/appMotion';
 import { replyHapticCommit, replyHapticLight } from '../../lib/haptics';
 import { createDoubleTapReplyGesture } from './DoubleTapReplyHandler';
 
@@ -139,7 +140,7 @@ export function SwipeableMessageBubble({
 }: SwipeableMessageBubbleProps) {
   const dragX = useSharedValue(0);
 
-  const panEnabled = swipeEnabled && Platform.OS !== 'web' && !disabled;
+  const panEnabled = swipeEnabled && !disabled;
 
   const commitSwipe = useCallback(() => {
     triggerSwipeReply(onQuickReply);
@@ -162,7 +163,7 @@ export function SwipeableMessageBubble({
           if (passed) {
             runOnJS(commitSwipe)();
           }
-          dragX.value = withSpring(0, { damping: 17, stiffness: 260 });
+          dragX.value = withSpring(0, motionSpringSnap);
         }),
     [commitSwipe, dragX, panEnabled]
   );
@@ -199,7 +200,26 @@ export function SwipeableMessageBubble({
 
   const stubPan = useMemo(() => Gesture.Pan().enabled(false), []);
 
+  /** Web: RNGH multi-tap is flaky; keep click-sequence wrapping inside the pan layer. */
+  const useWebMultiTap = Platform.OS === 'web' && (wantsDouble || wantsTriple);
+  const innerContent = useMemo(() => {
+    if (!useWebMultiTap) {
+      return children;
+    }
+    return (
+      <WebMultiTapWrap
+        onQuickReply={wantsDouble ? onQuickReply : undefined}
+        onTriple={wantsTriple ? onTripleTapTranslate : undefined}
+      >
+        {children}
+      </WebMultiTapWrap>
+    );
+  }, [children, useWebMultiTap, wantsDouble, wantsTriple, onQuickReply, onTripleTapTranslate]);
+
   const composed = useMemo(() => {
+    if (Platform.OS === 'web') {
+      return panEnabled ? pan : stubPan;
+    }
     const p = panEnabled ? pan : stubPan;
     if (wantsTriple) {
       if (wantsDouble) {
@@ -222,6 +242,9 @@ export function SwipeableMessageBubble({
     return Gesture.Exclusive(p, doubleTap);
   }, [doubleTap, doubleTapDisabled, pan, panEnabled, stubPan, tripleTap, wantsDouble, wantsTriple]);
 
+  /** Web keeps overflow visible when there is no horizontal peel, so bubble shadows are not cropped. */
+  const outerClipStyle = Platform.OS === 'web' && !panEnabled ? styles.clipWeb : styles.clip;
+
   const bubbleStyle = useAnimatedStyle(() => ({
     transform: [{ translateX: dragX.value }],
   }));
@@ -242,35 +265,22 @@ export function SwipeableMessageBubble({
     );
   }
 
-  if (Platform.OS === 'web') {
-    if (!wantsDouble && !wantsTriple) {
-      return (
-        <View style={styles.clipWeb} collapsable={false}>
-          {children}
-        </View>
-      );
-    }
-    return (
-      <View style={styles.clipWeb}>
-        <WebMultiTapWrap
-          onQuickReply={wantsDouble ? onQuickReply : undefined}
-          onTriple={wantsTriple ? onTripleTapTranslate : undefined}
-        >
-          {children}
-        </WebMultiTapWrap>
-      </View>
-    );
-  }
-
   if (!panEnabled && doubleTapDisabled && !wantsTriple) {
     return (
-      <View style={styles.clip} collapsable={false}>
-        {children}
+      <View style={outerClipStyle} collapsable={false}>
+        {innerContent}
       </View>
     );
   }
 
   if (!panEnabled && wantsTriple) {
+    if (Platform.OS === 'web') {
+      return (
+        <View style={outerClipStyle} collapsable={false}>
+          {innerContent}
+        </View>
+      );
+    }
     return (
       <View style={styles.clip} collapsable={false}>
         <GestureDetector gesture={tripleTap}>
@@ -281,14 +291,14 @@ export function SwipeableMessageBubble({
   }
 
   return (
-    <View style={styles.clip}>
+    <View style={outerClipStyle}>
       <Animated.View style={[styles.replyLane, tintStyle]} pointerEvents="none" />
       <Animated.View style={[styles.replyIconWrap, hintStyle]} pointerEvents="none">
         <MessageCircleReply color="#e2e8f0" size={22} strokeWidth={2} />
       </Animated.View>
       <GestureDetector gesture={composed}>
         <Animated.View style={[styles.fore, bubbleStyle]} collapsable={false}>
-          {children}
+          {innerContent}
         </Animated.View>
       </GestureDetector>
     </View>
@@ -303,7 +313,7 @@ const styles = StyleSheet.create({
     maxWidth: '100%',
     borderRadius: 8,
   },
-  /** Web: don't clip shadows; swipe is off anyway. */
+  /** Web: don't clip shadows when horizontal swipe peel is disabled. */
   clipWeb: {
     position: 'relative',
     alignSelf: 'flex-start',

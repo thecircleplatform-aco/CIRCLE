@@ -1,6 +1,7 @@
 import {
   Download,
   Forward,
+  Layers,
   MapPin,
   MessageCircleReply,
   Pin,
@@ -21,6 +22,7 @@ export type ViewerActionId =
   | 'reply'
   | 'react'
   | 'star'
+  | 'edit'
   | 'pin'
   | 'forward'
   | 'download';
@@ -30,13 +32,16 @@ type Props = {
   onAction: (id: ViewerActionId) => void;
   /** Filled star for the Star action (favourites). */
   starFilled?: boolean;
+  /** Hide studio edit (e.g. stickers or multi-image albums). */
+  showEdit?: boolean;
 };
 
-const ACTIONS: { id: ViewerActionId; label: string; Icon: typeof Star }[] = [
+const ACTIONS: { id: ViewerActionId; label: string; Icon: typeof MapPin }[] = [
   { id: 'goTo', label: 'In chat', Icon: MapPin },
   { id: 'reply', label: 'Reply', Icon: MessageCircleReply },
   { id: 'react', label: 'React', Icon: SmilePlus },
   { id: 'star', label: 'Star', Icon: Star },
+  { id: 'edit', label: 'Edit', Icon: Layers },
   { id: 'pin', label: 'Pin', Icon: Pin },
   { id: 'forward', label: 'Forward', Icon: Forward },
   { id: 'download', label: 'Save', Icon: Download },
@@ -46,9 +51,9 @@ function IconGlyph({ children }: { children: React.ReactNode }) {
   return <View style={styles.glyph}>{children}</View>;
 }
 
-export function ViewerActions({ variant, onAction, starFilled }: Props) {
+export function ViewerActions({ variant, onAction, starFilled, showEdit = true }: Props) {
   const isWeb = variant === 'web';
-  const content = ACTIONS.map(({ id, label, Icon }) => {
+  const content = ACTIONS.filter((a) => a.id !== 'edit' || showEdit).map(({ id, label, Icon }) => {
     const isStar = id === 'star';
     const starColor = isStar && starFilled ? '#fbbf24' : '#f1f5f9';
     const starFill = isStar && starFilled ? '#fbbf24' : 'transparent';

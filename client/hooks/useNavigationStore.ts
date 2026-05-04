@@ -14,6 +14,8 @@ type NavigationState = {
     roomsLive: boolean;
     youDot: boolean;
   };
+  /** When true, Rooms is showing RealtimeKit voice/video — AppShell hides tab chrome for immersion. */
+  immersiveVoiceCall: boolean;
   /** Profile “Voice” → true 1:1 RealtimeKit meeting; Rooms tab consumes when active. */
   dmDirectCallSeq: number;
   dmDirectCallPeerUserId: string;
@@ -30,6 +32,7 @@ let state: NavigationState = {
     roomsLive: true,
     youDot: false,
   },
+  immersiveVoiceCall: false,
   dmDirectCallSeq: 0,
   dmDirectCallPeerUserId: '',
   dmDirectCallPeerName: '',
@@ -67,13 +70,34 @@ export function setBadges(next: Partial<NavigationState['badges']>) {
   emit();
 }
 
+export function setImmersiveVoiceCall(on: boolean) {
+  if (state.immersiveVoiceCall === on) return;
+  state = { ...state, immersiveVoiceCall: on };
+  emit();
+}
+
 /** Start a 1:1 Cloudflare RealtimeKit call to `peerUserId` (worker + ring). */
 export function requestDmDirectVoiceCall(ctx: { peerUserId: string; displayName: string }) {
   const id = String(ctx.peerUserId || '').trim();
   const name = String(ctx.displayName || 'Circle member').trim().slice(0, 80) || 'Circle member';
-  if (id.length < 8) return;
+  if (!id) return;
   state = {
     ...state,
+    dmDirectCallSeq: state.dmDirectCallSeq + 1,
+    dmDirectCallPeerUserId: id,
+    dmDirectCallPeerName: name,
+  };
+  emit();
+}
+
+/** Switch to Rooms and start outbound RealtimeKit 1:1 in one update (profile Voice button). */
+export function goToRoomsAndRequestDmDirectVoice(ctx: { peerUserId: string; displayName: string }) {
+  const id = String(ctx.peerUserId || '').trim();
+  const name = String(ctx.displayName || 'Circle member').trim().slice(0, 80) || 'Circle member';
+  if (!id) return;
+  state = {
+    ...state,
+    activeTab: 'rooms',
     dmDirectCallSeq: state.dmDirectCallSeq + 1,
     dmDirectCallPeerUserId: id,
     dmDirectCallPeerName: name,

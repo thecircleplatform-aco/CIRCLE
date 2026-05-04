@@ -14,7 +14,7 @@ export type UserProfileScreenProps = {
   onToggleTheme?: () => void;
   onOpenDirectMessage?: (peerUserId: string) => void;
   /** Start a 1:1 RealtimeKit call to this member; opens Home → Voice tab (worker + ring). */
-  onInviteVoiceCall?: (ctx: { peerUserId: string; displayName: string }) => void;
+  onInviteVoiceCall?: (ctx: { peerUserId: string; displayName: string; kind?: 'audio' | 'video' }) => void;
   onOpenAccountShare?: (userId: string) => void;
   onOpenReportUser?: (userId: string) => void;
   onOpenEditContact?: (userId: string) => void;
@@ -36,7 +36,8 @@ export default function UserProfileScreen({
 }: UserProfileScreenProps) {
   const [sessionUserId, setSessionUserId] = useState<string | null>(null);
   const overflowMenuOpenRef = useRef<(() => void) | null>(null);
-  const bg = darkMode ? '#0f172a' : '#f5f5f5';
+  /** Align with shell `theme.bg` / Drops feed in dark mode (no slate slab above black feed). */
+  const bg = darkMode ? '#000000' : '#f5f5f5';
   const text = darkMode ? '#f8fafc' : '#0f172a';
   const muted = darkMode ? '#94a3b8' : '#64748b';
 

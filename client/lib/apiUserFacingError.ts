@@ -20,7 +20,7 @@ const PRESERVE_EXACT_MESSAGE = new Set<string>([
 
 const OVERRIDES: Record<string, string> = {
   server_error: 'Something went wrong on our end. Please try again in a moment.',
-  not_found: "We couldn't find that.",
+  not_found: "We couldn't find that resource on the server.",
   not_member: "You're not a member of this circle.",
   forbidden: "You don't have permission to do that.",
   bad_request: 'That request was not valid.',
@@ -28,6 +28,8 @@ const OVERRIDES: Record<string, string> = {
   bad_room: 'That voice room is not available.',
   bad_peer: 'That contact is not valid.',
   peer_not_found: 'That user could not be found.',
+  user_blocked: 'This chat is not available because one of you has blocked the other.',
+  blocked: 'This chat is not available because one of you has blocked the other.',
   posting_forbidden: 'You cannot post in this circle.',
   cooldown: 'Please wait a moment before trying again.',
   https_required: 'This server requires HTTPS for that action.',
@@ -39,6 +41,9 @@ const OVERRIDES: Record<string, string> = {
   cms_ai_bad_key: 'The DeepSeek API key on the server is invalid. Update DEEPSEEK_API_KEY and redeploy.',
   invalid_or_expired_upload_token: 'Upload link expired or invalid. Please try again.',
   dm_prefs_missing: 'Chat preferences were missing from the server response. Please try again.',
+  unauthorized: 'Your sign-in expired. Please sign in again.',
+  invalid_token: 'Your sign-in expired. Please sign in again.',
+  bad_refresh: 'Your sign-in expired. Please sign in again.',
 };
 
 function humanizeSnake(code: string): string {

@@ -16,6 +16,14 @@ type VoicePresencePayload = {
   leftUserId?: string;
 };
 
+export type VoiceSignalPayload = {
+  roomId: string;
+  fromSocketId: string;
+  fromUserId: string;
+  signalType: 'offer' | 'answer' | 'ice-candidate';
+  payload: unknown;
+};
+
 let socket: Socket | null = null;
 let socketUserId: string | null = null;
 const signalingJoinedRoomIds = new Set<string>();
@@ -77,7 +85,7 @@ export async function joinVoiceSignalingRoom(
   userId: string,
   roomId: string,
   accessToken?: string | null
-): Promise<void> {
+): Promise<Array<{ socketId: string; userId: string; muted: boolean }>> {
   const s = ensureVoiceSignalingSocket(userId, accessToken);
   if (!s.connected) {
     await new Promise<void>((resolve, reject) => {
@@ -85,14 +93,14 @@ export async function joinVoiceSignalingRoom(
       s.once('connect_error', (e) => reject(e instanceof Error ? e : new Error(String(e))));
     });
   }
-  await new Promise<void>((resolve, reject) => {
+  return new Promise<Array<{ socketId: string; userId: string; muted: boolean }>>((resolve, reject) => {
     s.emit(
       'voice:join_room',
       { roomId },
-      (ack: { ok?: boolean; error?: string; roomId?: string } | undefined) => {
+      (ack: { ok?: boolean; error?: string; roomId?: string; participants?: Array<{ socketId: string; userId: string; muted: boolean }> } | undefined) => {
         if (ack?.ok) {
           signalingJoinedRoomIds.add(roomId);
-          resolve();
+          resolve(Array.isArray(ack.participants) ? ack.participants : []);
         } else {
           reject(new Error(ack?.error || 'voice_join_failed'));
         }
@@ -133,4 +141,113 @@ export function subscribeVoicePresence(
   return () => {
     s.off('voice:presence', fn);
   };
+}
+
+export function subscribeVoiceSignal(
+  userId: string,
+  handler: (payload: VoiceSignalPayload) => void,
+  accessToken?: string | null
+): () => void {
+  const s = ensureVoiceSignalingSocket(userId, accessToken);
+  const fn = (payload: VoiceSignalPayload) => {
+    handler(payload);
+  };
+  s.on('voice:signal', fn);
+  return () => {
+    s.off('voice:signal', fn);
+  };
+}
+
+export function sendVoiceSignal(
+  userId: string,
+  roomId: string,
+  toSocketId: string,
+  signalType: 'offer' | 'answer' | 'ice-candidate',
+  payload: unknown,
+  accessToken?: string | null
+): Promise<void> {
+  const s = ensureVoiceSignalingSocket(userId, accessToken);
+  return new Promise((resolve, reject) => {
+    s.emit(
+      'voice:signal',
+      { roomId, toSocketId, signalType, payload },
+      (ack: { ok?: boolean; error?: string } | undefined) => {
+        if (ack?.ok) resolve();
+        else reject(new Error(ack?.error || 'signal_failed'));
+      }
+    );
+  });
+}
+
+/** Ephemeral Socket.IO room for DM / invite flows that have no SQLite `voice_rooms` row. */
+const RT_SIGN_PREFIX = 'rtv:';
+
+/**
+ * Maps an active RealtimeKit call to the `/voice` namespace room used for signaling + live chat.
+ */
+export function voiceSignalingRoomIdForCall(sqliteVoiceRoomId: string, meetingId: string): string {
+  const r = String(sqliteVoiceRoomId || '').trim();
+  if (r) return r;
+  return `${RT_SIGN_PREFIX}${String(meetingId || '').trim()}`;
+}
+
+export type VoiceRoomChatMessage = {
+  id: string;
+  roomId: string;
+  userId: string;
+  text: string;
+  sentAt: number;
+};
+
+export function subscribeVoiceRoomChat(
+  userId: string,
+  handler: (payload: VoiceRoomChatMessage) => void,
+  accessToken?: string | null
+): () => void {
+  const s = ensureVoiceSignalingSocket(userId, accessToken);
+  const fn = (payload: VoiceRoomChatMessage) => {
+    handler(payload);
+  };
+  s.on('voice:room_chat', fn);
+  return () => {
+    s.off('voice:room_chat', fn);
+  };
+}
+
+async function waitVoiceSocketConnected(s: Socket): Promise<void> {
+  if (s.connected) return;
+  await new Promise<void>((resolve, reject) => {
+    const t = setTimeout(() => reject(new Error('voice_socket_connect_timeout')), 20000);
+    s.once('connect', () => {
+      clearTimeout(t);
+      resolve();
+    });
+    s.once('connect_error', (e) => {
+      clearTimeout(t);
+      reject(e instanceof Error ? e : new Error(String(e)));
+    });
+  });
+}
+
+export async function sendVoiceRoomChat(
+  userId: string,
+  roomId: string,
+  text: string,
+  accessToken?: string | null
+): Promise<VoiceRoomChatMessage> {
+  const s = ensureVoiceSignalingSocket(userId, accessToken);
+  await waitVoiceSocketConnected(s);
+  const body = String(text || '').trim();
+  return new Promise((resolve, reject) => {
+    const t = setTimeout(() => reject(new Error('chat_ack_timeout')), 15000);
+    s.emit(
+      'voice:room_chat_send',
+      { roomId, text: body },
+      (ack: { ok?: boolean; error?: string; message?: VoiceRoomChatMessage } | undefined) => {
+        clearTimeout(t);
+        if (ack?.ok && ack.message) resolve(ack.message);
+        else reject(new Error(ack?.error || 'chat_send_failed'));
+      }
+    );
+  });
 }

@@ -1,5 +1,6 @@
 import { usePreventScreenCapture } from 'expo-screen-capture';
 import React from 'react';
+import { Platform } from 'react-native';
 
 const keys = {
   stack: 'circleUserProfileStack',
@@ -12,6 +13,7 @@ const keys = {
  * @see https://docs.expo.dev/versions/latest/sdk/screen-capture/
  */
 export function UserProfileScreenCaptureGuard({ variant }: { variant: 'stack' | 'modal' | 'self' }) {
+  if (Platform.OS === 'web') return null;
   usePreventScreenCapture(keys[variant]);
   return null;
 }

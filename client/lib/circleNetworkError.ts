@@ -7,6 +7,9 @@ import { circleApiBaseUrl, showCircleApiDevHintsInUi } from './circleApiEnv';
  */
 export function humanizeCircleFetchError(e: unknown, t: (key: string) => string): string {
   const m = e instanceof Error ? e.message : String(e);
+  if (/addParticipant:\s*Not Found/i.test(m) || /createMeeting:\s*Not Found/i.test(m)) {
+    return 'RealtimeKit could not start or join the SFU meeting. Deploy the latest voice worker, then in Cloudflare → RealtimeKit ensure a preset named like wrangler’s REALTIMEKIT_PRESET_NAME exists for this app.';
+  }
   const isNet = /failed to fetch|network request failed|load failed|networkerror/i.test(m);
   if (!isNet) return m;
 
@@ -14,7 +17,7 @@ export function humanizeCircleFetchError(e: unknown, t: (key: string) => string)
 
   if (Platform.OS === 'web' && typeof window !== 'undefined') {
     if (window.location.hostname === '127.0.0.1') {
-      const port = window.location.port || '8003';
+      const port = window.location.port || '8005';
       return t('errors.network.webUseLocalhost').replace(/\{port\}/g, port);
     }
     if (devHints) {

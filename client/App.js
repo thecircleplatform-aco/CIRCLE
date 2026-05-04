@@ -3,9 +3,11 @@ import '@expo/metro-runtime';
 import { BottomSheetModalProviderGate } from './components/BottomSheetModalProviderGate';
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import * as SplashScreen from 'expo-splash-screen';
-import { Platform, StyleSheet, Text, View, useColorScheme } from 'react-native';
+import { Alert, Platform, StyleSheet, Text, View, useColorScheme } from 'react-native';
 import {
   chatPathForRoute,
+  circleHubPath,
+  parseCircleHubRoute,
   parseChatRoute,
   parseProfileShareRoute,
   parseProfileUserRoute,
@@ -16,22 +18,49 @@ import {
   readInitialChatRoute,
   reportPathForUserId,
   shellPathForTab,
+  AI_SUPPORT_PATH,
+  AI_SUPPORT_SESSION_ID,
+  isAiSupportShellPath,
 } from './lib/chatRoute';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
-import { setAuthSession } from './hooks/useAuthStore';
+import { setAuthSession, useAuthStore } from './hooks/useAuthStore';
 import { resolveAbsoluteCircleMediaUrl } from './lib/circleApiEnv';
 import { clearRegisteredPushFromServer, startCirclePushListeners } from './lib/circlePush';
-import { clearAuthBundle, getMemoryAccessToken, loadStoredAuth, setMemoryAccessToken } from './lib/circleSession';
+import { DmP2pCallShell } from './calls/DmP2pCallShell';
+import { clearAuthBundle, ensureSession, getMemoryAccessToken, loadStoredAuth, setMemoryAccessToken, subscribeAuthInvalid } from './lib/circleSession';
 import { setChatOpenFromPushListener } from './lib/pushNavigationBus';
 import { loadThemePref, saveThemePref } from './lib/themePref';
-import { getNavigationState, requestDmDirectVoiceCall, setActiveTab } from './hooks/useNavigationStore';
+import { getNavigationState, goToRoomsAndRequestDmDirectVoice, setActiveTab } from './hooks/useNavigationStore';
 import { AppUiLocaleProvider } from './contexts/AppUiLocaleContext';
 import { ShellThemeProvider } from './contexts/ShellThemeContext';
 import AuthGate from './components/AuthGate';
 import AppBootOverlay from './components/AppBootOverlay';
+import { configureRevenueCat } from './lib/revenueCat';
+import { applyScrollOptimizations } from './lib/applyScrollOptimizations';
+import { applyWebSmoothScroll } from './lib/webSmoothScroll';
+import Animated, { FadeIn, FadeOut } from 'react-native-reanimated';
 
 void SplashScreen.preventAutoHideAsync().catch(() => {});
+SplashScreen.setOptions({ fade: true, duration: 450 });
+applyScrollOptimizations();
+applyWebSmoothScroll();
+
+/** PWA: remove HTML splash from `pwa-postbuild.js` after React commits (bundle load no longer shows a blank `#root`). */
+function dismissWebStaticBootSplash() {
+  if (Platform.OS !== 'web' || typeof document === 'undefined') return;
+  const el = document.getElementById('circle-web-boot-splash');
+  if (!el) return;
+  el.style.pointerEvents = 'none';
+  el.style.opacity = '0';
+  window.setTimeout(() => {
+    try {
+      el.remove();
+    } catch (_) {
+      /* ignore */
+    }
+  }, 300);
+}
 
 function pushWebPath(pathname) {
   if (Platform.OS === 'web' && typeof window !== 'undefined' && window.location.pathname !== pathname) {
@@ -211,10 +240,35 @@ export default function App() {
   /** Where the in-app Back button returns when leaving profile (native always; web when not using history.back). */
   const profileExitRef = useRef({ type: 'home' });
   const [reportTargetUserId, setReportTargetUserId] = useState(null);
+  const [circlePageSlug, setCirclePageSlug] = useState(() => {
+    if (Platform.OS === 'web' && typeof window !== 'undefined') {
+      return parseCircleHubRoute(window.location.pathname);
+    }
+    return null;
+  });
   const [reportMessageMeta, setReportMessageMeta] = useState(null);
   const [editContactUserId, setEditContactUserId] = useState(null);
+  const { session } = useAuthStore();
   /** `{ type: 'profile', profileUserId }` when report was opened from a profile; else `{ type: 'home' }`. */
   const reportExitRef = useRef({ type: 'home', profileUserId: null });
+  /** PWA / browser: show at most one "reload for update" prompt per full page lifetime. */
+  const pwaSwUpdatePromptedRef = useRef(false);
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        await configureRevenueCat(session?.userId || null);
+      } catch (e) {
+        if (!cancelled) {
+          console.warn('[revenuecat] configure failed', e instanceof Error ? e.message : String(e));
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [session?.userId]);
+
   const editContactExitRef = useRef({ type: 'home', profileUserId: null });
   const [hasExplicitChatRoute, setHasExplicitChatRoute] = useState(() => {
     if (Platform.OS !== 'web' || typeof window === 'undefined') return false;
@@ -237,6 +291,27 @@ export default function App() {
     setAuthSession(null);
     pushWebPath('/login');
     setPhase('auth');
+  }, []);
+
+  const openAiSupportFullScreen = useCallback(() => {
+    if (Platform.OS === 'web' && typeof window !== 'undefined') {
+      pushWebPath(AI_SUPPORT_PATH);
+    }
+    setPhase('aiSupport');
+  }, []);
+
+  /** Token rotation / secret change: refresh token no longer valid → redirect to sign-in (auto). */
+  useEffect(() => {
+    return subscribeAuthInvalid(() => {
+      setMemoryAccessToken(null);
+      setAuthSession(null);
+      if (Platform.OS === 'web' && typeof window !== 'undefined') {
+        if (window.location.pathname !== '/login') {
+          window.history.pushState({}, '', '/login');
+        }
+      }
+      setPhase('auth');
+    });
   }, []);
 
   useEffect(() => {
@@ -309,6 +384,16 @@ export default function App() {
         setPhase('profile');
         return;
       }
+      const circleHubSlugAuth = parseCircleHubRoute(pathname);
+      if (circleHubSlugAuth) {
+        setCirclePageSlug(circleHubSlugAuth);
+        setPhase('circlePage');
+        return;
+      }
+      if (isAiSupportShellPath(pathname)) {
+        setPhase('aiSupport');
+        return;
+      }
       const shellTabAuth = parseShellTabFromAnyPath(pathname);
       if (shellTabAuth) setActiveTab(shellTabAuth);
     }
@@ -374,6 +459,16 @@ export default function App() {
             setPhase('profile');
             return;
           }
+          const circleHubBoot = pathnameBoot ? parseCircleHubRoute(pathnameBoot) : null;
+          if (circleHubBoot) {
+            setCirclePageSlug(circleHubBoot);
+            setPhase('circlePage');
+            return;
+          }
+          if (pathnameBoot && isAiSupportShellPath(pathnameBoot)) {
+            setPhase('aiSupport');
+            return;
+          }
           if (syncShellTabFromLocationUrl()) {
             setPhase('home');
             return;
@@ -418,6 +513,16 @@ export default function App() {
             setProfileShareUserId(null);
             setProfileUserId(profileIdBoot);
             setPhase('profile');
+            return;
+          }
+          const circleHubBoot2 = pathnameBoot2 ? parseCircleHubRoute(pathnameBoot2) : null;
+          if (circleHubBoot2) {
+            setCirclePageSlug(circleHubBoot2);
+            setPhase('circlePage');
+            return;
+          }
+          if (pathnameBoot2 && isAiSupportShellPath(pathnameBoot2)) {
+            setPhase('aiSupport');
             return;
           }
           if (syncShellTabFromLocationUrl()) {
@@ -469,6 +574,16 @@ export default function App() {
             setPhase('profile');
             return;
           }
+          const circleHubErr = pathnameErr ? parseCircleHubRoute(pathnameErr) : null;
+          if (circleHubErr) {
+            setCirclePageSlug(circleHubErr);
+            setPhase('circlePage');
+            return;
+          }
+          if (pathnameErr && isAiSupportShellPath(pathnameErr)) {
+            setPhase('aiSupport');
+            return;
+          }
           if (syncShellTabFromLocationUrl()) {
             setPhase('home');
             return;
@@ -493,9 +608,15 @@ export default function App() {
     void SplashScreen.hideAsync().catch(() => {});
   }, [launchOverlayVisible]);
 
+  useLayoutEffect(() => {
+    if (Platform.OS !== 'web' || typeof document === 'undefined') return undefined;
+    const id = requestAnimationFrame(() => dismissWebStaticBootSplash());
+    return () => cancelAnimationFrame(id);
+  }, []);
+
   useEffect(() => {
     if (Platform.OS === 'web' || !launchOverlayVisible) return;
-    const t = setTimeout(() => setLaunchOverlayVisible(false), 520);
+    const t = setTimeout(() => setLaunchOverlayVisible(false), 640);
     return () => clearTimeout(t);
   }, [launchOverlayVisible]);
 
@@ -556,6 +677,17 @@ export default function App() {
         return;
       }
       setProfileUserId(null);
+      const circleHubPop = parseCircleHubRoute(pathname);
+      if (circleHubPop) {
+        setCirclePageSlug(circleHubPop);
+        setPhase('circlePage');
+        return;
+      }
+      setCirclePageSlug(null);
+      if (isAiSupportShellPath(pathname)) {
+        setPhase('aiSupport');
+        return;
+      }
       const shellPop = parseShellTabFromAnyPath(pathname);
       if (shellPop) {
         setActiveTab(shellPop);
@@ -588,13 +720,70 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (Platform.OS !== 'web' || typeof window === 'undefined') return;
-    if (!('serviceWorker' in navigator)) return;
-    window.addEventListener('load', () => {
-      navigator.serviceWorker.register('/sw.js').catch((err) => {
-        console.warn('[pwa] service worker registration failed', err);
+    if (Platform.OS !== 'web' || typeof window === 'undefined') return undefined;
+    if (!('serviceWorker' in navigator)) return undefined;
+
+    let cancelled = false;
+    let focusHandler;
+
+    const promptReloadForNewWorker = () => {
+      if (cancelled || pwaSwUpdatePromptedRef.current) return;
+      if (!navigator.serviceWorker.controller) return;
+      pwaSwUpdatePromptedRef.current = true;
+      Alert.alert(
+        'Update available',
+        'A new version of Circle is ready. Reload to use it (including when installed as an app).',
+        [
+          { text: 'Later', style: 'cancel' },
+          { text: 'Reload', onPress: () => window.location.reload() },
+        ]
+      );
+    };
+
+    const attachUpdateListeners = (registration) => {
+      if (cancelled) return;
+      if (registration.waiting) {
+        promptReloadForNewWorker();
+      }
+      registration.addEventListener('updatefound', () => {
+        const nw = registration.installing;
+        if (!nw) return;
+        nw.addEventListener('statechange', () => {
+          if (nw.state === 'installed' && navigator.serviceWorker.controller) {
+            promptReloadForNewWorker();
+          }
+        });
       });
-    });
+      focusHandler = () => {
+        void registration.update();
+      };
+      window.addEventListener('focus', focusHandler);
+    };
+
+    const register = () => {
+      navigator.serviceWorker
+        .register('/sw.js')
+        .then((registration) => {
+          attachUpdateListeners(registration);
+        })
+        .catch((err) => {
+          console.warn('[pwa] service worker registration failed', err);
+        });
+    };
+
+    if (typeof document !== 'undefined' && document.readyState === 'complete') {
+      register();
+    } else {
+      window.addEventListener('load', register);
+    }
+
+    return () => {
+      cancelled = true;
+      window.removeEventListener('load', register);
+      if (focusHandler) {
+        window.removeEventListener('focus', focusHandler);
+      }
+    };
   }, []);
 
   let inner;
@@ -644,6 +833,27 @@ export default function App() {
             setPhase('report');
           }}
           onSignOut={handleSignOutFromChat}
+          onOpenAiSupportFullScreen={openAiSupportFullScreen}
+        />
+      </ShellThemeProvider>
+    );
+  } else if (phase === 'aiSupport') {
+    const AiSupportChatScreen = require('./screens/AiSupportChatScreen').default;
+    inner = (
+      <ShellThemeProvider
+        mode={resolvedThemeMode}
+        onToggleTheme={toggleTheme}
+        onSetMode={setShellMode}
+      >
+        <AiSupportChatScreen
+          sessionId={AI_SUPPORT_SESSION_ID}
+          onBack={() => {
+            setActiveTab('you');
+            if (Platform.OS === 'web' && typeof window !== 'undefined') {
+              pushWebPath('/you');
+            }
+            setPhase('home');
+          }}
         />
       </ShellThemeProvider>
     );
@@ -695,14 +905,12 @@ export default function App() {
             setProfileUserId(null);
           }}
           onInviteVoiceCall={({ peerUserId, displayName }) => {
-            setActiveTab('rooms');
-            if (Platform.OS === 'web' && typeof window !== 'undefined') {
-              window.history.pushState({}, '', shellPathForTab('rooms'));
-              setHasExplicitChatRoute(false);
-            }
-            setPhase('home');
             setProfileUserId(null);
-            requestDmDirectVoiceCall({ peerUserId, displayName });
+            goToRoomsAndRequestDmDirectVoice({ peerUserId, displayName });
+            if (Platform.OS === 'web' && typeof window !== 'undefined') {
+              const path = shellPathForTab('rooms');
+              if (window.location.pathname !== path) window.history.pushState({}, '', path);
+            }
           }}
           onOpenAccountShare={(uid) => {
             if (Platform.OS === 'web' && typeof window !== 'undefined') {
@@ -834,6 +1042,41 @@ export default function App() {
         />
       </ShellThemeProvider>
     ) : null;
+  } else if (phase === 'circlePage' && circlePageSlug) {
+    const CircleLandingScreen = require('./screens/CircleLandingScreen').default;
+    inner = (
+      <ShellThemeProvider
+        mode={resolvedThemeMode}
+        onToggleTheme={toggleTheme}
+        onSetMode={setShellMode}
+      >
+        <CircleLandingScreen
+          circleSlug={circlePageSlug}
+          darkMode={resolvedThemeMode === 'dark'}
+          onToggleTheme={toggleTheme}
+          onBack={() => {
+            setCirclePageSlug(null);
+            setActiveTab('chats');
+            if (Platform.OS === 'web' && typeof window !== 'undefined') {
+              window.history.pushState({}, '', shellPathForTab('chats'));
+            }
+            setPhase('home');
+          }}
+          onOpenChat={(slug) => {
+            const raw = typeof slug === 'string' ? slug.trim() : '';
+            if (!raw) return;
+            const nextRoute = { mode: 'circle', targetId: raw };
+            setChatRoute(nextRoute);
+            if (Platform.OS === 'web' && typeof window !== 'undefined') {
+              window.history.pushState({}, '', chatPathForRoute(nextRoute));
+              setHasExplicitChatRoute(true);
+            }
+            setCirclePageSlug(null);
+            setPhase('chat');
+          }}
+        />
+      </ShellThemeProvider>
+    );
   } else if (phase === 'chat') {
     const ChatScreen = require('./screens/ChatScreen').default;
     inner = (
@@ -848,6 +1091,17 @@ export default function App() {
           darkMode={resolvedThemeMode === 'dark'}
           onToggleTheme={toggleTheme}
           onSignOut={handleSignOutFromChat}
+          onOpenCircleHub={
+            Platform.OS === 'web'
+              ? (slug) => {
+                  const raw = typeof slug === 'string' ? slug.trim() : '';
+                  if (!raw) return;
+                  pushWebPath(circleHubPath(raw));
+                  setCirclePageSlug(raw);
+                  setPhase('circlePage');
+                }
+              : undefined
+          }
           onGoHome={() => {
             setActiveTab('chats');
             if (Platform.OS === 'web' && typeof window !== 'undefined') {
@@ -890,6 +1144,18 @@ export default function App() {
             pushWebPath(reportPathForUserId(reportedUserId));
             setReportTargetUserId(reportedUserId);
             setReportMessageMeta(meta);
+            setPhase('report');
+          }}
+          onOpenReportUser={(uid) => {
+            const raw = typeof uid === 'string' ? uid.trim() : '';
+            if (!raw) return;
+            reportExitRef.current = {
+              type: 'chat',
+              chatRoute: { mode: chatRoute.mode, targetId: chatRoute.targetId },
+            };
+            pushWebPath(reportPathForUserId(raw));
+            setReportTargetUserId(raw);
+            setReportMessageMeta(null);
             setPhase('report');
           }}
         />
@@ -946,16 +1212,32 @@ export default function App() {
       <GestureHandlerRootView style={styles.root}>
         <SafeAreaProvider>
           <AppUiLocaleProvider>
-            <BottomSheetModalProviderGate>{inner}</BottomSheetModalProviderGate>
+            <BottomSheetModalProviderGate>
+              {inner}
+              {phase !== 'auth' ? <DmP2pCallShell /> : null}
+            </BottomSheetModalProviderGate>
           </AppUiLocaleProvider>
         </SafeAreaProvider>
-        {launchOverlayVisible ? <AppBootOverlay /> : null}
+        {Platform.OS !== 'web' && launchOverlayVisible ? (
+          <Animated.View
+            entering={FadeIn.duration(400)}
+            exiting={FadeOut.duration(320)}
+            style={styles.bootOverlayHost}
+            pointerEvents="auto"
+          >
+            <AppBootOverlay />
+          </Animated.View>
+        ) : null}
       </GestureHandlerRootView>
     </RootErrorBoundary>
   );
 }
 
 const styles = StyleSheet.create({
+  bootOverlayHost: {
+    ...StyleSheet.absoluteFillObject,
+    zIndex: 9999,
+  },
   root: {
     flex: 1,
     backgroundColor: '#eef2f7',

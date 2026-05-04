@@ -10,7 +10,7 @@ primary_region = "sin"
   dockerfile = "Dockerfile.web"
 
 [build.args]
-  EXPO_PUBLIC_CIRCLE_API_URL = "https://status.thecircleplatform.org"
+  EXPO_PUBLIC_CIRCLE_API_URL = "https://silent-frost-6804.fly.dev"
 
 [http_service]
   internal_port = 8080

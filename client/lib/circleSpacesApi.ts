@@ -105,6 +105,12 @@ export type PrivateDmChat = {
   supportTargetUserId?: string;
 };
 
+export type VoiceRoomParticipantPreview = {
+  userId: string;
+  displayName: string;
+  avatarUrl: string | null;
+};
+
 export type LiveVoiceRoom = {
   roomId: string;
   circleId: string;
@@ -116,7 +122,14 @@ export type LiveVoiceRoom = {
   startedAt: number;
   participantCount: number;
   joinedByMe: boolean;
+  /** 'voice' | 'video' — older servers omit this; defaults to 'voice'. */
+  kind?: 'voice' | 'video';
+  /** Up to 12 members for roster UI (server-ordered by join time). */
+  participantPreviews?: VoiceRoomParticipantPreview[];
 };
+
+/** Same shape as `LiveVoiceRoom`, kept distinct for callsite clarity. */
+export type LiveVideoRoom = LiveVoiceRoom;
 
 export type DiscoverCircle = {
   circleId: string;
@@ -205,6 +218,58 @@ export async function fetchActiveVoiceRoomsApi(
       startedAt: Number(r.startedAt ?? 0),
       participantCount: Number(r.participantCount ?? 0),
       joinedByMe: Boolean(r.joinedByMe),
+      kind: r.kind === 'video' ? 'video' : 'voice',
+      participantPreviews: Array.isArray(r.participantPreviews)
+        ? (r.participantPreviews as Record<string, unknown>[]).map((p) => ({
+            userId: String(p.userId ?? ''),
+            displayName: String(p.displayName ?? 'Member'),
+            avatarUrl: p.avatarUrl != null ? String(p.avatarUrl) : null,
+          }))
+        : undefined,
+    };
+  });
+}
+
+/** Active **video** rooms (camera + mic), distinct from voice rooms. */
+export async function fetchActiveVideoRoomsApi(
+  userId: string,
+  opts?: { limit?: number }
+): Promise<LiveVideoRoom[]> {
+  const api = circleApiBaseUrl();
+  const params = new URLSearchParams();
+  if (opts?.limit) params.set('limit', String(opts.limit));
+  const qs = params.toString();
+  const res = await fetch(`${api}/api/video-rooms/active${qs ? `?${qs}` : ''}`, {
+    headers: sessionHeaders(userId),
+  });
+  const data = await readJsonObjectSafe(res, 'video_rooms_active');
+  if (!res.ok) {
+    throw new Error(
+      apiErrorOrHttpFallback(typeof data.error === 'string' ? data.error : undefined, `video_rooms HTTP ${res.status}`)
+    );
+  }
+  const rows = Array.isArray(data.rooms) ? data.rooms : [];
+  return rows.map((row) => {
+    const r = row as Record<string, unknown>;
+    return {
+      roomId: String(r.roomId ?? ''),
+      circleId: String(r.circleId ?? ''),
+      slug: String(r.slug ?? ''),
+      circleTitle: String(r.circleTitle ?? 'Circle'),
+      title: String(r.title ?? 'Video Room'),
+      chatId: String(r.chatId ?? ''),
+      hostUserId: String(r.hostUserId ?? ''),
+      startedAt: Number(r.startedAt ?? 0),
+      participantCount: Number(r.participantCount ?? 0),
+      joinedByMe: Boolean(r.joinedByMe),
+      kind: 'video' as const,
+      participantPreviews: Array.isArray(r.participantPreviews)
+        ? (r.participantPreviews as Record<string, unknown>[]).map((p) => ({
+            userId: String(p.userId ?? ''),
+            displayName: String(p.displayName ?? 'Member'),
+            avatarUrl: p.avatarUrl != null ? String(p.avatarUrl) : null,
+          }))
+        : undefined,
     };
   });
 }
@@ -273,6 +338,69 @@ export async function leaveVoiceRoomApi(userId: string, roomId: string): Promise
   }
 }
 
+/** Start (or join existing) a **video** room for the given circle. */
+export async function startVideoRoomApi(
+  userId: string,
+  circleId: string
+): Promise<LiveVideoRoom> {
+  const api = circleApiBaseUrl();
+  const res = await fetch(`${api}/api/video-rooms/start`, {
+    method: 'POST',
+    headers: sessionHeaders(userId),
+    body: JSON.stringify({ circleId }),
+  });
+  const data = await readJsonObjectSafe(res, 'video_room_start');
+  if (!res.ok) {
+    throw new Error(
+      apiErrorOrHttpFallback(typeof data.error === 'string' ? data.error : undefined, `video_room_start HTTP ${res.status}`)
+    );
+  }
+  const r = (data.room || {}) as Record<string, unknown>;
+  return {
+    roomId: String(r.roomId ?? ''),
+    circleId: String(r.circleId ?? ''),
+    slug: String(r.slug ?? ''),
+    circleTitle: String(r.circleTitle ?? 'Circle'),
+    title: String(r.title ?? 'Video Room'),
+    chatId: String(r.chatId ?? ''),
+    hostUserId: String(r.hostUserId ?? ''),
+    startedAt: Number(r.startedAt ?? 0),
+    participantCount: 1,
+    joinedByMe: true,
+    kind: 'video',
+  };
+}
+
+export async function joinVideoRoomApi(userId: string, roomId: string): Promise<void> {
+  const api = circleApiBaseUrl();
+  const res = await fetch(`${api}/api/video-rooms/${encodeURIComponent(roomId)}/join`, {
+    method: 'POST',
+    headers: sessionHeaders(userId),
+    body: '{}',
+  });
+  const data = await readJsonObjectSafe(res, 'video_room_join');
+  if (!res.ok) {
+    throw new Error(
+      apiErrorOrHttpFallback(typeof data.error === 'string' ? data.error : undefined, `video_room_join HTTP ${res.status}`)
+    );
+  }
+}
+
+export async function leaveVideoRoomApi(userId: string, roomId: string): Promise<void> {
+  const api = circleApiBaseUrl();
+  const res = await fetch(`${api}/api/video-rooms/${encodeURIComponent(roomId)}/leave`, {
+    method: 'POST',
+    headers: sessionHeaders(userId),
+    body: '{}',
+  });
+  const data = await readJsonObjectSafe(res, 'video_room_leave');
+  if (!res.ok) {
+    throw new Error(
+      apiErrorOrHttpFallback(typeof data.error === 'string' ? data.error : undefined, `video_room_leave HTTP ${res.status}`)
+    );
+  }
+}
+
 export type UserLookupByCircleId = {
   peerUserId: string;
   displayName: string;
@@ -287,6 +415,16 @@ export type DiscoverableDmUser = {
   circleId: string;
   avatarUrl: string | null;
   gender?: string;
+  bio?: string | null;
+  /** Normalized interest tags from stored profile (server-sourced). */
+  interests?: string[];
+  country?: string | null;
+  translationLang?: string | null;
+  profileLanguages?: string | null;
+  /** Recent app activity (approximate; ties into profile last active). */
+  activeToday?: boolean;
+  /** Account creation time (ms); used for optional tenure-style filters in discover UI. */
+  createdAt?: number;
 };
 
 export type ProfileAbout = {
@@ -501,6 +639,21 @@ export async function blockUserApi(sessionUserId: string, targetUserId: string):
   if (!res.ok) {
     throw new Error(
       apiErrorOrHttpFallback(typeof data.error === 'string' ? data.error : undefined, `block HTTP ${res.status}`)
+    );
+  }
+}
+
+export async function unblockUserApi(sessionUserId: string, targetUserId: string): Promise<void> {
+  const api = circleApiBaseUrl();
+  const path = `/api/users/${encodeURIComponent(targetUserId.trim())}/block`;
+  const res = await fetch(`${api}${path}`, {
+    method: 'DELETE',
+    headers: sessionHeaders(sessionUserId),
+  });
+  const data = await readJsonUserProfileBody(res);
+  if (!res.ok) {
+    throw new Error(
+      apiErrorOrHttpFallback(typeof data.error === 'string' ? data.error : undefined, `unblock HTTP ${res.status}`)
     );
   }
 }
@@ -727,13 +880,42 @@ export async function fetchUserProfileFollowsApi(
   });
 }
 
+/** Blocked accounts for the signed-in user (same row shape as follows lists). */
+export async function fetchMyBlockedUsersApi(sessionUserId: string): Promise<ProfileFollowUser[]> {
+  const api = circleApiBaseUrl();
+  const res = await fetch(`${api}/api/me/blocked-users`, {
+    headers: sessionHeaders(sessionUserId),
+  });
+  const data = await readJsonObjectSafe(res, 'me_blocked_users');
+  if (!res.ok) {
+    throw new Error(
+      apiErrorOrHttpFallback(typeof data.error === 'string' ? data.error : undefined, `me_blocked_users HTTP ${res.status}`)
+    );
+  }
+  const rows = Array.isArray(data.users) ? data.users : [];
+  return rows.map((row) => {
+    const u = row as Record<string, unknown>;
+    return {
+      peerUserId: String(u.peerUserId ?? ''),
+      displayName: String(u.displayName ?? 'Circle user'),
+      circleId: String(u.circleId ?? ''),
+      avatarUrl: u.avatarUrl != null ? String(u.avatarUrl) : null,
+      gender: String(u.gender ?? 'other'),
+      sinceAt: Number(u.sinceAt ?? 0),
+    };
+  });
+}
+
 export async function discoverUsersForDmApi(
   userId: string,
-  opts?: { limit?: number; search?: string }
+  opts?: { limit?: number; search?: string; country?: string; gender?: string; language?: string }
 ): Promise<DiscoverableDmUser[]> {
   const params = new URLSearchParams();
   if (opts?.limit) params.set('limit', String(opts.limit));
   if (opts?.search) params.set('search', opts.search);
+  if (opts?.country?.trim()) params.set('country', opts.country.trim());
+  if (opts?.gender?.trim()) params.set('gender', opts.gender.trim());
+  if (opts?.language?.trim()) params.set('language', opts.language.trim());
   const qs = params.toString();
   const path = `/api/users/discover${qs ? `?${qs}` : ''}`;
 
@@ -741,12 +923,31 @@ export async function discoverUsersForDmApi(
     const rows = Array.isArray(data.users) ? data.users : [];
     return rows.map((row) => {
       const u = row as Record<string, unknown>;
+      const interestsRaw = u.interests;
+      let interests: string[] | undefined;
+      if (Array.isArray(interestsRaw)) {
+        interests = interestsRaw.map((x) => String(x).trim()).filter(Boolean);
+      }
+      const bioRaw = u.bio;
       return {
         peerUserId: String(u.peerUserId ?? ''),
         displayName: String(u.displayName ?? 'Circle user'),
         circleId: String(u.circleId ?? ''),
         avatarUrl: u.avatarUrl != null ? String(u.avatarUrl) : null,
         gender: String(u.gender ?? 'other'),
+        bio: bioRaw != null && String(bioRaw).trim() ? String(bioRaw).trim() : null,
+        interests,
+        country: u.country != null && String(u.country).trim() ? String(u.country).trim() : null,
+        translationLang:
+          u.translationLang != null && String(u.translationLang).trim()
+            ? String(u.translationLang).trim().toLowerCase()
+            : null,
+        profileLanguages:
+          u.profileLanguages != null && String(u.profileLanguages).trim()
+            ? String(u.profileLanguages).trim()
+            : null,
+        activeToday: Boolean(u.activeToday),
+        createdAt: u.createdAt != null ? Number(u.createdAt) : undefined,
       };
     });
   };

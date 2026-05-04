@@ -338,6 +338,37 @@ export async function logoutAllDevices(userId: string): Promise<void> {
     );
 }
 
+export async function revokeSession(userId: string, sessionId: string): Promise<void> {
+  const api = circleApiBaseUrl();
+  const res = await fetch(`${api}/api/auth/account-center/sessions/${encodeURIComponent(sessionId)}`, {
+    method: 'DELETE',
+    headers: sessionHeaders(userId),
+  });
+  const data = await readJsonObjectSafe(res, 'revoke_session');
+  if (!res.ok)
+    throw new Error(
+      apiErrorOrHttpFallback(typeof data.error === 'string' ? data.error : undefined, `revoke-session HTTP ${res.status}`)
+    );
+}
+
+export async function createQrLoginChallenge(userId: string): Promise<{ challengeId: string; expiresAt: number }> {
+  const api = circleApiBaseUrl();
+  const res = await fetch(`${api}/api/auth/qr-login/create`, {
+    method: 'POST',
+    headers: sessionHeaders(userId),
+    body: '{}',
+  });
+  const data = await readJsonObjectSafe(res, 'qr_login_create');
+  if (!res.ok)
+    throw new Error(
+      apiErrorOrHttpFallback(typeof data.error === 'string' ? data.error : undefined, `qr-login-create HTTP ${res.status}`)
+    );
+  return {
+    challengeId: String(data.challengeId ?? ''),
+    expiresAt: Number(data.expiresAt ?? 0),
+  };
+}
+
 export async function deleteAccountApi(userId: string): Promise<void> {
   const api = circleApiBaseUrl();
   const res = await fetch(`${api}/api/auth/account-center`, {

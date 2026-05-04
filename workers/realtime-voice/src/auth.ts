@@ -14,8 +14,8 @@ export async function verifyCircleAccessToken(
     const secret = new TextEncoder().encode(jwtSecret);
     const { payload } = await jwtVerify(bearerToken.trim(), secret, { algorithms: ['HS256'] });
     if (payload.scope !== 'access') return null;
-    const userId = typeof payload.sub === 'string' ? payload.sub : null;
-    if (!userId || userId.length < 8) return null;
+    const userId = typeof payload.sub === 'string' ? payload.sub.trim() : null;
+    if (!userId) return null;
     return { userId };
   } catch {
     return null;

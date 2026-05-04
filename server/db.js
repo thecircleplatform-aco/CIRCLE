@@ -1,7 +1,11 @@
 const { Pool } = require('pg');
 const { getServerEnv } = require('./envConfig');
+const path = require('path');
+const fs = require('fs');
 
 let pool;
+let sqliteDb = null;
+let isSQLite = false;
 
 /**
  * Convert SQLite-style `?` placeholders to PostgreSQL `$1, $2, ...`
@@ -12,17 +16,267 @@ function toPgSql(sql) {
 }
 
 /**
+ * Convert PostgreSQL syntax to SQLite syntax
+ */
+function toSQLite(sql) {
+  return sql
+    .replace(/SERIAL PRIMARY KEY/g, 'INTEGER PRIMARY KEY AUTOINCREMENT')
+    .replace(/SMALLINT/g, 'INTEGER')
+    .replace(/BIGINT/g, 'INTEGER')
+    .replace(/NOW\(\)/g, "(strftime('%s', 'now') * 1000)")
+    .replace(/ON CONFLICT .*?DO UPDATE SET/gi, 'ON CONFLICT DO UPDATE SET')
+    .replace(/ALTER TABLE .*?ADD COLUMN IF NOT EXISTS .*?/gi, (match) => {
+      // SQLite doesn't support ADD COLUMN IF NOT EXISTS, we'll handle it differently
+      return match.replace('IF NOT EXISTS', '');
+    });
+}
+
+/**
+ * Check if column exists in SQLite table
+ */
+function sqliteColumnExists(db, table, column) {
+  const info = db.prepare(`PRAGMA table_info(${table})`).all();
+  return info.some(col => col.name === column);
+}
+
+/**
+ * Detect transient pg/network failures that typically recover if we retry once
+ * (DNS blips, Neon cold-start socket resets, serverless idle disconnects).
+ */
+function isTransientPgError(err) {
+  if (!err) return false;
+  const code = String(err.code || '').toUpperCase();
+  const msg = String(err.message || '').toLowerCase();
+  if (code === 'ENOTFOUND' || code === 'EAI_AGAIN' || code === 'ECONNRESET' || code === 'ETIMEDOUT') return true;
+  if (/connection terminated|connection timeout|socket hang up|timeout expired/.test(msg)) return true;
+  return false;
+}
+
+/**
  * @param {string} sql
  * @param {unknown[]} [params]
  */
 async function q(sql, params = []) {
+  if (isSQLite && sqliteDb) {
+    const sqliteSql = toSQLite(sql);
+    // Handle INSERT/UPDATE/DELETE differently from SELECT
+    const isSelect = sqliteSql.trim().toLowerCase().startsWith('select');
+    const isInsert = sqliteSql.trim().toLowerCase().startsWith('insert');
+    
+    if (isSelect) {
+      const stmt = sqliteDb.prepare(sqliteSql);
+      const rows = stmt.all(...params);
+      return { rows };
+    } else {
+      const stmt = sqliteDb.prepare(sqliteSql);
+      const result = stmt.run(...params);
+      return { 
+        rows: [],
+        rowCount: result.changes,
+        lastID: result.lastInsertRowid
+      };
+    }
+  }
   if (!pool) throw new Error('Database not initialized; call initDb() first');
-  return pool.query(toPgSql(sql), params);
+  try {
+    return await pool.query(toPgSql(sql), params);
+  } catch (e) {
+    if (isTransientPgError(e)) {
+      // One short backoff retry — recovers from Neon DNS/socket blips without 500-ing callers.
+      await new Promise((r) => setTimeout(r, 500));
+      return pool.query(toPgSql(sql), params);
+    }
+    throw e;
+  }
 }
 
 async function one(sql, params = []) {
   const r = await q(sql, params);
   return r.rows[0] ?? null;
+}
+
+async function runSQLiteMigrations() {
+  // Create data directory if it doesn't exist
+  const dataDir = path.join(__dirname, 'data');
+  if (!fs.existsSync(dataDir)) {
+    fs.mkdirSync(dataDir, { recursive: true });
+  }
+
+  const dbPath = path.join(dataDir, 'circle.sqlite');
+  const Database = require('better-sqlite3');
+  sqliteDb = new Database(dbPath);
+  
+  // Enable WAL mode for better concurrency
+  sqliteDb.pragma('journal_mode = WAL');
+  
+  // Create tables
+  sqliteDb.exec(`
+    CREATE TABLE IF NOT EXISTS users (
+      id TEXT PRIMARY KEY,
+      display_name TEXT NOT NULL DEFAULT 'Circle user',
+      created_at INTEGER NOT NULL,
+      circle_id TEXT UNIQUE,
+      email TEXT UNIQUE,
+      password_hash TEXT,
+      mobile_fingerprint TEXT,
+      is_verified INTEGER NOT NULL DEFAULT 0,
+      email_verify_token TEXT,
+      email_verify_expires INTEGER,
+      translation_lang TEXT NOT NULL DEFAULT 'en',
+      auto_translate_enabled INTEGER NOT NULL DEFAULT 1,
+      account_status TEXT NOT NULL DEFAULT 'active',
+      onboarding_completed INTEGER NOT NULL DEFAULT 0,
+      profile_completed INTEGER NOT NULL DEFAULT 1,
+      avatar_url TEXT,
+      bio TEXT,
+      gender TEXT NOT NULL DEFAULT 'other',
+      who_can_message TEXT NOT NULL DEFAULT 'everyone',
+      who_can_invite TEXT NOT NULL DEFAULT 'everyone',
+      profile_visibility TEXT NOT NULL DEFAULT 'everyone',
+      read_receipts INTEGER NOT NULL DEFAULT 1,
+      notify_messages INTEGER NOT NULL DEFAULT 1,
+      notify_circle_activity INTEGER NOT NULL DEFAULT 1,
+      notify_voice_reminders INTEGER NOT NULL DEFAULT 1,
+      notify_mentions INTEGER NOT NULL DEFAULT 1,
+      notify_email INTEGER NOT NULL DEFAULT 1,
+      password_reset_token TEXT,
+      password_reset_expires INTEGER
+    )
+  `);
+  
+  sqliteDb.exec(`CREATE INDEX IF NOT EXISTS idx_users_circle_id ON users (circle_id) WHERE circle_id IS NOT NULL`);
+  sqliteDb.exec(`CREATE INDEX IF NOT EXISTS idx_users_email ON users (email) WHERE email IS NOT NULL`);
+  sqliteDb.exec(`CREATE INDEX IF NOT EXISTS idx_users_mobile_fingerprint ON users (mobile_fingerprint) WHERE mobile_fingerprint IS NOT NULL`);
+  
+  // Add missing columns for older SQLite databases
+  const columns = [
+    ['mobile_fingerprint', 'TEXT'],
+    ['translation_lang', 'TEXT DEFAULT "en"'],
+    ['auto_translate_enabled', 'INTEGER DEFAULT 1'],
+    ['account_status', 'TEXT DEFAULT "active"'],
+    ['onboarding_completed', 'INTEGER DEFAULT 0'],
+    ['profile_completed', 'INTEGER DEFAULT 1'],
+    ['avatar_url', 'TEXT'],
+    ['bio', 'TEXT'],
+    ['gender', 'TEXT DEFAULT "other"'],
+    ['who_can_message', 'TEXT DEFAULT "everyone"'],
+    ['who_can_invite', 'TEXT DEFAULT "everyone"'],
+    ['profile_visibility', 'TEXT DEFAULT "everyone"'],
+    ['read_receipts', 'INTEGER DEFAULT 1'],
+    ['notify_messages', 'INTEGER DEFAULT 1'],
+    ['notify_circle_activity', 'INTEGER DEFAULT 1'],
+    ['notify_voice_reminders', 'INTEGER DEFAULT 1'],
+    ['notify_mentions', 'INTEGER DEFAULT 1'],
+    ['notify_email', 'INTEGER DEFAULT 1'],
+    ['password_reset_token', 'TEXT'],
+    ['password_reset_expires', 'INTEGER'],
+  ];
+  
+  for (const [col, type] of columns) {
+    if (!sqliteColumnExists(sqliteDb, 'users', col)) {
+      sqliteDb.exec(`ALTER TABLE users ADD COLUMN ${col} ${type}`);
+    }
+  }
+  
+  // Create other tables needed for basic functionality
+  sqliteDb.exec(`
+    CREATE TABLE IF NOT EXISTS chats (
+      id TEXT PRIMARY KEY,
+      title TEXT,
+      created_at INTEGER NOT NULL,
+      is_group INTEGER NOT NULL DEFAULT 0,
+      avatar_url TEXT,
+      created_by TEXT,
+      welcome_message TEXT
+    )
+  `);
+  
+  sqliteDb.exec(`
+    CREATE TABLE IF NOT EXISTS messages (
+      id TEXT PRIMARY KEY,
+      chat_id TEXT NOT NULL,
+      sender_id TEXT,
+      text TEXT,
+      created_at INTEGER NOT NULL,
+      reply_to TEXT,
+      client_generated_id TEXT,
+      deleted_at INTEGER,
+      edited_at INTEGER,
+      FOREIGN KEY (chat_id) REFERENCES chats(id)
+    )
+  `);
+  sqliteDb.exec(`CREATE INDEX IF NOT EXISTS idx_messages_chat_id ON messages (chat_id)`);
+  sqliteDb.exec(`CREATE INDEX IF NOT EXISTS idx_messages_created_at ON messages (created_at)`);
+  
+  sqliteDb.exec(`
+    CREATE TABLE IF NOT EXISTS chat_members (
+      chat_id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      joined_at INTEGER NOT NULL,
+      last_read_at INTEGER,
+      PRIMARY KEY (chat_id, user_id)
+    )
+  `);
+  
+  sqliteDb.exec(`
+    CREATE TABLE IF NOT EXISTS circles (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      invite_code TEXT UNIQUE,
+      created_by TEXT,
+      created_at INTEGER NOT NULL,
+      is_active INTEGER NOT NULL DEFAULT 1
+    )
+  `);
+  
+  sqliteDb.exec(`
+    CREATE TABLE IF NOT EXISTS circle_members (
+      circle_id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      joined_at INTEGER NOT NULL,
+      role TEXT DEFAULT 'member',
+      PRIMARY KEY (circle_id, user_id)
+    )
+  `);
+  
+  sqliteDb.exec(`
+    CREATE TABLE IF NOT EXISTS sessions (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      token TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      expires_at INTEGER NOT NULL,
+      device_info TEXT
+    )
+  `);
+  sqliteDb.exec(`CREATE INDEX IF NOT EXISTS idx_sessions_user_id ON sessions (user_id)`);
+  sqliteDb.exec(`CREATE INDEX IF NOT EXISTS idx_sessions_token ON sessions (token)`);
+
+  sqliteDb.exec(`
+    CREATE TABLE IF NOT EXISTS refresh_tokens (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      token_hash TEXT NOT NULL,
+      expires_at INTEGER NOT NULL,
+      created_at INTEGER NOT NULL,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    )
+  `);
+  sqliteDb.exec(`CREATE INDEX IF NOT EXISTS idx_refresh_tokens_user ON refresh_tokens(user_id)`);
+
+  sqliteDb.exec(`
+    CREATE TABLE IF NOT EXISTS qr_login_challenges (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      expires_at INTEGER NOT NULL,
+      consumed_at INTEGER,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    )
+  `);
+  sqliteDb.exec(`CREATE INDEX IF NOT EXISTS idx_qr_login_challenges_user ON qr_login_challenges(user_id)`);
+
+  console.log('[sqlite] Database initialized at', dbPath);
 }
 
 async function many(sql, params = []) {
@@ -82,6 +336,8 @@ async function runMigrations() {
   );
   await q(`ALTER TABLE users ADD COLUMN IF NOT EXISTS notify_mentions SMALLINT NOT NULL DEFAULT 1`);
   await q(`ALTER TABLE users ADD COLUMN IF NOT EXISTS notify_email SMALLINT NOT NULL DEFAULT 1`);
+  await q(`ALTER TABLE users ADD COLUMN IF NOT EXISTS password_reset_token TEXT`);
+  await q(`ALTER TABLE users ADD COLUMN IF NOT EXISTS password_reset_expires BIGINT`);
   await q(`
     UPDATE users
     SET profile_completed = CASE
@@ -206,6 +462,17 @@ async function runMigrations() {
   await q(`CREATE INDEX IF NOT EXISTS idx_refresh_tokens_user ON refresh_tokens(user_id)`);
 
   await q(`
+    CREATE TABLE IF NOT EXISTS qr_login_challenges (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      created_at BIGINT NOT NULL,
+      expires_at BIGINT NOT NULL,
+      consumed_at BIGINT
+    )
+  `);
+  await q(`CREATE INDEX IF NOT EXISTS idx_qr_login_challenges_user ON qr_login_challenges(user_id)`);
+
+  await q(`
     CREATE TABLE IF NOT EXISTS circles (
       id TEXT PRIMARY KEY,
       slug TEXT NOT NULL UNIQUE,
@@ -251,14 +518,24 @@ async function runMigrations() {
       ended_at BIGINT
     )
   `);
+  /** `kind` distinguishes audio-only Voice rooms ('voice') from camera-enabled Video rooms ('video'). */
+  await q(`ALTER TABLE voice_rooms ADD COLUMN IF NOT EXISTS kind TEXT NOT NULL DEFAULT 'voice'`);
+  await q(`UPDATE voice_rooms SET kind = 'voice' WHERE kind IS NULL`);
+  /** Old single-circle uniqueness blocks Video starting alongside Voice — drop and re-add per (circle_id, kind). */
+  await q(`DROP INDEX IF EXISTS idx_voice_rooms_one_active_per_circle`);
   await q(
-    `CREATE UNIQUE INDEX IF NOT EXISTS idx_voice_rooms_one_active_per_circle
-      ON voice_rooms(circle_id)
+    `CREATE UNIQUE INDEX IF NOT EXISTS idx_voice_rooms_one_active_per_circle_kind
+      ON voice_rooms(circle_id, kind)
       WHERE ended_at IS NULL`
   );
   await q(
     `CREATE INDEX IF NOT EXISTS idx_voice_rooms_active_started
       ON voice_rooms(started_at DESC)
+      WHERE ended_at IS NULL`
+  );
+  await q(
+    `CREATE INDEX IF NOT EXISTS idx_voice_rooms_active_kind
+      ON voice_rooms(kind, started_at DESC)
       WHERE ended_at IS NULL`
   );
 
@@ -276,6 +553,26 @@ async function runMigrations() {
       ON voice_room_participants(room_id, user_id)
       WHERE left_at IS NULL`
   );
+
+  /** Cloudflare RealtimeKit Worker (`workers/realtime-voice`) — SFU session bookkeeping; same Neon DB as API. */
+  await q(`
+    CREATE TABLE IF NOT EXISTS voice_realtime_sessions (
+      meeting_id TEXT PRIMARY KEY,
+      title TEXT,
+      circle_id TEXT,
+      host_user_id TEXT NOT NULL,
+      peer_user_id TEXT,
+      call_kind TEXT NOT NULL DEFAULT 'circle',
+      started_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      ended_at TIMESTAMPTZ,
+      participant_count INT NOT NULL DEFAULT 0
+    )
+  `);
+  await q(`
+    CREATE INDEX IF NOT EXISTS idx_voice_realtime_sessions_active
+      ON voice_realtime_sessions (ended_at)
+      WHERE ended_at IS NULL
+  `);
 
   await q(`
     CREATE TABLE IF NOT EXISTS dm_chats (
@@ -412,6 +709,7 @@ async function runMigrations() {
       PRIMARY KEY (blocker_user_id, blocked_user_id)
     )
   `);
+  await q(`CREATE INDEX IF NOT EXISTS idx_blocked_users_blocked_user ON blocked_users (blocked_user_id)`);
 
   await q(`
     CREATE TABLE IF NOT EXISTS saved_drops (
@@ -467,6 +765,8 @@ async function runMigrations() {
     `ALTER TABLE users ADD COLUMN IF NOT EXISTS profile_privacy_json TEXT NOT NULL DEFAULT '{}'`
   );
   await q(`ALTER TABLE users ADD COLUMN IF NOT EXISTS last_profile_active_at BIGINT NOT NULL DEFAULT 0`);
+  await q(`ALTER TABLE users ADD COLUMN IF NOT EXISTS profile_security_scan_at BIGINT NOT NULL DEFAULT 0`);
+  await q(`ALTER TABLE users ADD COLUMN IF NOT EXISTS profile_security_scan_note TEXT NOT NULL DEFAULT ''`);
   await q(`ALTER TABLE moderation_reports ADD COLUMN IF NOT EXISTS reason_code TEXT`);
 
   await q(`
@@ -485,6 +785,19 @@ async function runMigrations() {
   await q(
     `ALTER TABLE dm_chat_member_prefs ADD COLUMN IF NOT EXISTS hidden_from_list SMALLINT NOT NULL DEFAULT 0`
   );
+
+  await q(`
+    CREATE TABLE IF NOT EXISTS user_call_prefs (
+      user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+      incoming_policy TEXT NOT NULL DEFAULT 'everyone'
+        CHECK (incoming_policy IN ('everyone', 'circles_only', 'nobody')),
+      low_data SMALLINT NOT NULL DEFAULT 0,
+      auto_speaker SMALLINT NOT NULL DEFAULT 0,
+      camera_default_on SMALLINT NOT NULL DEFAULT 1,
+      save_call_history SMALLINT NOT NULL DEFAULT 1,
+      updated_at BIGINT NOT NULL
+    )
+  `);
 
   await q(`ALTER TABLE private_chats ADD COLUMN IF NOT EXISTS is_secret SMALLINT NOT NULL DEFAULT 0`);
   await q(`ALTER TABLE messages ADD COLUMN IF NOT EXISTS no_forward SMALLINT NOT NULL DEFAULT 0`);
@@ -689,6 +1002,9 @@ async function runMigrations() {
   `);
   await q(`ALTER TABLE cms_blog_posts ADD COLUMN IF NOT EXISTS body_html TEXT NOT NULL DEFAULT ''`);
   await q(`ALTER TABLE cms_blog_posts ADD COLUMN IF NOT EXISTS cover_image_url TEXT`);
+  await q(
+    `ALTER TABLE cms_blog_posts ADD COLUMN IF NOT EXISTS app_whats_new SMALLINT NOT NULL DEFAULT 0`
+  );
 
   await q(`
     CREATE TABLE IF NOT EXISTS cms_installments (
@@ -846,15 +1162,55 @@ async function runMigrations() {
   `,
     [Date.now()]
   );
+
+  const defaultAiMd = `# Circle — AI Support knowledge (ai.md)
+
+Edit this in **Admin → AI agents → AI Support knowledge**. It is sent to DeepSeek (text) and Gemini (images) with each support reply.
+
+## Tabs
+- **Drops** — short posts and media; saves, replies, likes.
+- **Explore** — discover people and circles.
+- **Chats** — direct messages and circle threads; translation from message settings.
+- **Rooms** — voice rooms and live presence.
+- **You** — profile, settings, Admin Contact (live support + AI Support), account center.
+
+## Support
+- **Human**: Admin Contact → Circle Support Admin → Start Live Chat.
+- **AI**: Admin Contact → AI Support — uses server **DEEPSEEK_API_KEY** (text) and **GEMINI_API_KEY** (photos); includes the user profile from the database for personalization.
+`;
+  await q(
+    `INSERT INTO app_config (key, value_json, updated_by, updated_at)
+     VALUES ('ai.supportKnowledgeMd', ?, NULL, ?)
+     ON CONFLICT (key) DO NOTHING`,
+    [JSON.stringify(defaultAiMd), Date.now()]
+  );
 }
 
 async function initDb() {
   const url = getServerEnv().databaseUrl;
-  if (!url || typeof url !== 'string' || url.trim().length < 8) {
+  const isDev = getServerEnv().nodeEnv !== 'production';
+  
+  // Check if we should use SQLite (local development without PostgreSQL)
+  if (!url || url.trim().length < 8) {
+    if (isDev) {
+      console.log('[db] No DATABASE_URL set, using SQLite for local development');
+      isSQLite = true;
+      await runSQLiteMigrations();
+      return { mode: 'sqlite', db: sqliteDb };
+    }
     throw new Error(
-      'DATABASE_URL is required (PostgreSQL connection string, e.g. Neon). Set it in server/.env'
+      'DATABASE_URL is required in production (PostgreSQL connection string, e.g. Neon). Set it in server/.env'
     );
   }
+  
+  // Check if URL points to a SQLite file
+  if (url.startsWith('sqlite:')) {
+    console.log('[db] Using SQLite database file');
+    isSQLite = true;
+    await runSQLiteMigrations();
+    return { mode: 'sqlite', db: sqliteDb };
+  }
+  
   if (pool) return pool;
   pool = new Pool({
     connectionString: url.trim(),
@@ -871,7 +1227,8 @@ async function initDb() {
 }
 
 function getPool() {
+  if (isSQLite) return sqliteDb;
   return pool;
 }
 
-module.exports = { initDb, q, one, many, getPool, runMigrations };
+module.exports = { initDb, q, one, many, getPool, runMigrations, isSQLiteMode: () => isSQLite };

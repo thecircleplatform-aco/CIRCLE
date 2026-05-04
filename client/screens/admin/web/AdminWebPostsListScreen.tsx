@@ -90,7 +90,9 @@ export default function AdminWebPostsListScreen({
           />
         </View>
         <Text style={[styles.small, { color: colors.muted }]}>
-          The public site shows posts at /blog (dev: http://localhost:5173/blog).
+          The public site shows posts at /blog (dev: http://localhost:5173/blog). Turn on “App What’s new” on a post to
+          surface it in the Circle app (You → Help), or use a release-notes style category (e.g. release-notes, RN,
+          “release notes”) so it appears there automatically.
         </Text>
         <View style={[styles.inlineRow, { flexWrap: 'wrap', marginTop: 6, alignItems: 'center' }]}>
           <Text style={[styles.small, { color: colors.text, flex: 1, minWidth: 200 }]}>

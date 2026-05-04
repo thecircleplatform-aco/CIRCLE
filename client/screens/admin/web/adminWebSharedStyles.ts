@@ -1,5 +1,7 @@
 import { StyleSheet } from 'react-native';
 
+import { resolveShadow } from '../../../lib/platformShadow';
+
 /** Subset of admin dashboard styles used by Web Control sub-screens. */
 export const webStyles = StyleSheet.create({
   stack: { gap: 12 },
@@ -13,10 +15,12 @@ export const webStyles = StyleSheet.create({
     padding: 14,
     minWidth: 220,
     flexGrow: 1,
-    shadowColor: '#0f172a',
-    shadowOpacity: 0.05,
-    shadowRadius: 8,
-    shadowOffset: { width: 0, height: 3 },
+    ...resolveShadow({
+      shadowColor: '#0f172a',
+      shadowOpacity: 0.05,
+      shadowRadius: 8,
+      shadowOffset: { width: 0, height: 3 },
+    }),
   },
   input: {
     borderWidth: 1,

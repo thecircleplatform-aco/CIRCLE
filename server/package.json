@@ -1,11 +1,12 @@
 {
   "name": "circle-server",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "private": true,
   "description": "Circle chat — PostgreSQL + REST + Socket.IO + R2 presign",
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
+    "migrate": "node scripts/run-migrations.js",
     "migrate:sqlite": "node scripts/migrate-sqlite-to-pg.js",
     "migrate:auth": "node scripts/migrate-auth-continuity.js",
     "admin:seed": "node scripts/seed-admin.js",

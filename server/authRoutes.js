@@ -21,6 +21,9 @@ function mapAuthError(res, err) {
     CIRCLE_ID_EXHAUSTED: [503, 'circle_id_exhausted'],
     CONFIG: [500, 'server_misconfigured'],
     BAD_REQUEST: [400, 'bad_request'],
+    QR_NOT_FOUND: [404, 'qr_not_found'],
+    QR_EXPIRED: [410, 'qr_expired'],
+    QR_USED: [409, 'qr_used'],
   };
   const m = map[c];
   if (m) {
@@ -187,6 +190,43 @@ function createAuthRouter() {
     }
   });
 
+  r.delete('/account-center/sessions/:sessionId', requireAuth(), async (req, res) => {
+    try {
+      const sid = String(req.params.sessionId || '').trim();
+      await authService.revokeSession(req.circleUserId, sid);
+      return res.status(200).json({ ok: true });
+    } catch (e) {
+      return mapAuthError(res, e);
+    }
+  });
+
+  r.post('/qr-login/create', requireAuth(), async (req, res) => {
+    const lim = hit(`qr_create:${clientKey(req)}`, { windowMs: 5 * 60 * 1000, max: 20 });
+    if (!lim.ok) {
+      return res.status(429).json({ ok: false, error: 'rate_limited', retryAfterMs: lim.retryAfterMs });
+    }
+    try {
+      const out = await authService.createQrLoginChallenge(req.circleUserId);
+      return res.status(200).json({ ok: true, ...out });
+    } catch (e) {
+      return mapAuthError(res, e);
+    }
+  });
+
+  r.post('/qr-login/redeem', async (req, res) => {
+    const lim = hit(`qr_redeem:${clientKey(req)}`, { windowMs: 15 * 60 * 1000, max: 25 });
+    if (!lim.ok) {
+      return res.status(429).json({ ok: false, error: 'rate_limited', retryAfterMs: lim.retryAfterMs });
+    }
+    try {
+      const challengeId = req.body?.challengeId ?? req.body?.challenge_id;
+      const out = await authService.redeemQrLoginChallenge(challengeId);
+      return res.status(200).json({ ok: true, ...out });
+    } catch (e) {
+      return mapAuthError(res, e);
+    }
+  });
+
   r.post('/account-center/logout-all', requireAuth(), async (req, res) => {
     try {
       await authService.logoutAllSessions(req.circleUserId);
@@ -233,6 +273,34 @@ function createAuthRouter() {
     } catch (e) {
       console.error('[auth][device-observation]', e);
       return res.status(500).json({ ok: false, error: 'server_error' });
+    }
+  });
+
+  r.post('/forgot-password', async (req, res) => {
+    const lim = hit(`forgot:${clientKey(req)}`, { windowMs: 60 * 60 * 1000, max: 5 });
+    if (!lim.ok) {
+      return res.status(429).json({ ok: false, error: 'rate_limited', retryAfterMs: lim.retryAfterMs });
+    }
+    try {
+      const body = req.body || {};
+      const result = await authService.requestPasswordReset(body.email);
+      return res.status(200).json({ ok: true, sent: result.sent });
+    } catch (e) {
+      return mapAuthError(res, e);
+    }
+  });
+
+  r.post('/reset-password', async (req, res) => {
+    const lim = hit(`reset:${clientKey(req)}`, { windowMs: 15 * 60 * 1000, max: 10 });
+    if (!lim.ok) {
+      return res.status(429).json({ ok: false, error: 'rate_limited', retryAfterMs: lim.retryAfterMs });
+    }
+    try {
+      const body = req.body || {};
+      await authService.resetPassword(body.token, body.password);
+      return res.status(200).json({ ok: true });
+    } catch (e) {
+      return mapAuthError(res, e);
     }
   });
 

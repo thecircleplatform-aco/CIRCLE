@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Animated, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Animated, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useShellTheme } from '../contexts/ShellThemeContext';
 
 export type SegmentTabOption<T extends string> = {
@@ -56,6 +56,21 @@ export function SegmentTabs<T extends string>({
   /** Horizontal inset for thumb width (root horizontal padding + thumb `left`). */
   const thumbPad = 4;
 
+  /** Light “pill” elevation so the active segment reads like a pressed sheet (iOS settings–style). */
+  const thumbLift =
+    !isDark && variant === 'default'
+      ? Platform.select({
+          ios: {
+            shadowColor: '#0f172a',
+            shadowOffset: { width: 0, height: 1 },
+            shadowOpacity: 0.1,
+            shadowRadius: 3,
+          },
+          android: { elevation: 2 },
+          default: { boxShadow: '0 1px 3px rgba(15, 23, 42, 0.12)' },
+        })
+      : undefined;
+
   return (
     <View
       style={[rootStyle, { backgroundColor: trackBg }]}
@@ -72,6 +87,7 @@ export function SegmentTabs<T extends string>({
             borderColor: thumbBorder,
             borderWidth: variant === 'brand' ? 0 : StyleSheet.hairlineWidth,
           },
+          thumbLift,
         ]}
       />
       {options.map((opt) => {
@@ -128,7 +144,7 @@ const styles = StyleSheet.create({
     alignSelf: 'stretch',
     width: '100%',
     minWidth: 0,
-    borderRadius: 6,
+    borderRadius: 10,
     padding: 2,
     overflow: 'hidden',
   },
@@ -137,7 +153,7 @@ const styles = StyleSheet.create({
     left: 2,
     top: 2,
     bottom: 2,
-    borderRadius: 6,
+    borderRadius: 8,
     borderWidth: StyleSheet.hairlineWidth,
   },
   tabCompact: {

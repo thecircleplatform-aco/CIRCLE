@@ -1,9 +1,10 @@
 import { BlurChrome } from '../ui/BlurChrome';
 import { Image } from 'expo-image';
 import { Sticker, Trash2 } from 'lucide-react-native';
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Alert,
   Dimensions,
   Modal,
   Pressable,
@@ -24,8 +25,10 @@ import { StatusBar } from 'expo-status-bar';
 
 import { CHAT_QUICK_REACTION_EMOJIS } from '../../lib/chatQuickReactionEmojis';
 import { sanitizePublicMediaUrl } from '../../lib/sanitizeMediaUrl';
+import ImageCanvasEditor, { type ImageCanvasEdits } from '../drops/ImageCanvasEditor';
 import { formatViewerHeaderTime } from './formatViewerTime';
 import type { MediaViewerProps } from './types';
+import { uploadChatImageAfterEdits } from './uploadChatImageAfterEdits';
 import { ViewerActions, type ViewerActionId } from './ViewerActions';
 import { ViewerHeader } from './ViewerHeader';
 
@@ -53,6 +56,7 @@ export function MobileMediaViewer(props: MediaViewerProps) {
     onPin,
     onForward,
     onDownload,
+    onImageEdited,
     onAddStickerToLibrary,
     onRemoveStickerFromLibrary,
   } = props;
@@ -61,10 +65,20 @@ export function MobileMediaViewer(props: MediaViewerProps) {
   const [loadErr, setLoadErr] = useState(false);
   const [reactionsOpen, setReactionsOpen] = useState(false);
   const [stickerBusy, setStickerBusy] = useState(false);
+  const [editorOpen, setEditorOpen] = useState(false);
 
   const fullUri = useMemo(
     () => sanitizePublicMediaUrl(imageUrl) || imageUrl,
     [imageUrl]
+  );
+  const editSourceRef = useRef(fullUri);
+  useEffect(() => {
+    editSourceRef.current = fullUri;
+  }, [fullUri]);
+
+  const showEdit = useMemo(
+    () => !isSticker && !(typeof imageTotal === 'number' && imageTotal > 1),
+    [isSticker, imageTotal]
   );
   const thumb = thumbnailUrl
     ? sanitizePublicMediaUrl(thumbnailUrl) || thumbnailUrl
@@ -90,6 +104,7 @@ export function MobileMediaViewer(props: MediaViewerProps) {
     if (visible) {
       setLoadErr(false);
       setReactionsOpen(false);
+      setEditorOpen(false);
       scale.value = 1;
       savedScale.value = 1;
       tx.value = 0;
@@ -201,6 +216,9 @@ export function MobileMediaViewer(props: MediaViewerProps) {
         case 'star':
           onStar(messageId);
           break;
+        case 'edit':
+          setEditorOpen(true);
+          break;
         case 'pin':
           onPin(messageId);
           break;
@@ -255,7 +273,21 @@ export function MobileMediaViewer(props: MediaViewerProps) {
     }
   }, [fullUri, onRemoveStickerFromLibrary, stickerBusy]);
 
+  const handleEditorSave = useCallback(
+    async (edits: ImageCanvasEdits) => {
+      try {
+        const { publicUrl } = await uploadChatImageAfterEdits(editSourceRef.current, edits);
+        onImageEdited?.(messageId, publicUrl);
+        setEditorOpen(false);
+      } catch (e) {
+        Alert.alert('Edit failed', e instanceof Error ? e.message : String(e));
+      }
+    },
+    [messageId, onImageEdited]
+  );
+
   return (
+    <>
     <Modal
       visible={visible}
       animationType="fade"
@@ -350,7 +382,12 @@ export function MobileMediaViewer(props: MediaViewerProps) {
                 ) : null}
               </View>
             ) : null}
-            <ViewerActions variant="mobile" onAction={onAction} starFilled={isStarred} />
+            <ViewerActions
+              variant="mobile"
+              onAction={onAction}
+              starFilled={isStarred}
+              showEdit={showEdit}
+            />
           </BlurChrome>
 
           {reactionsOpen ? (
@@ -377,6 +414,14 @@ export function MobileMediaViewer(props: MediaViewerProps) {
         </View>
       </GestureHandlerRootView>
     </Modal>
+    <ImageCanvasEditor
+      visible={editorOpen}
+      imageUrl={editorOpen ? fullUri : null}
+      onClose={() => setEditorOpen(false)}
+      onSave={(edits) => void handleEditorSave(edits)}
+      features="studio"
+    />
+    </>
   );
 }
 

@@ -46,6 +46,8 @@ type Props = {
   setWebNewBlogHtml: (v: string) => void;
   webNewBlogFeatured: boolean;
   setWebNewBlogFeatured: (v: boolean | ((p: boolean) => boolean)) => void;
+  webNewBlogAppWhatsNew: boolean;
+  setWebNewBlogAppWhatsNew: (v: boolean | ((p: boolean) => boolean)) => void;
   webCoverUploadBusy: boolean;
   patchWebBlogPost: (slug: string, patch: Partial<AdminCmsBlogPost>) => void;
   handleWebBlogCoverUpload: (target: 'new' | { slug: string }) => Promise<void>;
@@ -75,6 +77,8 @@ export default function AdminWebPostEditorScreen({
   setWebNewBlogHtml,
   webNewBlogFeatured,
   setWebNewBlogFeatured,
+  webNewBlogAppWhatsNew,
+  setWebNewBlogAppWhatsNew,
   webCoverUploadBusy,
   patchWebBlogPost,
   handleWebBlogCoverUpload,
@@ -127,7 +131,7 @@ export default function AdminWebPostEditorScreen({
             style={[styles.input, { color: colors.text, backgroundColor: colors.cardSoft, borderColor: colors.border }]}
           />
           <TextInput
-            placeholder="Category (company, release, security...)"
+            placeholder="Category (company, release-notes, RN, security…)"
             placeholderTextColor={colors.muted}
             value={webNewBlogCategory}
             onChangeText={setWebNewBlogCategory}
@@ -258,6 +262,14 @@ export default function AdminWebPostEditorScreen({
               <Text style={styles.actionText}>{webNewBlogFeatured ? 'Featured: ON' : 'Featured: OFF'}</Text>
             </Pressable>
             <Pressable
+              style={[styles.smallAction, { backgroundColor: webNewBlogAppWhatsNew ? colors.accent : colors.neutralBtnAlt }]}
+              onPress={() => setWebNewBlogAppWhatsNew((prev) => !prev)}
+            >
+              <Text style={styles.actionText}>
+                {webNewBlogAppWhatsNew ? "App What's new: ON" : "App What's new: OFF"}
+              </Text>
+            </Pressable>
+            <Pressable
               style={[styles.smallAction, { backgroundColor: colors.accent }]}
               onPress={() =>
                 sessionUserId
@@ -271,6 +283,7 @@ export default function AdminWebPostEditorScreen({
                         bodyHtml: webNewBlogHtml,
                         coverImageUrl: webNewBlogCoverImageUrl || null,
                         featured: webNewBlogFeatured,
+                        appWhatsNew: webNewBlogAppWhatsNew,
                       });
                       if (created) {
                         setWebNewBlogSlug('');
@@ -281,6 +294,7 @@ export default function AdminWebPostEditorScreen({
                         setWebNewBlogCoverImageUrl('');
                         setWebNewBlogHtml('');
                         setWebNewBlogFeatured(false);
+                        setWebNewBlogAppWhatsNew(false);
                         Alert.alert('Post created', `Slug: ${created.slug}`);
                         onBackToList();
                       }
@@ -459,6 +473,21 @@ export default function AdminWebPostEditorScreen({
             <Text style={styles.actionText}>{Number(post.featured || 0) === 1 ? 'Featured: ON' : 'Featured: OFF'}</Text>
           </Pressable>
           <Pressable
+            style={[
+              styles.smallAction,
+              {
+                backgroundColor: Number(post.app_whats_new || 0) === 1 ? colors.accent : colors.neutralBtnAlt,
+              },
+            ]}
+            onPress={() =>
+              patchWebBlogPost(post.slug, { app_whats_new: Number(post.app_whats_new || 0) === 1 ? 0 : 1 })
+            }
+          >
+            <Text style={styles.actionText}>
+              {Number(post.app_whats_new || 0) === 1 ? "App What's new: ON" : "App What's new: OFF"}
+            </Text>
+          </Pressable>
+          <Pressable
             style={[styles.smallAction, { backgroundColor: colors.accent }]}
             onPress={() =>
               sessionUserId
@@ -472,6 +501,7 @@ export default function AdminWebPostEditorScreen({
                       bodyHtml: post.body_html,
                       coverImageUrl: post.cover_image_url,
                       featured: Number(post.featured || 0) === 1,
+                      appWhatsNew: Number(post.app_whats_new || 0) === 1,
                     });
                   })
                 : undefined

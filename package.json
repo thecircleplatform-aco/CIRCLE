@@ -1,8 +1,11 @@
 {
   "name": "circle-expo",
+  "version": "2.0.0",
   "private": true,
   "description": "Monorepo root. `npm run deploy:fly:web` publishes ONLY the Expo web client (client/) to Fly — same app as mobile, not the API server.",
   "scripts": {
+    "dev:web+api": "concurrently -k -n api,web -c blue,magenta \"npm --prefix server run start\" \"npm --prefix client run web\"",
+    "dev:web+api:keep-web": "concurrently -n api,web -c blue,magenta \"npm --prefix server run start\" \"npm --prefix client run web\"",
     "start": "npm --prefix client run start",
     "start:clean": "npm --prefix client run start:clean",
     "start:localhost": "npm --prefix client run start:localhost",
@@ -13,5 +16,8 @@
     "deploy:fly:web": "powershell -ExecutionPolicy Bypass -File ./scripts/fly-deploy-web.ps1",
     "android": "npm --prefix client run android",
     "ios": "npm --prefix client run ios"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.2"
   }
 }

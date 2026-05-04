@@ -44,12 +44,17 @@ export default function BottomNavBar({ activeTab, onSelectTab, badges, variant =
         icon={<Compass color={activeTab === 'explore' ? accent : muted} size={22} strokeWidth={2.2} />}
       />
       <NavTabItem
+        tabTone="hub"
         label={t('nav.chats')}
         isActive={activeTab === 'chats'}
         onPress={() => onSelectTab('chats')}
         badgeCount={chatsUnreadTotal}
         icon={
-          <MessageCircle color={activeTab === 'chats' ? accent : muted} size={22} strokeWidth={2.2} />
+          <MessageCircle
+            color={activeTab === 'chats' ? theme.accentFg : muted}
+            size={24}
+            strokeWidth={2.35}
+          />
         }
       />
       <NavTabItem

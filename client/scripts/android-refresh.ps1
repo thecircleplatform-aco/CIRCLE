@@ -46,14 +46,14 @@ function Get-ConnectedAdbDevices([int]$Attempts = 8, [int]$DelayMs = 1200) {
 }
 
 function Get-PackageScriptPort([string]$PackageJsonPath) {
-  if (-not (Test-Path -LiteralPath $PackageJsonPath)) { return 8003 }
+  if (-not (Test-Path -LiteralPath $PackageJsonPath)) { return 8005 }
   $raw = Get-Content -LiteralPath $PackageJsonPath -Raw
   $obj = $raw | ConvertFrom-Json
   $startScript = [string]$obj.scripts.start
   if ($startScript -match "--port\s+(\d+)") {
     return [int]$Matches[1]
   }
-  return 8003
+  return 8005
 }
 
 function Test-PortListening([int]$PortToCheck) {
@@ -120,7 +120,7 @@ Set-Location -LiteralPath $projectRoot
 $defaultPort = Get-PackageScriptPort -PackageJsonPath $packageJson
 $primaryPort = if ($Port -gt 0) { $Port } else { $defaultPort }
 $apiPort = if ($ApiPort -gt 0) { $ApiPort } else { Get-ApiPortFromClientEnv -EnvPath $clientEnv }
-$extraPorts = @(@(8081, 8003, 19000, 19001) + @($apiPort)) | Where-Object { $_ -gt 0 -and $_ -ne $primaryPort } | Select-Object -Unique
+$extraPorts = @(@(8081, 8005, 19000, 19001) + @($apiPort)) | Where-Object { $_ -gt 0 -and $_ -ne $primaryPort } | Select-Object -Unique
 
 $androidPackage = "com.anonymous.circle"
 if (Test-Path -LiteralPath $appJson) {

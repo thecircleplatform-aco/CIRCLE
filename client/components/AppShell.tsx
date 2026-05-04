@@ -1,5 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Keyboard, Platform, StyleSheet, useWindowDimensions, View } from 'react-native';
+import { AppState, Keyboard, Platform, StyleSheet, useWindowDimensions, View } from 'react-native';
+import Animated, { FadeIn, useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
+import { motionEaseOut, motionMs } from '../lib/appMotion';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { useAuthStore } from '../hooks/useAuthStore';
@@ -17,7 +19,6 @@ import {
   type NavTabId,
 } from '../hooks/useNavigationStore';
 import { isDropsNewPath, shellPathForTab } from '../lib/chatRoute';
-import { useDmVoiceSocket } from '../hooks/useDmVoiceSocket';
 import DmIncomingVoiceCallOverlay from './DmIncomingVoiceCallOverlay';
 import DropsScreen from '../src/drops/screens/DropsScreen';
 import ExploreScreen from '../src/explore/screens/ExploreScreen';
@@ -31,14 +32,23 @@ type Props = {
   onOpenUserProfile?: (userId: string) => void;
   onOpenReportUser?: (userId: string) => void;
   onSignOut: () => void;
+  /** Opens AI Support outside the tab shell (full screen; web uses `/ai-support`). */
+  onOpenAiSupportFullScreen: () => void;
 };
 
 const TABS: NavTabId[] = ['drops', 'explore', 'chats', 'rooms', 'you'];
 
-export default function AppShell({ onOpenCircle, onOpenUserProfile, onOpenReportUser, onSignOut }: Props) {
+export default function AppShell({
+  onOpenCircle,
+  onOpenUserProfile,
+  onOpenReportUser,
+  onSignOut,
+  onOpenAiSupportFullScreen,
+}: Props) {
   const { session } = useAuthStore();
   const { theme } = useShellTheme();
-  const { activeTab, badges } = useNavigationStore();
+  const { activeTab, badges, immersiveVoiceCall } = useNavigationStore();
+  const hideTabChromeForVoiceCall = immersiveVoiceCall && activeTab === 'rooms';
   /** Native: only mount tabs the user has opened (default shell used to mount all five at once). */
   const [tabsEverMounted, setTabsEverMounted] = useState<Set<NavTabId>>(() => {
     const t = getNavigationState().activeTab;
@@ -83,6 +93,16 @@ export default function AppShell({ onOpenCircle, onOpenUserProfile, onOpenReport
   }, [session?.accessToken]);
 
   useEffect(() => {
+    if (Platform.OS === 'web') return;
+    const token = session?.accessToken?.trim();
+    if (!token) return;
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state === 'active') void syncExpoPushTokenWithServer(token);
+    });
+    return () => sub.remove();
+  }, [session?.accessToken]);
+
+  useEffect(() => {
     const uid = session?.userId?.trim();
     const token = session?.accessToken?.trim();
     if (!uid || !token) return;
@@ -110,8 +130,6 @@ export default function AppShell({ onOpenCircle, onOpenUserProfile, onOpenReport
       window.removeEventListener('popstate', updatePath);
     };
   }, []);
-
-  useDmVoiceSocket();
 
   const openE2eeInfo = useCallback(() => setE2eeInfoOpen(true), []);
 
@@ -144,12 +162,19 @@ export default function AppShell({ onOpenCircle, onOpenUserProfile, onOpenReport
         case 'rooms':
           return <RoomsScreen onOpenCircleChat={onOpenCircle} />;
         case 'you':
-          return <ProfileScreen onSignOut={onSignOut} onOpenAdminLiveChat={() => onOpenCircle('dm:support:me')} />;
+          return (
+            <ProfileScreen
+              onSignOut={onSignOut}
+              onOpenAdminLiveChat={() => onOpenCircle('dm:support:me')}
+              onOpenAiSupportFullScreen={onOpenAiSupportFullScreen}
+              onOpenUserProfile={onOpenUserProfile}
+            />
+          );
         default:
           return null;
       }
     },
-    [activeTab, onOpenCircle, onOpenReportUser, onOpenUserProfile, onSignOut, openE2eeInfo, webPathname]
+    [activeTab, onOpenAiSupportFullScreen, onOpenCircle, onOpenReportUser, onOpenUserProfile, onSignOut, openE2eeInfo, webPathname]
   );
 
   const dropsNewMode = Platform.OS === 'web' && activeTab === 'drops' && isDropsNewPath(webPathname);
@@ -157,10 +182,18 @@ export default function AppShell({ onOpenCircle, onOpenUserProfile, onOpenReport
   return (
     <SafeAreaView
       style={[styles.root, { backgroundColor: theme.bg }]}
-      edges={desktopSidebar ? (dropsNewMode ? ['left'] : ['top', 'bottom', 'left']) : ['top']}
+      edges={
+        desktopSidebar
+          ? dropsNewMode
+            ? ['left']
+            : hideTabChromeForVoiceCall
+              ? ['top', 'left']
+              : ['top', 'bottom', 'left']
+          : ['top']
+      }
     >
       <View style={[styles.shell, desktopSidebar && styles.shellDesktop]}>
-        {desktopSidebar && !dropsNewMode ? (
+        {desktopSidebar && !dropsNewMode && !hideTabChromeForVoiceCall ? (
           <BottomNavBar
             variant="sidebar"
             activeTab={activeTab}
@@ -171,9 +204,9 @@ export default function AppShell({ onOpenCircle, onOpenUserProfile, onOpenReport
 
         <View style={styles.stage}>
           {Platform.OS === 'web' ? (
-            <View style={styles.webActiveTab} key={activeTab}>
+            <Animated.View entering={FadeIn.duration(220)} style={styles.webActiveTab} key={activeTab}>
               {renderTab(activeTab)}
-            </View>
+            </Animated.View>
           ) : (
             TABS.map((tab) =>
               tabsEverMounted.has(tab) ? (
@@ -185,7 +218,7 @@ export default function AppShell({ onOpenCircle, onOpenUserProfile, onOpenReport
           )}
         </View>
 
-        {!desktopSidebar && !keyboardVisible && !dropsNewMode ? (
+        {!desktopSidebar && !keyboardVisible && !dropsNewMode && !hideTabChromeForVoiceCall ? (
           <BottomNavBar activeTab={activeTab} badges={badges} onSelectTab={onSelectTab} />
         ) : null}
       </View>
@@ -200,14 +233,25 @@ export default function AppShell({ onOpenCircle, onOpenUserProfile, onOpenReport
 }
 
 function TabPane({ visible, children }: { visible: boolean; children: React.ReactNode }) {
+  const opacity = useSharedValue(visible ? 1 : 0);
+
+  useEffect(() => {
+    opacity.value = withTiming(visible ? 1 : 0, {
+      duration: visible ? motionMs.sheet : motionMs.exit,
+      easing: motionEaseOut,
+    });
+  }, [visible, opacity]);
+
+  const animStyle = useAnimatedStyle(() => ({ opacity: opacity.value }));
+
   return (
-    <View
-      style={[styles.pane, { opacity: visible ? 1 : 0 }]}
+    <Animated.View
+      style={[styles.pane, animStyle]}
       pointerEvents={visible ? 'auto' : 'none'}
       collapsable={false}
     >
       {children}
-    </View>
+    </Animated.View>
   );
 }
 

@@ -148,6 +148,142 @@ export async function saveAuthBundle(s: {
   memoryAccessToken = s.accessToken;
 }
 
+/** Proactive access-token refresh so Cloudflare voice Worker (15m access JWT) still accepts Bearer tokens. */
+const ACCESS_REFRESH_PADDING_MS = 120_000;
+
+/** After a failed `/api/auth/refresh`, skip further refresh calls briefly to avoid console spam (401 loops). */
+let refreshBackoffUntilMs = 0;
+
+function noteRefreshFailure() {
+  refreshBackoffUntilMs = Date.now() + 120_000;
+}
+
+function isRefreshBackoffActive(): boolean {
+  return Date.now() < refreshBackoffUntilMs;
+}
+
+/** App-level listener so `App.js` can redirect to the sign-in screen when tokens are no longer valid. */
+type AuthInvalidListener = () => void;
+const authInvalidListeners = new Set<AuthInvalidListener>();
+
+export function subscribeAuthInvalid(fn: AuthInvalidListener): () => void {
+  authInvalidListeners.add(fn);
+  return () => {
+    authInvalidListeners.delete(fn);
+  };
+}
+
+function isBadRefreshError(e: unknown): boolean {
+  const msg = (e instanceof Error ? e.message : String(e || '')).toLowerCase();
+  return /bad_refresh|invalid_token|unauthorized/.test(msg);
+}
+
+async function handleInvalidRefresh(): Promise<void> {
+  try {
+    await clearAuthBundle();
+  } catch {
+    /* ignore */
+  }
+  for (const l of Array.from(authInvalidListeners)) {
+    try {
+      l();
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
+function accessTokenExpiresAtMs(token: string | null | undefined): number | null {
+  if (!token || typeof token !== 'string') return null;
+  try {
+    const parts = token.split('.');
+    if (parts.length < 2) return null;
+    const b64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+    const pad = b64.length % 4 === 0 ? '' : '='.repeat(4 - (b64.length % 4));
+    if (typeof atob !== 'function') return null;
+    const json = atob(b64 + pad);
+    const p = JSON.parse(json) as { exp?: number };
+    if (typeof p.exp !== 'number') return null;
+    return p.exp * 1000;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * When the user has a refresh token, refreshes the access token if it is missing/expired/near expiry.
+ * Safe to call before Worker or other Bearer-only APIs that validate JWT expiry strictly.
+ */
+export async function refreshAccessTokenIfStale(): Promise<void> {
+  const s = await loadStoredAuth();
+  if (!s.refreshToken || !s.userId) return;
+  if (isRefreshBackoffActive()) return;
+  const expMs = accessTokenExpiresAtMs(s.accessToken);
+  const now = Date.now();
+  if (expMs != null && expMs > now + ACCESS_REFRESH_PADDING_MS) return;
+  try {
+    const { refreshSession } = await import('./authApi');
+    const out = await refreshSession(s.refreshToken);
+    await saveAuthBundle({
+      userId: out.userId,
+      displayName: out.displayName,
+      chatId: out.chatId,
+      accessToken: out.accessToken,
+      refreshToken: out.refreshToken,
+      circleId: out.circleId || null,
+      email: out.email || null,
+      isVerified: out.isVerified,
+      requiresCompletion: out.requiresCompletion,
+      needsOnboarding: out.needsOnboarding,
+      avatarUrl: out.avatarUrl,
+      gender: out.gender,
+      country: out.country,
+    });
+    refreshBackoffUntilMs = 0;
+  } catch (e) {
+    noteRefreshFailure();
+    if (isBadRefreshError(e)) {
+      await handleInvalidRefresh();
+    }
+  }
+}
+
+/**
+ * Always exchange the refresh token for a new access token (e.g. after Worker 401 when JWT secret
+ * rotated or the access token was signed with a different key but `exp` is still valid).
+ */
+export async function refreshAccessTokenForced(): Promise<boolean> {
+  const s = await loadStoredAuth();
+  if (!s.refreshToken) return false;
+  try {
+    const { refreshSession } = await import('./authApi');
+    const out = await refreshSession(s.refreshToken);
+    await saveAuthBundle({
+      userId: out.userId,
+      displayName: out.displayName,
+      chatId: out.chatId,
+      accessToken: out.accessToken,
+      refreshToken: out.refreshToken,
+      circleId: out.circleId || null,
+      email: out.email || null,
+      isVerified: out.isVerified,
+      requiresCompletion: out.requiresCompletion,
+      needsOnboarding: out.needsOnboarding,
+      avatarUrl: out.avatarUrl,
+      gender: out.gender,
+      country: out.country,
+    });
+    refreshBackoffUntilMs = 0;
+    return true;
+  } catch (e) {
+    noteRefreshFailure();
+    if (isBadRefreshError(e)) {
+      await handleInvalidRefresh();
+    }
+    return false;
+  }
+}
+
 export async function clearAuthBundle() {
   memoryAccessToken = null;
   await AsyncStorage.multiRemove([
@@ -238,6 +374,25 @@ export async function ensureSession(displayName?: string): Promise<CircleSession
     gender: 'other',
     country: null,
   };
+}
+
+/**
+ * Decode refresh JWT payload without verifying the signature (labels “this device” in session list).
+ */
+export function getRefreshTokenSessionId(refreshToken: string | null | undefined): string | null {
+  if (!refreshToken || typeof refreshToken !== 'string') return null;
+  try {
+    const parts = refreshToken.split('.');
+    if (parts.length < 2) return null;
+    const b64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+    const pad = b64.length % 4 === 0 ? '' : '='.repeat(4 - (b64.length % 4));
+    if (typeof atob !== 'function') return null;
+    const json = atob(b64 + pad);
+    const p = JSON.parse(json) as { jti?: unknown };
+    return typeof p.jti === 'string' ? p.jti : null;
+  } catch {
+    return null;
+  }
 }
 
 export function sessionHeaders(userId: string): Record<string, string> {

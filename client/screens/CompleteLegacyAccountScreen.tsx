@@ -88,7 +88,7 @@ export default function CompleteLegacyAccountScreen({ onDone }: Props) {
 const styles = StyleSheet.create({
   safe: { flex: 1, backgroundColor: '#000' },
   flex: { flex: 1 },
-  scroll: { flexGrow: 1, justifyContent: 'center', padding: 20 },
+  scroll: { flexGrow: 1, paddingTop: 32, paddingHorizontal: 20, paddingBottom: 20 },
   title: { color: '#fff', fontWeight: '900', fontSize: 30 },
   sub: { color: '#94a3b8', marginTop: 8, marginBottom: 16, fontWeight: '500' },
   err: { color: '#fecaca', marginBottom: 10, backgroundColor: '#450a0a', padding: 10, borderRadius: 7 },

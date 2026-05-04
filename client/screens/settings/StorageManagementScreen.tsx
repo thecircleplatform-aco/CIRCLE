@@ -10,6 +10,7 @@ import {
   ScrollView,
   StyleSheet,
   Text,
+  useWindowDimensions,
   View,
 } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -29,6 +30,55 @@ import {
 } from '../../lib/storageManagerApi';
 
 type MediaKind = 'image' | 'video' | 'voice';
+
+type DateRangeKey = 'all' | 'd7' | 'd30' | 'd90' | 'y1' | 'older1y';
+
+function sentAtMs(it: SentMediaItem): number {
+  const raw = Number(it.sentAt || 0);
+  if (!raw) return 0;
+  return raw < 1e12 ? raw * 1000 : raw;
+}
+
+function filterAndSortSentMedia(
+  list: SentMediaItem[],
+  range: DateRangeKey,
+  sort: 'newest' | 'oldest'
+): SentMediaItem[] {
+  const now = Date.now();
+  const day = 86400000;
+  const cutoff = (days: number) => now - days * day;
+  let out = [...list];
+  switch (range) {
+    case 'all':
+      break;
+    case 'd7':
+      out = out.filter((i) => sentAtMs(i) >= cutoff(7));
+      break;
+    case 'd30':
+      out = out.filter((i) => sentAtMs(i) >= cutoff(30));
+      break;
+    case 'd90':
+      out = out.filter((i) => sentAtMs(i) >= cutoff(90));
+      break;
+    case 'y1':
+      out = out.filter((i) => sentAtMs(i) >= cutoff(365));
+      break;
+    case 'older1y':
+      out = out.filter((i) => {
+        const t = sentAtMs(i);
+        return t > 0 && t < cutoff(365);
+      });
+      break;
+    default:
+      break;
+  }
+  out.sort((a, b) => {
+    const da = sentAtMs(a);
+    const db = sentAtMs(b);
+    return sort === 'newest' ? db - da : da - db;
+  });
+  return out;
+}
 
 /** RN Web's multi-button `Alert` is unreliable; use `window.confirm` on web. */
 function confirmStorageDialog(
@@ -111,13 +161,13 @@ function SentMediaThumb({
 function cardShadowStyle(mode: 'light' | 'dark') {
   if (mode === 'dark') return {};
   return Platform.OS === 'web'
-    ? { boxShadow: '0 1px 2px rgba(15, 23, 42, 0.04), 0 4px 12px rgba(15, 23, 42, 0.05)' }
+    ? { boxShadow: '0 2px 8px rgba(15, 23, 42, 0.06), 0 8px 24px rgba(15, 23, 42, 0.04)' }
     : {
         shadowColor: '#0f172a',
-        shadowOffset: { width: 0, height: 1 },
-        shadowOpacity: 0.05,
-        shadowRadius: 6,
-        elevation: 2,
+        shadowOffset: { width: 0, height: 2 },
+        shadowOpacity: 0.06,
+        shadowRadius: 10,
+        elevation: 3,
       };
 }
 
@@ -125,6 +175,7 @@ export default function StorageManagementScreen({ userId, onBack, onRemoteMediaD
   const { theme, mode } = useShellTheme();
   const { t } = useAppUiLocale();
   const insets = useSafeAreaInsets();
+  const { height: windowHeight } = useWindowDimensions();
 
   const [mediaKind, setMediaKind] = useState<MediaKind>('image');
   const [items, setItems] = useState<SentMediaItem[]>([]);
@@ -133,9 +184,20 @@ export default function StorageManagementScreen({ userId, onBack, onRemoteMediaD
   const [selected, setSelected] = useState<Record<string, true>>({});
   const [clearingCache, setClearingCache] = useState(false);
   const [bulkBusy, setBulkBusy] = useState(false);
+  const [dateRange, setDateRange] = useState<DateRangeKey>('all');
+  const [sortOrder, setSortOrder] = useState<'newest' | 'oldest'>('newest');
 
   const selectedIds = useMemo(() => Object.keys(selected), [selected]);
   const nSelected = selectedIds.length;
+
+  const filteredItems = useMemo(
+    () => filterAndSortSentMedia(items, dateRange, sortOrder),
+    [items, dateRange, sortOrder]
+  );
+
+  useEffect(() => {
+    setSelected({});
+  }, [dateRange, sortOrder]);
 
   const loadList = useCallback(async () => {
     setLoading(true);
@@ -181,17 +243,32 @@ export default function StorageManagementScreen({ userId, onBack, onRemoteMediaD
     });
   }, []);
 
-  const allSelected = items.length > 0 && items.every((it) => selected[it.messageId]);
+  const allFilteredSelected =
+    filteredItems.length > 0 && filteredItems.every((it) => selected[it.messageId]);
 
   const selectAllToggle = useCallback(() => {
-    if (allSelected) {
+    if (!filteredItems.length) return;
+    if (allFilteredSelected) {
       setSelected({});
       return;
     }
     const next: Record<string, true> = {};
-    for (const it of items) next[it.messageId] = true;
+    for (const it of filteredItems) next[it.messageId] = true;
     setSelected(next);
-  }, [allSelected, items]);
+  }, [allFilteredSelected, filteredItems]);
+
+  const dateFilterOptions = useMemo(
+    () =>
+      [
+        { key: 'all' as const, label: t('storage.dateAll') },
+        { key: 'd7' as const, label: t('storage.date7d') },
+        { key: 'd30' as const, label: t('storage.date30d') },
+        { key: 'd90' as const, label: t('storage.date90d') },
+        { key: 'y1' as const, label: t('storage.dateYear') },
+        { key: 'older1y' as const, label: t('storage.dateOlderYear') },
+      ] as const,
+    [t]
+  );
 
   const clearLocalCache = useCallback(() => {
     if (clearingCache) return;
@@ -203,8 +280,8 @@ export default function StorageManagementScreen({ userId, onBack, onRemoteMediaD
         onPress: () => {
           setClearingCache(true);
           void clearAppCacheData()
-            .then(() => Alert.alert(t('settings.cacheClearedTitle'), t('settings.cacheClearedBody')))
-            .catch((e) => Alert.alert(t('settings.storage'), e instanceof Error ? e.message : String(e)))
+            .then(() => alertStorageOutcome(t('settings.cacheClearedTitle'), t('settings.cacheClearedBody')))
+            .catch((e) => alertStorageOutcome(t('settings.storage'), e instanceof Error ? e.message : String(e)))
             .finally(() => setClearingCache(false));
         },
       },
@@ -214,7 +291,7 @@ export default function StorageManagementScreen({ userId, onBack, onRemoteMediaD
   const onBulkSave = useCallback(() => {
     if (!nSelected || bulkBusy) return;
     void (async () => {
-      const chosen = items.filter((it) => selected[it.messageId]);
+      const chosen = filteredItems.filter((it) => selected[it.messageId]);
       const payload = chosen.map((it) => ({
         url: it.mediaUrl,
         messageId: it.messageId,
@@ -244,7 +321,7 @@ export default function StorageManagementScreen({ userId, onBack, onRemoteMediaD
         setBulkBusy(false);
       }
     })();
-  }, [bulkBusy, items, nSelected, selected, t, userId]);
+  }, [bulkBusy, filteredItems, nSelected, selected, t, userId]);
 
   const onBulkDelete = useCallback(() => {
     if (!nSelected || bulkBusy) return;
@@ -345,72 +422,141 @@ export default function StorageManagementScreen({ userId, onBack, onRemoteMediaD
     [selected, theme, toggleSelect]
   );
 
+  const emptyMinH = Math.max(148, Math.round(windowHeight * 0.28));
+
   return (
-    <SafeAreaView style={[styles.safe, { backgroundColor: theme.bg }]} edges={['top', 'left', 'right']}>
+    <SafeAreaView
+      style={[
+        styles.safe,
+        { backgroundColor: theme.bg },
+        Platform.OS === 'web' ? { minHeight: windowHeight, width: '100%' } : null,
+      ]}
+      edges={['top', 'left', 'right', 'bottom']}
+    >
       <StatusBar style={mode === 'dark' ? 'light' : 'dark'} />
-      <View style={[styles.topBar, { borderBottomColor: theme.borderSubtle }]}>
+      <View
+        style={[
+          styles.topBar,
+          {
+            backgroundColor: mode === 'light' ? theme.surface2 : theme.bg,
+            borderBottomColor: theme.borderSubtle,
+          },
+        ]}
+      >
         <Pressable
           accessibilityRole="button"
+          accessibilityLabel={t('auth.back')}
           onPress={onBack}
           style={({ pressed }) => [styles.backBtn, pressed && { opacity: 0.85 }]}
         >
           <ArrowLeft size={22} color={theme.text} strokeWidth={2.2} />
         </Pressable>
-        <Text style={[styles.topTitle, { color: theme.text }]}>{t('storage.pageTitle')}</Text>
-        <View style={styles.topBarSpacer} />
-      </View>
 
-      <ScrollView
-        style={[styles.scroll, styles.scrollUnderBar]}
-        contentContainerStyle={[styles.scrollContent, { paddingBottom: 20 + insets.bottom + (nSelected ? 76 : 0) }]}
-        keyboardShouldPersistTaps="handled"
-      >
-        <Text style={[styles.hint, { color: theme.textMuted }]}>{t('storage.pageHint')}</Text>
-
-        <View style={cardShell}>
+        <View style={styles.topBarCenter}>
           <Pressable
-            style={({ pressed }) => [styles.cacheRow, { borderBottomColor: theme.borderSubtle }, pressed && { opacity: 0.92 }]}
-            onPress={clearLocalCache}
-            disabled={clearingCache}
+            accessibilityRole="checkbox"
+            accessibilityState={{ checked: allFilteredSelected, disabled: !filteredItems.length }}
+            accessibilityLabel={allFilteredSelected ? t('storage.deselectAll') : t('storage.selectAll')}
+            style={({ pressed }) => [
+              styles.topBarSelectAll,
+              pressed && filteredItems.length > 0 && { opacity: 0.88 },
+            ]}
+            onPress={selectAllToggle}
+            disabled={!filteredItems.length}
+            hitSlop={{ top: 8, bottom: 8, left: 4, right: 4 }}
           >
-            <View style={[styles.squircle, { backgroundColor: theme.accent }]}>
-              <HardDrive size={18} color={theme.accentFg} strokeWidth={2} />
+            <View
+              style={[
+                styles.selectAllDot,
+                {
+                  borderColor: allFilteredSelected ? theme.accent : theme.border,
+                  backgroundColor: allFilteredSelected ? theme.accent : theme.elevated,
+                },
+              ]}
+            >
+              {allFilteredSelected ? <Check size={12} color={theme.accentFg} strokeWidth={2.8} /> : null}
             </View>
-            <View style={styles.rowBody}>
-              <Text style={[styles.rowTitle, { color: theme.text }]}>{t('profile.clearCache')}</Text>
-              <Text style={[styles.rowSub, { color: theme.textMuted }]}>
-                {clearingCache ? t('profile.clearing') : t('profile.clearCacheSub')}
-              </Text>
-            </View>
-            {clearingCache ? <ActivityIndicator size="small" color={theme.accent} /> : null}
+            <Text
+              style={[
+                styles.topBarSelectAllLabel,
+                { color: filteredItems.length ? theme.textSecondary : theme.textMuted },
+              ]}
+              numberOfLines={1}
+            >
+              {allFilteredSelected ? t('storage.deselectAll') : t('storage.selectAll')}
+            </Text>
           </Pressable>
 
-          <View style={[styles.segmentPad, { borderBottomColor: theme.borderSubtle }]}>
-            <SegmentTabs<MediaKind>
-              variant="default"
-              compact
-              value={mediaKind}
-              onChange={setMediaKind}
-              options={[
-                { key: 'image', label: t('storage.tabImages') },
-                { key: 'video', label: t('storage.tabVideos') },
-                { key: 'voice', label: t('storage.tabAudio') },
-              ]}
-            />
+          <View style={styles.titleBrandRow}>
+            <View style={[styles.squircle, { backgroundColor: theme.accent }]} accessibilityElementsHidden>
+              <HardDrive size={18} color={theme.accentFg} strokeWidth={2} />
+            </View>
+            <Text
+              style={[styles.topTitle, { color: theme.profileTitle }]}
+              accessibilityRole="header"
+              accessibilityHint={t('storage.pageHint')}
+            >
+              {t('storage.pageTitle')}
+            </Text>
           </View>
+        </View>
 
-          <View style={styles.listHeader}>
-            <Text style={[styles.listTitle, { color: theme.text }]}>{t('storage.categoryLabel')}</Text>
-            <View style={styles.listHeaderBtns}>
-              <Pressable
-                style={({ pressed }) => [styles.textBtn, pressed && { opacity: 0.75 }]}
-                onPress={selectAllToggle}
-                disabled={!items.length}
-              >
-                <Text style={[styles.textBtnLabel, { color: items.length ? theme.accent : theme.textMuted }]}>
-                  {allSelected ? t('storage.deselectAll') : t('storage.selectAll')}
-                </Text>
-              </Pressable>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={t('profile.clearCache')}
+          accessibilityHint={t('profile.clearCacheSub')}
+          onPress={clearLocalCache}
+          disabled={clearingCache}
+          style={({ pressed }) => [styles.topBarRightBtn, pressed && !clearingCache && { opacity: 0.85 }]}
+        >
+          {clearingCache ? (
+            <ActivityIndicator size="small" color={theme.accent} />
+          ) : (
+            <HardDrive size={20} color={theme.accent} strokeWidth={2} />
+          )}
+        </Pressable>
+      </View>
+
+      <View
+        style={[
+          styles.stickyTabsStrip,
+          {
+            backgroundColor: mode === 'light' ? theme.surface2 : theme.bg,
+            borderBottomColor: theme.borderSubtle,
+          },
+        ]}
+      >
+        <View style={styles.stickyTabsInner}>
+          <SegmentTabs<MediaKind>
+            variant="default"
+            compact
+            value={mediaKind}
+            onChange={setMediaKind}
+            options={[
+              { key: 'image', label: t('storage.tabImages') },
+              { key: 'video', label: t('storage.tabVideos') },
+              { key: 'voice', label: t('storage.tabAudio') },
+            ]}
+          />
+        </View>
+      </View>
+
+      <View style={styles.bodyFill}>
+        <ScrollView
+          style={[styles.scroll, styles.scrollUnderBar]}
+          contentContainerStyle={[
+            styles.scrollContent,
+            {
+              flexGrow: 1,
+              paddingTop: 12,
+              paddingBottom: 20 + insets.bottom + (nSelected ? 76 : 0),
+            },
+          ]}
+          keyboardShouldPersistTaps="handled"
+        >
+          <View style={[cardShell, styles.cardFlex]}>
+            <View style={styles.listHeader}>
+              <Text style={[styles.listTitle, { color: theme.profileTitle }]}>{t('storage.categoryLabel')}</Text>
               <Pressable
                 style={({ pressed }) => [styles.textBtn, pressed && { opacity: 0.75 }]}
                 onPress={() => void loadList()}
@@ -419,31 +565,79 @@ export default function StorageManagementScreen({ userId, onBack, onRemoteMediaD
                 <Text style={[styles.textBtnLabel, { color: theme.accent }]}>{t('profile.refresh')}</Text>
               </Pressable>
             </View>
-          </View>
 
-          {loading ? (
-            <View style={styles.centerPad}>
-              <ActivityIndicator size="small" color={theme.accent} />
+            <View style={[styles.filterRow, { borderBottomColor: theme.borderSubtle }]}>
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.filterChipsInner}>
+                {dateFilterOptions.map(({ key, label }) => {
+                  const on = dateRange === key;
+                  return (
+                    <Pressable
+                      key={key}
+                      onPress={() => setDateRange(key)}
+                      style={({ pressed }) => [
+                        styles.filterChip,
+                        {
+                          backgroundColor: on ? theme.accentSoft : theme.surface2,
+                          borderColor: on ? theme.accent : theme.borderSubtle,
+                        },
+                        pressed && { opacity: 0.88 },
+                      ]}
+                    >
+                      <Text
+                        style={[styles.filterChipLabel, { color: on ? theme.accent : theme.textSecondary }]}
+                        numberOfLines={1}
+                      >
+                        {label}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+                <Pressable
+                  onPress={() => setSortOrder((s) => (s === 'newest' ? 'oldest' : 'newest'))}
+                  style={({ pressed }) => [
+                    styles.filterChip,
+                    styles.filterChipSort,
+                    { backgroundColor: theme.segmentTrack, borderColor: theme.borderSubtle },
+                    pressed && { opacity: 0.88 },
+                  ]}
+                >
+                  <Text style={[styles.filterChipLabel, { color: theme.text, fontWeight: '700' }]}>
+                    {sortOrder === 'newest' ? t('storage.sortNewest') : t('storage.sortOldest')}
+                  </Text>
+                </Pressable>
+              </ScrollView>
             </View>
-          ) : error ? (
-            <Text style={[styles.err, { color: theme.errorText }]}>{error}</Text>
-          ) : items.length === 0 ? (
-            <Text style={[styles.empty, { color: theme.textMuted }]}>{t('storage.empty')}</Text>
-          ) : (
-            <View style={styles.grid}>
-              {chunkRows(items, 3).map((row) => (
-                <View style={styles.colWrap} key={row.map((r) => r.messageId).join('|')}>
-                  {row.map((item) => (
-                    <View key={item.messageId} style={styles.gridCell}>
-                      {renderTile({ item })}
-                    </View>
-                  ))}
-                </View>
-              ))}
-            </View>
-          )}
-        </View>
-      </ScrollView>
+
+            {loading ? (
+              <View style={styles.centerPad}>
+                <ActivityIndicator size="small" color={theme.accent} />
+              </View>
+            ) : error ? (
+              <Text style={[styles.err, { color: theme.errorText }]}>{error}</Text>
+            ) : items.length === 0 ? (
+              <View style={[styles.emptyBlock, { minHeight: emptyMinH }]}>
+                <Text style={[styles.empty, { color: theme.textMuted }]}>{t('storage.empty')}</Text>
+              </View>
+            ) : filteredItems.length === 0 ? (
+              <View style={[styles.emptyBlock, { minHeight: emptyMinH }]}>
+                <Text style={[styles.empty, { color: theme.textMuted }]}>{t('storage.emptyFiltered')}</Text>
+              </View>
+            ) : (
+              <View style={styles.grid}>
+                {chunkRows(filteredItems, 3).map((row) => (
+                  <View style={styles.colWrap} key={row.map((r) => r.messageId).join('|')}>
+                    {row.map((item) => (
+                      <View key={item.messageId} style={styles.gridCell}>
+                        {renderTile({ item })}
+                      </View>
+                    ))}
+                  </View>
+                ))}
+              </View>
+            )}
+          </View>
+        </ScrollView>
+      </View>
 
       {nSelected > 0 ? (
         <View
@@ -516,11 +710,12 @@ export default function StorageManagementScreen({ userId, onBack, onRemoteMediaD
 }
 
 const SQUIRCLE = 36;
-const S_RADIUS = 7;
+const S_RADIUS = 10;
 const GAP = 6;
 
 const styles = StyleSheet.create({
-  safe: { flex: 1 },
+  safe: { flex: 1, width: '100%' },
+  bodyFill: { flex: 1, minHeight: 0, width: '100%', alignSelf: 'stretch' },
   topBar: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -529,22 +724,51 @@ const styles = StyleSheet.create({
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
   backBtn: { padding: 8, borderRadius: 6 },
-  topTitle: { flex: 1, textAlign: 'center', fontSize: 16, fontWeight: '700', letterSpacing: -0.2 },
-  topBarSpacer: { width: 40 },
+  topBarCenter: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    minWidth: 0,
+    gap: 8,
+    paddingHorizontal: 2,
+  },
+  topBarSelectAll: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    maxWidth: '34%',
+    flexShrink: 1,
+  },
+  topBarSelectAllLabel: { fontSize: 11, fontWeight: '700', letterSpacing: 0.02, flexShrink: 1 },
+  titleBrandRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    flexShrink: 0,
+    minWidth: 0,
+  },
+  topTitle: { fontSize: 16, fontWeight: '700', letterSpacing: -0.2, flexShrink: 1, minWidth: 0 },
+  topBarRightBtn: {
+    width: 40,
+    height: 40,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: 10,
+  },
   scroll: { flex: 1 },
   /** Keeps the fixed bulk bar above the scroll layer so taps reach Save / Delete on web. */
   scrollUnderBar: { zIndex: 0 },
-  scrollContent: { paddingHorizontal: 16, paddingTop: 10 },
-  hint: { fontSize: 12, lineHeight: 17, marginBottom: 10, paddingHorizontal: 0, fontWeight: '500' },
-  cardShell: { borderRadius: 8, overflow: 'hidden', marginBottom: 6 },
-  cacheRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    paddingVertical: 12,
-    paddingHorizontal: 12,
+  scrollContent: { paddingHorizontal: 16 },
+  stickyTabsStrip: {
+    width: '100%',
     borderBottomWidth: StyleSheet.hairlineWidth,
+    paddingVertical: 10,
+    paddingHorizontal: 16,
   },
+  stickyTabsInner: { alignSelf: 'stretch', width: '100%' },
+  cardShell: { borderRadius: 14, overflow: 'hidden', marginBottom: 6 },
+  cardFlex: { flexGrow: 1 },
   squircle: {
     width: SQUIRCLE,
     height: SQUIRCLE,
@@ -552,25 +776,55 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  rowBody: { flex: 1, minWidth: 0 },
-  rowTitle: { fontSize: 15, fontWeight: '600', letterSpacing: -0.15 },
-  rowSub: { fontSize: 12, marginTop: 3, lineHeight: 16, fontWeight: '500' },
-  segmentPad: { paddingHorizontal: 8, paddingVertical: 8, borderBottomWidth: StyleSheet.hairlineWidth },
   listHeader: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     paddingHorizontal: 12,
     paddingTop: 10,
-    paddingBottom: 6,
+    paddingBottom: 2,
   },
-  listTitle: { fontSize: 13, fontWeight: '700', letterSpacing: -0.1 },
-  listHeaderBtns: { flexDirection: 'row', alignItems: 'center', gap: 4 },
+  listTitle: { fontSize: 15, fontWeight: '700', letterSpacing: -0.2 },
+  selectAllDot: {
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    borderWidth: 1.5,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  filterRow: {
+    paddingVertical: 8,
+    paddingHorizontal: 4,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  filterChipsInner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 8,
+    paddingRight: 16,
+  },
+  filterChip: {
+    paddingVertical: 6,
+    paddingHorizontal: 12,
+    borderRadius: 999,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  filterChipSort: { marginLeft: 4 },
+  filterChipLabel: { fontSize: 12, fontWeight: '600', letterSpacing: 0.1 },
   textBtn: { paddingVertical: 6, paddingHorizontal: 8 },
   textBtnLabel: { fontSize: 13, fontWeight: '600' },
   centerPad: { paddingVertical: 24, alignItems: 'center' },
   err: { paddingHorizontal: 12, paddingBottom: 14, fontSize: 13 },
-  empty: { paddingHorizontal: 12, paddingBottom: 18, fontSize: 13, lineHeight: 18 },
+  emptyBlock: {
+    minHeight: 148,
+    paddingHorizontal: 12,
+    paddingBottom: 22,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  empty: { fontSize: 14, lineHeight: 20, textAlign: 'center', fontWeight: '500' },
   grid: { paddingBottom: 6 },
   colWrap: {
     flexDirection: 'row',

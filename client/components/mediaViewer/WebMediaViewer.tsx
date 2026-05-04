@@ -2,6 +2,7 @@ import { createPortal } from 'react-dom';
 import { Image } from 'expo-image';
 import React, { useCallback, useEffect, useMemo, useRef, useState, type ComponentType } from 'react';
 import {
+  Alert,
   Platform,
   Pressable,
   ScrollView,
@@ -19,6 +20,7 @@ import {
   ChevronUp,
   Download,
   Forward,
+  Layers,
   MapPin,
   MessageCircleReply,
   Pin,
@@ -31,11 +33,13 @@ import {
   ZoomOut,
 } from 'lucide-react-native';
 
+import ImageCanvasEditor, { type ImageCanvasEdits } from '../drops/ImageCanvasEditor';
 import { CHAT_QUICK_REACTION_EMOJIS } from '../../lib/chatQuickReactionEmojis';
 import { sanitizePublicMediaUrl } from '../../lib/sanitizeMediaUrl';
 import { formatWebViewerTopTime } from './formatViewerTime';
 import type { MediaViewerProps, WebGalleryItem } from './types';
 import type { ViewerActionId } from './ViewerActions';
+import { uploadChatImageAfterEdits } from './uploadChatImageAfterEdits';
 
 /** RN `View` typings omit web wheel / mouse handlers used by Expo Web. */
 type WebStageViewProps = React.ComponentProps<typeof View> & {
@@ -105,6 +109,7 @@ export function WebMediaViewer(props: MediaViewerProps) {
     onPin,
     onForward,
     onDownload,
+    onImageEdited,
     onAddStickerToLibrary,
     onRemoveStickerFromLibrary,
   } = props;
@@ -123,6 +128,7 @@ export function WebMediaViewer(props: MediaViewerProps) {
   const [scale, setScale] = useState(1);
   const [tx, setTx] = useState(0);
   const [ty, setTy] = useState(0);
+  const [editorOpen, setEditorOpen] = useState(false);
 
   const { width: winW, height: winH } = useWindowDimensions();
   /** Real browser viewport (RN-web `useWindowDimensions` can be wrong inside chat/shell layouts). */
@@ -158,6 +164,13 @@ export function WebMediaViewer(props: MediaViewerProps) {
     ? sanitizePublicMediaUrl(current.thumbnailUrl) || current.thumbnailUrl
     : fullUri;
 
+  const editSourceRef = useRef(fullUri);
+  useEffect(() => {
+    editSourceRef.current = fullUri;
+  }, [fullUri]);
+
+  const showEdit = !isSticker && total < 2;
+
   useEffect(() => {
     if (!visible) return;
     const zeroBased =
@@ -168,6 +181,7 @@ export function WebMediaViewer(props: MediaViewerProps) {
     setLoadErr(false);
     setReactionsOpen(false);
     setActionsMenuOpen(false);
+    setEditorOpen(false);
     setScale(1);
     setTx(0);
     setTy(0);
@@ -358,6 +372,19 @@ export function WebMediaViewer(props: MediaViewerProps) {
     [current.messageId, onReact]
   );
 
+  const handleEditorSave = useCallback(
+    async (edits: ImageCanvasEdits) => {
+      try {
+        const { publicUrl } = await uploadChatImageAfterEdits(editSourceRef.current, edits);
+        onImageEdited?.(current.messageId, publicUrl);
+        setEditorOpen(false);
+      } catch (e) {
+        Alert.alert('Edit failed', e instanceof Error ? e.message : String(e));
+      }
+    },
+    [current.messageId, onImageEdited]
+  );
+
   if (!visible || typeof document === 'undefined') {
     return null;
   }
@@ -418,6 +445,19 @@ export function WebMediaViewer(props: MediaViewerProps) {
             >
               <Download color={ICON} size={22} strokeWidth={STROKE} />
             </Pressable>
+            {showEdit ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Edit in studio"
+                onPress={() => {
+                  setActionsMenuOpen(false);
+                  setEditorOpen(true);
+                }}
+                style={({ pressed }) => [styles.headerIconBtn, pressed && styles.closeBtnPressed]}
+              >
+                <Layers color={ICON} size={22} strokeWidth={STROKE} />
+              </Pressable>
+            ) : null}
             <Pressable
               accessibilityRole="button"
               accessibilityLabel={actionsMenuOpen ? 'Close actions menu' : 'Open actions menu'}
@@ -602,6 +642,17 @@ export function WebMediaViewer(props: MediaViewerProps) {
                   fill={isStarred ? '#fbbf24' : 'transparent'}
                 />
               </MenuRow>
+              {showEdit ? (
+                <MenuRow
+                  label="Edit in studio"
+                  onPress={() => {
+                    setActionsMenuOpen(false);
+                    setEditorOpen(true);
+                  }}
+                >
+                  <Layers color={ICON} size={20} strokeWidth={STROKE} />
+                </MenuRow>
+              ) : null}
               <MenuRow
                 label="Pin"
                 onPress={() => {
@@ -693,7 +744,18 @@ export function WebMediaViewer(props: MediaViewerProps) {
     </View>
   );
 
-  return createPortal(tree, document.body);
+  return (
+    <>
+      {createPortal(tree, document.body)}
+      <ImageCanvasEditor
+        visible={editorOpen}
+        imageUrl={editorOpen ? fullUri : null}
+        onClose={() => setEditorOpen(false)}
+        onSave={(edits) => void handleEditorSave(edits)}
+        features="studio"
+      />
+    </>
+  );
 }
 
 const styles = StyleSheet.create({

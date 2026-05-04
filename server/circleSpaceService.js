@@ -44,7 +44,12 @@ async function seedCircles() {
     );
   }
 
-  const allowedTopicChatIds = seeds.map((s) => `circle-${s.id}`);
+  /**
+   * Keep `circle-main` (the global `main` circle's chat) in the allow-list, otherwise the
+   * CASCADE delete on chats drops the `main` circle row on every server restart and
+   * `/api/voice-rooms/start` 404s with `not_found`.
+   */
+  const allowedTopicChatIds = [...seeds.map((s) => `circle-${s.id}`), messageService.DEFAULT_CHAT_ID];
   await q(
     `DELETE FROM chats
       WHERE id LIKE 'circle-%'
@@ -245,6 +250,11 @@ async function openOrCreateDm(userId, peerUserIdRaw) {
     err.code = 'PEER_NOT_FOUND';
     throw err;
   }
+  if (await blockedEitherWay(userId, peer)) {
+    const err = new Error('USER_BLOCKED');
+    err.code = 'USER_BLOCKED';
+    throw err;
+  }
   const [a, b] = userId < peer ? [userId, peer] : [peer, userId];
   const existing = await one('SELECT chat_id FROM private_chats WHERE user1_id = ? AND user2_id = ?', [a, b]);
   const name =
@@ -344,8 +354,6 @@ async function openOrCreateSupportThread(actorUserId, targetUserIdRaw) {
     throw err;
   }
   const existing = await one('SELECT chat_id FROM support_threads WHERE user_id = ? LIMIT 1', [targetUserId]);
-  const peerCountryRaw = targetUser.country != null ? String(targetUser.country).trim() : '';
-  const peerCountry = peerCountryRaw ? peerCountryRaw.slice(0, 96) : null;
   if (existing?.chat_id) {
     await messageService.addMember(existing.chat_id, targetUserId);
     await messageService.addMember(existing.chat_id, actorUserId);
@@ -355,7 +363,7 @@ async function openOrCreateSupportThread(actorUserId, targetUserIdRaw) {
       peerDisplayName: 'Support',
       peerAvatarUrl: null,
       peerGender: 'other',
-      peerCountry,
+      peerCountry: null,
       isSupportThread: true,
       supportTargetUserId: targetUserId,
     };
@@ -381,7 +389,7 @@ async function openOrCreateSupportThread(actorUserId, targetUserIdRaw) {
           peerDisplayName: 'Support',
           peerAvatarUrl: null,
           peerGender: 'other',
-          peerCountry,
+          peerCountry: null,
           isSupportThread: true,
           supportTargetUserId: targetUserId,
         };
@@ -398,7 +406,7 @@ async function openOrCreateSupportThread(actorUserId, targetUserIdRaw) {
     peerDisplayName: 'Support',
     peerAvatarUrl: null,
     peerGender: 'other',
-    peerCountry,
+    peerCountry: null,
     isSupportThread: true,
     supportTargetUserId: targetUserId,
   };
@@ -420,87 +428,226 @@ async function lookupUserByCircleId(circleIdRaw) {
   );
 }
 
-async function listDiscoverableUsersForDm(currentUserId, { limit = 30, search = '' } = {}) {
+/** Normalize profile CSV-ish text into unique tokens (interests / languages). */
+function discoverProfileTokens(raw) {
+  const parts = String(raw || '')
+    .split(/[,;\n|/]+/)
+    .map((s) => s.trim().toLowerCase())
+    .filter((s) => s.length >= 2 && s.length <= 72);
+  return [...new Set(parts)];
+}
+
+function discoverScoreRowForViewer(row, viewerInterestTok, viewerLangTok, viewerCountryNorm, viewerTransLang) {
+  let score = 0;
+  const interestsHay = String(row.profile_interests || '').toLowerCase();
+  let interestHits = 0;
+  const interestCap = 110;
+  for (const tok of viewerInterestTok) {
+    if (tok.length < 2) continue;
+    if (!interestsHay.includes(tok)) continue;
+    interestHits += 22;
+    if (interestHits >= interestCap) {
+      interestHits = interestCap;
+      break;
+    }
+  }
+  score += interestHits;
+
+  const langHay = `${String(row.translation_lang || '').toLowerCase()}\n${String(row.profile_languages || '').toLowerCase()}`;
+  let langHits = 0;
+  const langCap = 80;
+  for (const tok of viewerLangTok) {
+    if (tok.length < 2) continue;
+    if (!langHay.includes(tok)) continue;
+    langHits += 16;
+    if (langHits >= langCap) {
+      langHits = langCap;
+      break;
+    }
+  }
+  score += langHits;
+
+  const rowCountry = String(row.country || '')
+    .trim()
+    .toLowerCase();
+  if (viewerCountryNorm && rowCountry && rowCountry === viewerCountryNorm) {
+    score += 40;
+  }
+
+  const rowTl = String(row.translation_lang || '')
+    .trim()
+    .toLowerCase();
+  if (viewerTransLang && rowTl && rowTl === viewerTransLang) {
+    score += 32;
+    // Shared translation prefs (same field as inbox / Drops FTT-style translation tier).
+    score += 10;
+  }
+
+  return score;
+}
+
+async function listDiscoverableUsersForDm(
+  currentUserId,
+  { limit = 30, search = '', country = '', gender = '', language = '' } = {}
+) {
   const lim = Math.min(100, Math.max(1, Number(limit) || 30));
   const needle = String(search || '').trim().toLowerCase();
-  const rows = needle
-    ? await many(
-        `SELECT
-            u.id,
-            u.display_name,
-            u.avatar_url,
-            u.circle_id,
-            u.gender
-          FROM users u
-          WHERE u.id <> ?
-            AND u.circle_id IS NOT NULL
-            AND NOT EXISTS (
-              SELECT 1 FROM user_roles ur
-              WHERE ur.user_id = u.id AND ur.role IN ('admin', 'superadmin')
-            )
-            AND COALESCE(u.profile_visibility, 'everyone') <> 'nobody'
-            AND (
-              COALESCE(u.profile_visibility, 'everyone') = 'everyone'
-              OR (
-                COALESCE(u.profile_visibility, 'everyone') = 'followers'
-                AND EXISTS (
-                  SELECT 1
-                  FROM follows f
-                  WHERE f.follower_user_id = ?
-                    AND f.target_user_id = u.id
-                )
-              )
-            )
-            AND (
-              LOWER(COALESCE(u.display_name, '')) LIKE ?
-              OR LOWER(COALESCE(u.circle_id, '')) LIKE ?
-            )
-          ORDER BY LOWER(COALESCE(NULLIF(TRIM(u.display_name), ''), u.circle_id)) ASC
-          LIMIT ?`,
-        [currentUserId, currentUserId, `%${needle}%`, `%${needle}%`, lim]
-      )
-    : await many(
-        `SELECT
-            u.id,
-            u.display_name,
-            u.avatar_url,
-            u.circle_id,
-            u.gender
-          FROM users u
-          WHERE u.id <> ?
-            AND u.circle_id IS NOT NULL
-            AND NOT EXISTS (
-              SELECT 1 FROM user_roles ur
-              WHERE ur.user_id = u.id AND ur.role IN ('admin', 'superadmin')
-            )
-            AND COALESCE(u.profile_visibility, 'everyone') <> 'nobody'
-            AND (
-              COALESCE(u.profile_visibility, 'everyone') = 'everyone'
-              OR (
-                COALESCE(u.profile_visibility, 'everyone') = 'followers'
-                AND EXISTS (
-                  SELECT 1
-                  FROM follows f
-                  WHERE f.follower_user_id = ?
-                    AND f.target_user_id = u.id
-                )
-              )
-            )
-          ORDER BY LOWER(COALESCE(NULLIF(TRIM(u.display_name), ''), u.circle_id)) ASC
-          LIMIT ?`,
-        [currentUserId, currentUserId, lim]
-      );
+  const filterCountry = String(country || '').trim().toLowerCase();
+  const filterGender = String(gender || '').trim().toLowerCase();
+  const filterLanguage = String(language || '').trim().toLowerCase();
 
-  return rows.map((r) => ({
-    peerUserId: String(r.id),
-    displayName:
-      typeof r.display_name === 'string' && r.display_name.trim()
-        ? r.display_name.trim().slice(0, 64)
-        : 'Circle user',
-    circleId: String(r.circle_id || '').trim(),
-    avatarUrl: r.avatar_url ? String(r.avatar_url) : null,
-    gender: String(r.gender || 'other').trim().toLowerCase(),
-  }));
+  const viewer = await one(
+    `SELECT country, gender, translation_lang, profile_interests, profile_languages
+       FROM users WHERE id = ? LIMIT 1`,
+    [currentUserId]
+  );
+
+  const viewerInterestTok = discoverProfileTokens(viewer?.profile_interests).slice(0, 48);
+  const viewerTransLangRaw = viewer?.translation_lang ? String(viewer.translation_lang).trim().toLowerCase() : '';
+  const viewerLangTok = [
+    ...new Set([
+      ...(viewerTransLangRaw.length >= 2 ? [viewerTransLangRaw] : []),
+      ...discoverProfileTokens(viewer?.profile_languages),
+    ]),
+  ].slice(0, 32);
+  const viewerCountryNorm = viewer?.country ? String(viewer.country).trim().toLowerCase() : '';
+
+  const params = [currentUserId, currentUserId];
+  let visibilityFilters = '';
+
+  if (filterCountry) {
+    params.push(filterCountry);
+    visibilityFilters += ` AND LOWER(TRIM(COALESCE(u.country,''))) = ?`;
+  }
+  if (filterGender) {
+    params.push(filterGender);
+    visibilityFilters += ` AND LOWER(TRIM(COALESCE(u.gender,''))) = ?`;
+  }
+  if (filterLanguage) {
+    params.push(filterLanguage);
+    params.push(`%${filterLanguage}%`);
+    visibilityFilters += ` AND (
+      LOWER(TRIM(COALESCE(u.translation_lang,''))) = ?
+      OR LOWER(COALESCE(u.profile_languages,'')) LIKE ?
+    )`;
+  }
+
+  let searchSql = '';
+  if (needle) {
+    const like = `%${needle}%`;
+    for (let i = 0; i < 6; i += 1) params.push(like);
+    searchSql = ` AND (
+        LOWER(COALESCE(u.display_name, '')) LIKE ?
+        OR LOWER(COALESCE(u.circle_id, '')) LIKE ?
+        OR LOWER(COALESCE(u.profile_interests, '')) LIKE ?
+        OR LOWER(COALESCE(u.profile_languages, '')) LIKE ?
+        OR LOWER(COALESCE(u.country, '')) LIKE ?
+        OR LOWER(COALESCE(u.bio, '')) LIKE ?
+      )`;
+  }
+
+  const fetchCap = needle
+    ? Math.min(320, Math.max(lim * 8, lim + 80))
+    : Math.min(420, Math.max(lim * 12, lim + 140));
+  params.push(fetchCap);
+
+  const sql = `SELECT u.id,
+        u.display_name,
+        u.avatar_url,
+        u.circle_id,
+        u.gender,
+        u.bio,
+        u.profile_interests,
+        u.profile_languages,
+        u.country,
+        u.translation_lang,
+        u.last_profile_active_at,
+        u.created_at
+       FROM users u
+      WHERE u.id <> ?
+        AND u.circle_id IS NOT NULL
+        AND NOT EXISTS (
+          SELECT 1 FROM user_roles ur
+           WHERE ur.user_id = u.id AND ur.role IN ('admin', 'superadmin')
+        )
+        AND COALESCE(u.profile_visibility, 'everyone') <> 'nobody'
+        AND (
+          COALESCE(u.profile_visibility, 'everyone') = 'everyone'
+          OR (
+            COALESCE(u.profile_visibility, 'everyone') = 'followers'
+            AND EXISTS (
+              SELECT 1
+                FROM follows f
+               WHERE f.follower_user_id = ?
+                 AND f.target_user_id = u.id
+            )
+          )
+        )
+        ${visibilityFilters}
+        ${searchSql}
+      ORDER BY LOWER(COALESCE(NULLIF(TRIM(u.display_name), ''), u.circle_id)) ASC
+      LIMIT ?`;
+
+  const rows = await many(sql, params);
+
+  const sorted = [...rows].sort((a, b) => {
+    const sa = discoverScoreRowForViewer(
+      a,
+      viewerInterestTok,
+      viewerLangTok,
+      viewerCountryNorm,
+      viewerTransLangRaw
+    );
+    const sb = discoverScoreRowForViewer(
+      b,
+      viewerInterestTok,
+      viewerLangTok,
+      viewerCountryNorm,
+      viewerTransLangRaw
+    );
+    if (sb !== sa) return sb - sa;
+    const na = String(a.display_name || '')
+      .trim()
+      .toLowerCase();
+    const nb = String(b.display_name || '')
+      .trim()
+      .toLowerCase();
+    return na.localeCompare(nb, undefined, { sensitivity: 'base' });
+  });
+
+  const dayMs = 86400000;
+  const now = Date.now();
+
+  return sorted.slice(0, lim).map((r) => {
+    const lastAt = Number(r.last_profile_active_at || 0);
+    const activeToday = lastAt > 0 && now - lastAt < dayMs;
+    const interests = discoverProfileTokens(r.profile_interests).slice(0, 10);
+    let bio = typeof r.bio === 'string' ? r.bio.trim() : '';
+    if (bio.length > 280) bio = `${bio.slice(0, 279)}…`;
+    const createdAt = Number(r.created_at || 0) || 0;
+    return {
+      peerUserId: String(r.id),
+      displayName:
+        typeof r.display_name === 'string' && r.display_name.trim()
+          ? r.display_name.trim().slice(0, 64)
+          : 'Circle user',
+      circleId: String(r.circle_id || '').trim(),
+      avatarUrl: r.avatar_url ? String(r.avatar_url) : null,
+      gender: String(r.gender || 'other').trim().toLowerCase(),
+      bio: bio || null,
+      interests,
+      country: r.country && String(r.country).trim() ? String(r.country).trim() : null,
+      translationLang: r.translation_lang && String(r.translation_lang).trim()
+        ? String(r.translation_lang).trim().toLowerCase()
+        : null,
+      profileLanguages:
+        r.profile_languages && String(r.profile_languages).trim()
+          ? String(r.profile_languages).trim().slice(0, 160)
+          : null,
+      activeToday,
+      createdAt,
+    };
+  });
 }
 
 function parseProfilePrivacyJson(raw) {
@@ -898,6 +1045,40 @@ async function listUserProfileFollows(viewerUserId, targetUserId, opts = {}) {
   }));
 }
 
+/** People you have blocked (viewer-only; no public profile gate). */
+async function listMyBlockedUsers(viewerUserId) {
+  const vid = String(viewerUserId || '').trim();
+  if (!vid) {
+    const err = new Error('BAD_REQUEST');
+    err.code = 'BAD_REQUEST';
+    throw err;
+  }
+  const rows = await many(
+    `SELECT
+        u.id,
+        u.display_name,
+        u.circle_id,
+        u.avatar_url,
+        u.gender,
+        b.created_at
+       FROM blocked_users b
+       JOIN users u ON u.id = b.blocked_user_id
+      WHERE b.blocker_user_id = ?
+        AND COALESCE(u.account_status, 'active') <> 'suspended'
+      ORDER BY b.created_at DESC
+      LIMIT 120`,
+    [vid]
+  );
+  return rows.map((r) => ({
+    peerUserId: String(r.id || ''),
+    displayName: String(r.display_name || 'Circle user'),
+    circleId: String(r.circle_id || ''),
+    avatarUrl: r.avatar_url ? String(r.avatar_url) : null,
+    gender: String(r.gender || 'other'),
+    sinceAt: Number(r.created_at || 0),
+  }));
+}
+
 async function blockUser(viewerUserId, targetUserId) {
   const tid = String(targetUserId || '').trim();
   const vid = String(viewerUserId || '').trim();
@@ -906,11 +1087,29 @@ async function blockUser(viewerUserId, targetUserId) {
     err.code = 'BAD_REQUEST';
     throw err;
   }
+  const peer = await one('SELECT id FROM users WHERE id = ? LIMIT 1', [tid]);
+  if (!peer) {
+    const err = new Error('NOT_FOUND');
+    err.code = 'NOT_FOUND';
+    throw err;
+  }
   await q(
     `INSERT INTO blocked_users (blocker_user_id, blocked_user_id, created_at) VALUES (?, ?, ?)
      ON CONFLICT (blocker_user_id, blocked_user_id) DO NOTHING`,
     [vid, tid, Date.now()]
   );
+  return { ok: true };
+}
+
+async function unblockUser(viewerUserId, targetUserId) {
+  const tid = String(targetUserId || '').trim();
+  const vid = String(viewerUserId || '').trim();
+  if (!tid || tid === vid) {
+    const err = new Error('BAD_REQUEST');
+    err.code = 'BAD_REQUEST';
+    throw err;
+  }
+  await q(`DELETE FROM blocked_users WHERE blocker_user_id = ? AND blocked_user_id = ?`, [vid, tid]);
   return { ok: true };
 }
 
@@ -1121,8 +1320,49 @@ async function listLiveVoiceRooms(userId, { limit = 20, windowMs = 2 * 60 * 60 *
   }));
 }
 
-async function listActiveVoiceRooms(userId, { limit = 20 } = {}) {
+async function participantPreviewsByRoomIds(roomIds, maxPerRoom = 12) {
+  const ids = [...new Set(roomIds.map((id) => String(id || '').trim()).filter(Boolean))];
+  if (!ids.length) return new Map();
+  const ph = ids.map(() => '?').join(',');
+  const prow = await many(
+    `SELECT p.room_id AS room_id,
+            p.user_id AS user_id,
+            u.avatar_url AS avatar_url,
+            u.display_name AS display_name,
+            p.joined_at AS joined_at
+       FROM voice_room_participants p
+       JOIN users u ON u.id = p.user_id
+      WHERE p.room_id IN (${ph})
+        AND p.left_at IS NULL
+      ORDER BY p.room_id ASC, p.joined_at ASC`,
+    ids
+  );
+  const map = new Map();
+  for (const r of prow) {
+    const rid = r.room_id;
+    let arr = map.get(rid);
+    if (!arr) {
+      arr = [];
+      map.set(rid, arr);
+    }
+    if (arr.length >= maxPerRoom) continue;
+    arr.push({
+      userId: r.user_id,
+      displayName: (r.display_name && String(r.display_name).trim()) || 'Member',
+      avatarUrl: r.avatar_url ? String(r.avatar_url) : null,
+    });
+  }
+  return map;
+}
+
+function normalizeRoomKind(kindRaw) {
+  const v = String(kindRaw || 'voice').trim().toLowerCase();
+  return v === 'video' ? 'video' : 'voice';
+}
+
+async function listActiveVoiceRooms(userId, { limit = 20, kind = 'voice' } = {}) {
   const lim = Math.min(50, Math.max(1, Number(limit) || 20));
+  const roomKind = normalizeRoomKind(kind);
   const rows = await many(
     `SELECT
         vr.id AS room_id,
@@ -1133,6 +1373,7 @@ async function listActiveVoiceRooms(userId, { limit = 20 } = {}) {
         vr.chat_id,
         vr.host_user_id,
         vr.started_at,
+        vr.kind,
         COUNT(vrp.id)::bigint AS participant_count,
         EXISTS (
           SELECT 1 FROM voice_room_participants me
@@ -1146,10 +1387,15 @@ async function listActiveVoiceRooms(userId, { limit = 20 } = {}) {
         ON vrp.room_id = vr.id
        AND vrp.left_at IS NULL
       WHERE vr.ended_at IS NULL
-      GROUP BY vr.id, vr.circle_id, c.slug, c.title, vr.title, vr.chat_id, vr.host_user_id, vr.started_at
+        AND COALESCE(vr.kind, 'voice') = ?
+      GROUP BY vr.id, vr.circle_id, c.slug, c.title, vr.title, vr.chat_id, vr.host_user_id, vr.started_at, vr.kind
       ORDER BY vr.started_at DESC
       LIMIT ?`,
-    [userId, lim]
+    [userId, roomKind, lim]
+  );
+  const previewMap = await participantPreviewsByRoomIds(
+    rows.map((r) => r.room_id),
+    12
   );
   return rows.map((r) => ({
     roomId: r.room_id,
@@ -1160,31 +1406,46 @@ async function listActiveVoiceRooms(userId, { limit = 20 } = {}) {
     chatId: r.chat_id,
     hostUserId: r.host_user_id,
     startedAt: Number(r.started_at || 0),
+    kind: String(r.kind || 'voice'),
     participantCount: Number(r.participant_count || 0),
     joinedByMe: Boolean(r.joined_by_me),
+    participantPreviews: previewMap.get(r.room_id) || [],
   }));
 }
 
-async function startVoiceRoom(userId, circleIdRaw) {
-  const circle = await getCircleRow(circleIdRaw);
+async function startVoiceRoom(userId, circleIdRaw, kindRaw = 'voice') {
+  const roomKind = normalizeRoomKind(kindRaw);
+  let circle = await getCircleRow(circleIdRaw);
+  if (!circle) {
+    /** Cold DB / migrations: ensure default circles exist, then retry once (common for `main`). */
+    await seedCircles();
+    circle = await getCircleRow(circleIdRaw);
+  }
   if (!circle) {
     const err = new Error('NOT_FOUND');
     err.code = 'NOT_FOUND';
     throw err;
   }
   if (!(await messageService.isMember(userId, circle.chat_id))) {
-    const err = new Error('NOT_MEMBER');
-    err.code = 'NOT_MEMBER';
-    throw err;
+    // `main` is the global public circle — anyone authenticated can host a voice room there,
+    // so auto-join instead of 403ing. For topic circles, still require membership.
+    if (circle.id === 'main') {
+      await messageService.addMember(circle.chat_id, userId);
+    } else {
+      const err = new Error('NOT_MEMBER');
+      err.code = 'NOT_MEMBER';
+      throw err;
+    }
   }
 
   const existing = await one(
-    `SELECT id, circle_id, chat_id, host_user_id, title, started_at
+    `SELECT id, circle_id, chat_id, host_user_id, title, started_at, kind
        FROM voice_rooms
       WHERE circle_id = ?
+        AND COALESCE(kind, 'voice') = ?
         AND ended_at IS NULL
       LIMIT 1`,
-    [circle.id]
+    [circle.id, roomKind]
   );
   if (existing) {
     await joinVoiceRoom(userId, existing.id);
@@ -1197,6 +1458,7 @@ async function startVoiceRoom(userId, circleIdRaw) {
       chatId: existing.chat_id,
       hostUserId: existing.host_user_id,
       startedAt: Number(existing.started_at || 0),
+      kind: String(existing.kind || 'voice'),
       joinedByMe: true,
     };
   }
@@ -1204,11 +1466,11 @@ async function startVoiceRoom(userId, circleIdRaw) {
   const roomId = `vr-${crypto.randomUUID()}`;
   const participantId = `vrp-${crypto.randomUUID()}`;
   const now = Date.now();
-  const title = `${circle.title} Voice Room`;
+  const title = roomKind === 'video' ? `${circle.title} Video Room` : `${circle.title} Voice Room`;
   await q(
-    `INSERT INTO voice_rooms (id, circle_id, chat_id, host_user_id, title, started_at, ended_at)
-     VALUES (?, ?, ?, ?, ?, ?, NULL)`,
-    [roomId, circle.id, circle.chat_id, userId, title, now]
+    `INSERT INTO voice_rooms (id, circle_id, chat_id, host_user_id, title, started_at, ended_at, kind)
+     VALUES (?, ?, ?, ?, ?, ?, NULL, ?)`,
+    [roomId, circle.id, circle.chat_id, userId, title, now, roomKind]
   );
   await q(
     `INSERT INTO voice_room_participants (id, room_id, user_id, joined_at, left_at)
@@ -1224,6 +1486,7 @@ async function startVoiceRoom(userId, circleIdRaw) {
     chatId: circle.chat_id,
     hostUserId: userId,
     startedAt: now,
+    kind: roomKind,
     joinedByMe: true,
   };
 }
@@ -1365,7 +1628,7 @@ async function leaveVoiceRoom(userId, roomIdRaw) {
 async function listVoiceRoomParticipants(roomIdRaw) {
   const roomId = String(roomIdRaw || '').trim();
   const room = await one(
-    `SELECT id, title, circle_id, chat_id, host_user_id, started_at
+    `SELECT id, title, circle_id, chat_id, host_user_id, started_at, kind
        FROM voice_rooms
       WHERE id = ?
         AND ended_at IS NULL
@@ -1389,6 +1652,7 @@ async function listVoiceRoomParticipants(roomIdRaw) {
   return {
     roomId: room.id,
     title: room.title,
+    kind: String(room.kind || 'voice'),
     participants: rows.map((r) => ({
       userId: r.user_id,
       displayName: r.display_name || 'Circle user',
@@ -1421,6 +1685,8 @@ module.exports = {
   lookupUserByCircleId,
   getUserPublicProfile,
   listUserProfileFollows,
+  listMyBlockedUsers,
   blockUser,
+  unblockUser,
   openPrivateChatByCircleId,
 };

@@ -1,5 +1,17 @@
-import React, { useMemo, useState } from 'react';
-import { Alert, Image, Pressable, ScrollView, StyleSheet, Text, TextInput, View, type NativeSyntheticEvent, type TextInputSelectionChangeEventData } from 'react-native';
+import React, { useMemo, useRef, useState } from 'react';
+import {
+  Alert,
+  Image,
+  Platform,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+  type NativeSyntheticEvent,
+  type TextInputSelectionChangeEventData,
+} from 'react-native';
 import { CircleHelp, Image as ImageIcon, Plus, Video, X } from 'lucide-react-native';
 import { useShellTheme } from '../../contexts/ShellThemeContext';
 import { pickImageFromLibrary, pickMultipleImagesFromLibrary } from '../../lib/imageSend';
@@ -36,6 +48,7 @@ export default function AdvancedDropEditor({ visible, onBack, onSubmit }: Props)
   const [imageEdits, setImageEdits] = useState<Record<string, ImageCanvasEdits>>({});
   const [posting, setPosting] = useState(false);
   const [bodySelection, setBodySelection] = useState({ start: 0, end: 0 });
+  const bodySelectionRef = useRef({ start: 0, end: 0 });
 
   const canPost = useMemo(() => body.trim().length > 0 || images.length > 0 || !!videoUrl, [body, images.length, videoUrl]);
 
@@ -89,10 +102,14 @@ export default function AdvancedDropEditor({ visible, onBack, onSubmit }: Props)
           style={[styles.titleInput, { borderColor: theme.inputBorder, backgroundColor: theme.inputBg, color: theme.text }]}
         />
         <FormattingToolbar
+          variant="icons"
           onAction={(action: FormattingAction) =>
             setBody((prev) => {
-              const next = applyFormattingAction(prev, action, bodySelection);
-              if (next.selection) requestAnimationFrame(() => setBodySelection(next.selection!));
+              const next = applyFormattingAction(prev, action, bodySelectionRef.current);
+              if (Platform.OS !== 'web' && next.selection) {
+                requestAnimationFrame(() => setBodySelection(next.selection!));
+              }
+              bodySelectionRef.current = next.selection ?? bodySelectionRef.current;
               return next.text;
             })
           }
@@ -207,10 +224,12 @@ export default function AdvancedDropEditor({ visible, onBack, onSubmit }: Props)
         <TextInput
           value={body}
           onChangeText={setBody}
-          onSelectionChange={(e: NativeSyntheticEvent<TextInputSelectionChangeEventData>) =>
-            setBodySelection(e.nativeEvent.selection)
-          }
-          selection={bodySelection}
+          onSelectionChange={(e: NativeSyntheticEvent<TextInputSelectionChangeEventData>) => {
+            const sel = e.nativeEvent.selection;
+            bodySelectionRef.current = sel;
+            if (Platform.OS !== 'web') setBodySelection(sel);
+          }}
+          selection={Platform.OS === 'web' ? undefined : bodySelection}
           multiline
           placeholder="Write rich drop content..."
           placeholderTextColor={theme.placeholder}

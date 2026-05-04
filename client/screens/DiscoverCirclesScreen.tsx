@@ -15,7 +15,9 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import CircleCard from '../components/CircleCard';
 import { SearchHeader } from '../components/SearchHeader';
+import { AppListStateBlock } from '../components/ui/AppListStateBlock';
 import { CircleLiveProvider, useCircleLiveSyncDiscoverIds } from '../contexts/CircleLiveContext';
+import { useAppUiLocale } from '../contexts/AppUiLocaleContext';
 import { discoverCirclesApi, joinCircleApi, type DiscoverCircle } from '../lib/circleSpacesApi';
 import { ensureSession } from '../lib/circleSession';
 
@@ -51,6 +53,7 @@ function DiscoverCirclesScreenInner({
   onOpenCircle,
   onOpenCircleInfo,
 }: Props) {
+  const { t } = useAppUiLocale();
   const { width } = useWindowDimensions();
   /** Mobile: one card per row; wider viewports step up to 2 then 3 columns. */
   const numColumns = useMemo(() => {
@@ -227,9 +230,11 @@ function DiscoverCirclesScreenInner({
           }
           ListEmptyComponent={
             <View style={styles.centerBox}>
-              <Text style={[styles.empty, darkMode && styles.emptyDark]}>
-                {debouncedSearch ? 'No circles match that search.' : 'No circles to show yet.'}
-              </Text>
+              <AppListStateBlock
+                kind="paragraph"
+                layout="centered"
+                text={debouncedSearch ? t('discover.circles.empty.search') : t('discover.circles.empty.default')}
+              />
             </View>
           }
           showsVerticalScrollIndicator={false}
@@ -337,6 +342,4 @@ const styles = StyleSheet.create({
     paddingHorizontal: 0,
   },
   centerBox: { alignItems: 'center', paddingVertical: 36, paddingHorizontal: 20 },
-  empty: { color: '#64748b', fontWeight: '600', fontSize: 15, textAlign: 'center' },
-  emptyDark: { color: '#94a3b8' },
 });

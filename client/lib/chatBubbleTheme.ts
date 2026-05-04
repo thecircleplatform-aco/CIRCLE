@@ -5,15 +5,15 @@ export const CHAT_BUBBLE = {
   maxWidthRatio: 0.78,
   maxWidthCap: 320,
   minGutter: 24,
-  /** Tight inner padding (Telegram-ish) */
-  padH: 7,
-  padV: 6,
-  radius: 12,
+  /** Mobile-first premium spacing */
+  padH: 12,
+  padV: 8,
+  radius: 18,
   incomingBg: '#FFFFFF',
-  incomingBorder: '#E7E7E7',
+  incomingBorder: 'rgba(148, 163, 184, 0.28)',
   /** Light brand-blue outgoing bubble */
-  outgoingBg: '#D9F1FB',
-  outgoingBorder: 'rgba(34, 158, 217, 0.32)',
+  outgoingBg: '#DFF4FF',
+  outgoingBorder: 'rgba(29, 161, 242, 0.2)',
   /** Default / incoming body text */
   text: '#0F172A',
   textIncoming: '#0F172A',
@@ -23,14 +23,15 @@ export const CHAT_BUBBLE = {
   /** Inline @mentions inside message body (link-like) */
   mentionLinkIncoming: '#2563EB',
   mentionLinkOutgoing: '#0369A1',
-  /** Read / outgoing status ticks (accent cyan) */
-  readTickBlue: '#22D3EE',
+  /** Read receipts on outgoing voice/meta — same family as `metaOutgoing`, not accent cyan */
+  readTickBlue: '#1F7FAA',
   /** Media cap height before subtracting vertical padding */
-  mediaCapH: 300,
+  mediaCapH: 320,
 } as const;
 
 export function bubbleMaxLayoutWidth(windowWidth: number): number {
-  const byRatio = Math.floor(windowWidth * CHAT_BUBBLE.maxWidthRatio);
+  const ratio = windowWidth <= 320 ? 0.84 : CHAT_BUBBLE.maxWidthRatio;
+  const byRatio = Math.floor(windowWidth * ratio);
   return Math.min(CHAT_BUBBLE.maxWidthCap, Math.max(220, byRatio), windowWidth - CHAT_BUBBLE.minGutter);
 }
 

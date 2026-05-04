@@ -4,6 +4,7 @@ import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 
 import { useShellTheme } from '../contexts/ShellThemeContext';
+import { CHAT_BUBBLE } from '../lib/chatBubbleTheme';
 import type { VoiceRecorderControls } from '../hooks/useVoiceRecorder';
 import { WaveformVisualizer } from './WaveformVisualizer';
 
@@ -80,11 +81,11 @@ export function RecordingComposer({ voice }: Props) {
               ? {
                   boxShadow:
                     theme.mode === 'light'
-                      ? '0 2px 14px rgba(94, 92, 230, 0.08)'
+                      ? '0 2px 14px rgba(34, 158, 217, 0.1)'
                       : '0 4px 20px rgba(0, 0, 0, 0.35)',
                 }
               : {
-                  shadowColor: '#5E5CE6',
+                  shadowColor: '#229ED9',
                   shadowOpacity: theme.mode === 'light' ? 0.12 : 0.2,
                   shadowRadius: 10,
                   shadowOffset: { width: 0, height: 3 },
@@ -114,14 +115,14 @@ export function RecordingComposer({ voice }: Props) {
               pressed && styles.pressed,
             ]}
           >
-            <Trash2 color={theme.errorText} size={22} strokeWidth={2} />
+            <Trash2 color={theme.mode === 'light' ? '#b91c1c' : theme.errorText} size={20} strokeWidth={2} />
           </Pressable>
 
           <View style={styles.center}>
             <Text
               style={[
                 styles.timer,
-                { color: theme.accent },
+                { color: CHAT_BUBBLE.metaOutgoing },
                 nearLimit && { color: theme.mode === 'light' ? '#b45309' : '#fbbf24' },
               ]}
               numberOfLines={1}
@@ -134,7 +135,7 @@ export function RecordingComposer({ voice }: Props) {
               barCount={20}
               height={22}
               presentation="dots"
-              variant="incoming"
+              variant="outgoing"
             />
           </View>
 
@@ -171,11 +172,11 @@ export function RecordingComposer({ voice }: Props) {
                 onPress={() => void stopToPreview()}
                 style={({ pressed }) => [
                   styles.iconBtn,
-                  { backgroundColor: theme.text },
+                  { backgroundColor: theme.accent },
                   pressed && styles.pressed,
                 ]}
               >
-                <Square color={theme.accentFg} size={18} fill={theme.accentFg} strokeWidth={0} />
+                <Square color={theme.accentFg} size={16} fill={theme.accentFg} strokeWidth={0} />
               </Pressable>
             </View>
           ) : null}

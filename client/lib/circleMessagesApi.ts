@@ -4,7 +4,7 @@ import { apiErrorOrHttpFallback } from './apiUserFacingError';
 import { circleApiBaseUrl } from './circleApiEnv';
 
 /** Avoid `Unexpected token '<'` when the server returns HTML (SPA index, 404 page, proxy misroute). */
-async function readCircleApiJson<T extends Record<string, unknown>>(
+export async function readCircleApiJson<T extends Record<string, unknown>>(
   res: Response,
   context: string
 ): Promise<T> {

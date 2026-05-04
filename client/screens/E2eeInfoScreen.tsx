@@ -37,40 +37,40 @@ export default function E2eeInfoScreen({ onClose }: Props) {
             keyboardShouldPersistTaps="handled"
           >
             <Text style={[styles.lead, { color: theme.text }]}>
-              When Chats shows “Private & protected ... (Ghosts)”, it means Circle is applying its official security
-              system for protected sign-in, encrypted connections, and strong message safeguards. Details below.
+              If Chats shows “Private & protected” with Ghosts, you&apos;re on Circle&apos;s full security path:
+              safer sign-in, encrypted connections, and stronger safeguards for what you send. Here&apos;s the
+              short version.
             </Text>
 
-            <Text style={[styles.sectionTitle, { color: theme.textMuted }]}>Official Ghosts security system</Text>
+            <Text style={[styles.sectionTitle, { color: theme.textMuted }]}>What Ghosts does for you</Text>
             <Text style={[styles.p, { color: theme.text }]}>
-              Ghosts is Circle&apos;s official security system. It combines transport encryption, account and session
-              protections, and product-level privacy controls designed to keep your Circle activity protected across the
-              app experience.
+              Ghosts is Circle&apos;s name for the protections that run across the app—encryption in transit, account
+              and session checks, and privacy controls so your Circle activity stays yours, not something that leaks
+              by accident.
             </Text>
 
-            <Text style={[styles.sectionTitle, { color: theme.textMuted }]}>Message protection and encryption</Text>
+            <Text style={[styles.sectionTitle, { color: theme.textMuted }]}>Messages and encryption</Text>
             <Text style={[styles.p, { color: theme.text }]}>
-              In everyday terms, “end-to-end” means your messages are intended to stay between you and the people you
-              talk to, not readable by random intermediaries on the way. Coverage can vary by chat type and feature,
-              but the goal is complete message protection in normal use.
+              “End-to-end” is the everyday phrase for messages meant only for you and the people you chose—not for
+              strangers along the way. How much applies can depend on chat type or feature, but the aim is real
+              protection in normal use.
             </Text>
 
-            <Text style={[styles.sectionTitle, { color: theme.textMuted }]}>What “Ghosts” means in Circle</Text>
+            <Text style={[styles.sectionTitle, { color: theme.textMuted }]}>Why it says “Ghosts”</Text>
             <Text style={[styles.p, { color: theme.text }]}>
-              Ghosts is not a separate company. It is Circle&apos;s in-product name for the official security stack and
-              the protections behind secure chats and account safety.
+              Ghosts isn&apos;t another brand or company. It&apos;s the in-app label for Circle&apos;s own security
+              stack—the same layer behind safer chats and account safety you see elsewhere in the product.
             </Text>
 
-            <Text style={[styles.sectionTitle, { color: theme.textMuted }]}>What you should still do</Text>
+            <Text style={[styles.sectionTitle, { color: theme.textMuted }]}>Your part stays important</Text>
             <Text style={[styles.p, { color: theme.text }]}>
-              Keep your own safety habits in place: use a strong device passcode, watch for phishing, and verify who
-              you are talking to before sharing sensitive details. Security is strongest when platform safeguards and
-              user caution work together.
+              A strong device passcode, watching out for phishing, and double-checking who you&apos;re talking to
+              still matter. The app can do a lot; pairing that with good habits is what keeps you safest.
             </Text>
 
             <Text style={[styles.note, { color: theme.textMuted }]}>
-              Details can change as features ship or improve. If you need something specific for compliance or
-              reporting, ask your admin or support with the exact feature in mind.
+              We may update this as features evolve. For compliance or reporting questions, contact your admin or
+              support and name the feature you care about.
             </Text>
           </ScrollView>
         </SafeAreaView>

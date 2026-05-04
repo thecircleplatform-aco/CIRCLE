@@ -1,10 +1,17 @@
-import React, { memo, useMemo, useState } from 'react';
+import React, { memo, useMemo, useRef, useState } from 'react';
 import { Image, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { BellOff, Pin } from 'lucide-react-native';
 import { useShellTheme } from '../contexts/ShellThemeContext';
 import { useNotificationStore } from '../hooks/useNotificationStore';
 import { avatarStyleForGender } from '../lib/userGender';
 import { UnreadBadge } from './UnreadBadge';
+
+export type ChatListAvatarAnchorRect = {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+};
 
 type Props = {
   id: string;
@@ -14,7 +21,7 @@ type Props = {
   avatarGender?: string;
   timestampLabel?: string;
   onPress: (id: string) => void;
-  onAvatarPress?: (id: string) => void;
+  onAvatarPress?: (id: string, anchor: ChatListAvatarAnchorRect) => void;
   isPinned?: boolean;
   isMuted?: boolean;
   /** Long-press / web context menu — stable callback preferred (pass `id`). */
@@ -35,6 +42,7 @@ function ChatListRowInner({
   onRequestRowActions,
 }: Props) {
   const { theme } = useShellTheme();
+  const avatarMeasureRef = useRef<View>(null);
   const [imgFailed, setImgFailed] = useState(false);
   const privatePeerId = useMemo(() => (id.startsWith('dm:') ? id.slice(3) : null), [id]);
   const groupChatId = useMemo(() => (id.startsWith('group:') ? id.slice(6) : null), [id]);
@@ -63,36 +71,41 @@ function ChatListRowInner({
       <Pressable
         onPress={(e) => {
           e.stopPropagation();
-          onAvatarPress?.(id);
+          if (!onAvatarPress) return;
+          avatarMeasureRef.current?.measureInWindow((x, y, w, h) => {
+            onAvatarPress(id, { x, y, width: w, height: h });
+          });
         }}
         disabled={!onAvatarPress}
         accessibilityRole={onAvatarPress ? 'button' : undefined}
         accessibilityLabel={onAvatarPress ? `${title} quick actions` : undefined}
         style={({ pressed }) => [pressed && onAvatarPress ? { opacity: 0.86 } : null]}
       >
-        {avatarUrl && !imgFailed ? (
-          <Image
-            source={{ uri: avatarUrl }}
-            style={[
-              styles.avatar,
-              {
-                backgroundColor: theme.skeletonLine,
-                borderWidth: 1,
-                borderColor: theme.listAvatarBorder,
-              },
-            ]}
-            onError={() => setImgFailed(true)}
-          />
-        ) : (
-          <View
-            style={[
-              styles.avatarFallback,
-              { backgroundColor: fallbackAvatar.bg, borderWidth: 1, borderColor: theme.listAvatarBorder },
-            ]}
-          >
-            <Text style={[styles.avatarText, { color: fallbackAvatar.fg }]}>{fallbackAvatar.glyph}</Text>
-          </View>
-        )}
+        <View ref={avatarMeasureRef} collapsable={false}>
+          {avatarUrl && !imgFailed ? (
+            <Image
+              source={{ uri: avatarUrl }}
+              style={[
+                styles.avatar,
+                {
+                  backgroundColor: theme.skeletonLine,
+                  borderWidth: 1,
+                  borderColor: theme.listAvatarBorder,
+                },
+              ]}
+              onError={() => setImgFailed(true)}
+            />
+          ) : (
+            <View
+              style={[
+                styles.avatarFallback,
+                { backgroundColor: fallbackAvatar.bg, borderWidth: 1, borderColor: theme.listAvatarBorder },
+              ]}
+            >
+              <Text style={[styles.avatarText, { color: fallbackAvatar.fg }]}>{fallbackAvatar.glyph}</Text>
+            </View>
+          )}
+        </View>
       </Pressable>
       <View style={styles.mid}>
         <View style={styles.titleRow}>

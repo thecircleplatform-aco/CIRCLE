@@ -7,7 +7,7 @@
  * is what this Worker implements. Add a separate DO-based agent if you need an AI copilot.
  */
 import { verifyCircleAccessToken, readBearer } from './auth';
-import { rtkAddParticipant, rtkCreateMeeting } from './cfRealtime';
+import { rtkAddParticipant, rtkCreateMeeting, rtkParticipantCustomId } from './cfRealtime';
 import {
   createNeon,
   decrementOrEnd,
@@ -26,6 +26,14 @@ export interface Env {
   CF_ACCOUNT_ID: string;
   REALTIMEKIT_APP_ID: string;
   REALTIMEKIT_PRESET_NAME: string;
+  /** Preset title for POST /joinRoom (joiners). Defaults to group_call_participant if unset. */
+  REALTIMEKIT_PRESET_JOIN?: string;
+  /** Comma/space-separated extra preset names; primary preset + these + `default` are tried in order. */
+  REALTIMEKIT_PRESET_FALLBACK?: string;
+  /** Optional dedicated host preset for **video** rooms (camera + mic). Falls back to REALTIMEKIT_PRESET_NAME. */
+  REALTIMEKIT_PRESET_VIDEO_HOST?: string;
+  /** Optional dedicated join preset for **video** rooms. Falls back to REALTIMEKIT_PRESET_JOIN. */
+  REALTIMEKIT_PRESET_VIDEO_JOIN?: string;
   NEON_DATABASE_URL: string;
   ADMIN_JWT_SECRET: string;
   PUBLIC_R2_BASE_URL: string;
@@ -48,6 +56,12 @@ async function requireAdmin(request: Request, env: Env) {
   return v;
 }
 
+function presetFallbacks(env: Env): string[] {
+  const raw = env.REALTIMEKIT_PRESET_FALLBACK?.trim();
+  const fromEnv = raw ? raw.split(/[\s,]+/).map((s) => s.trim()).filter(Boolean) : [];
+  return [...fromEnv, 'default'];
+}
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     if (request.method === 'OPTIONS') {
@@ -61,7 +75,9 @@ export default {
       const sql = createNeon(env.NEON_DATABASE_URL);
       const accountId = env.CF_ACCOUNT_ID;
       const appId = env.REALTIMEKIT_APP_ID;
-      const preset = env.REALTIMEKIT_PRESET_NAME;
+      const presetHost = env.REALTIMEKIT_PRESET_NAME;
+      const presetJoin = (env.REALTIMEKIT_PRESET_JOIN || 'group_call_participant').trim();
+      const presetCandidates = presetFallbacks(env);
       const cfTok = env.CF_API_TOKEN;
 
       if (path === '/admin/login' && request.method === 'POST') {
@@ -169,8 +185,11 @@ export default {
           title?: string;
           circleId?: string | null;
           recordOnStart?: boolean;
+          /** 'voice' (audio-only) | 'video' (camera + mic). Defaults to 'voice'. */
+          kind?: string;
         };
-        const title = typeof body.title === 'string' ? body.title : 'Voice room';
+        const isVideo = String(body.kind || 'voice').trim().toLowerCase() === 'video';
+        const title = typeof body.title === 'string' ? body.title : isVideo ? 'Video room' : 'Voice room';
         const circleId = body.circleId != null ? String(body.circleId) : null;
 
         let recordingConfig: Record<string, unknown> | undefined;
@@ -191,13 +210,18 @@ export default {
           recordingConfig,
         });
 
+        const customId = await rtkParticipantCustomId(user.userId);
+        const presetForHost = isVideo
+          ? (env.REALTIMEKIT_PRESET_VIDEO_HOST?.trim() || presetHost)
+          : presetHost;
         const participant = await rtkAddParticipant({
           accountId,
           appId,
           apiToken: cfTok,
           meetingId: meeting.id,
-          customParticipantId: user.userId,
-          presetName: preset,
+          customParticipantId: customId,
+          presetName: presetForHost,
+          presetCandidates,
           name: user.userId,
         });
 
@@ -206,7 +230,7 @@ export default {
           title,
           circleId,
           hostUserId: user.userId,
-          callKind: 'circle',
+          callKind: isVideo ? 'circle_video' : 'circle',
         });
 
         return json({
@@ -215,6 +239,7 @@ export default {
           /** RealtimeKit "auth token" (client passes to `initMeeting` / `RealtimeKitClient.init`). */
           authToken: participant.token,
           participantId: participant.id,
+          kind: isVideo ? 'video' : 'voice',
         });
       }
 
@@ -223,7 +248,7 @@ export default {
         if (!user) return json({ ok: false, error: 'unauthorized' }, 401);
         const body = (await request.json().catch(() => ({}))) as { peerUserId?: string; title?: string };
         const peerUserId = typeof body.peerUserId === 'string' ? body.peerUserId.trim() : '';
-        if (!peerUserId || peerUserId.length < 8) {
+        if (!peerUserId.trim()) {
           return json({ ok: false, error: 'peerUserId_required' }, 400);
         }
         if (peerUserId === user.userId) {
@@ -252,13 +277,15 @@ export default {
           recordingConfig,
         });
 
+        const customId = await rtkParticipantCustomId(user.userId);
         const participant = await rtkAddParticipant({
           accountId,
           appId,
           apiToken: cfTok,
           meetingId: meeting.id,
-          customParticipantId: user.userId,
-          presetName: preset,
+          customParticipantId: customId,
+          presetName: presetHost,
+          presetCandidates,
           name: user.userId,
         });
 
@@ -282,22 +309,30 @@ export default {
       if (path === '/joinRoom' && request.method === 'POST') {
         const user = await requireUser(request, env);
         if (!user) return json({ ok: false, error: 'unauthorized' }, 401);
-        const body = (await request.json().catch(() => ({}))) as { meetingId?: string; circleId?: string };
+        const body = (await request.json().catch(() => ({}))) as {
+          meetingId?: string;
+          circleId?: string;
+          kind?: string;
+        };
         let meetingId = typeof body.meetingId === 'string' ? body.meetingId.trim() : '';
         const circleId = typeof body.circleId === 'string' ? body.circleId.trim() : '';
+        const wantVideo = String(body.kind || '').trim().toLowerCase() === 'video';
 
         if (!meetingId && !circleId) {
           return json({ ok: false, error: 'meetingId_or_circleId_required' }, 400);
         }
 
+        let resolvedKind: 'circle' | 'circle_video' | 'direct' = wantVideo ? 'circle_video' : 'circle';
         if (!meetingId && circleId) {
-          const active = await getActiveMeetingByCircle(sql, circleId);
+          const active = await getActiveMeetingByCircle(sql, circleId, wantVideo ? 'circle_video' : 'circle');
           if (!active?.meetingId) return json({ ok: false, error: 'active_meeting_not_found' }, 404);
-          if (active.participantCount >= 5) return json({ ok: false, error: 'room_full' }, 409);
+          const cap = wantVideo ? 8 : 5;
+          if (active.participantCount >= cap) return json({ ok: false, error: 'room_full' }, 409);
           meetingId = active.meetingId;
         } else {
           const active = await getActiveSessionByMeeting(sql, meetingId);
           if (!active) return json({ ok: false, error: 'meeting_not_found' }, 404);
+          resolvedKind = active.callKind;
           if (active.callKind === 'direct') {
             const allowed =
               user.userId === active.hostUserId ||
@@ -309,13 +344,19 @@ export default {
           }
         }
 
+        const customId = await rtkParticipantCustomId(user.userId);
+        const presetForJoin =
+          resolvedKind === 'circle_video'
+            ? (env.REALTIMEKIT_PRESET_VIDEO_JOIN?.trim() || presetJoin)
+            : presetJoin;
         const participant = await rtkAddParticipant({
           accountId,
           appId,
           apiToken: cfTok,
           meetingId,
-          customParticipantId: user.userId,
-          presetName: preset,
+          customParticipantId: customId,
+          presetName: presetForJoin,
+          presetCandidates,
           name: user.userId,
         });
 
@@ -326,6 +367,7 @@ export default {
           meetingId,
           authToken: participant.token,
           participantId: participant.id,
+          kind: resolvedKind === 'circle_video' ? 'video' : resolvedKind === 'direct' ? 'direct' : 'voice',
         });
       }
 
@@ -350,6 +392,16 @@ export default {
           ok: true,
           service: 'circle-realtime-voice',
           routes: ['admin/login', 'admin/users/lookup', 'createRoom', 'createDirectCall', 'joinRoom', 'leaveRoom'],
+        });
+      }
+
+      /** Opening the worker hostname in a browser is GET `/` — respond OK so deploy checks aren’t confused with failure. */
+      if (path === '/' && request.method === 'GET') {
+        return json({
+          ok: true,
+          service: 'circle-realtime-voice',
+          note: 'Voice APIs use POST /createDirectCall, /createRoom, /joinRoom, /leaveRoom (Bearer Circle access JWT).',
+          health: '/health',
         });
       }
 

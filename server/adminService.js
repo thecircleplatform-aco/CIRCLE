@@ -1623,10 +1623,23 @@ async function resolveDropsAiReviewItem({ id, status }) {
   return { ok: true };
 }
 
+function isReleaseNotesCategory(category) {
+  const c = String(category || '')
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, ' ');
+  if (!c) return false;
+  if (c === 'rn' || c === 'release' || c === 'release notes' || c === 'release-notes' || c === 'release note') {
+    return true;
+  }
+  if (c.includes('release note')) return true;
+  return false;
+}
+
 async function getCmsBundle() {
   const [blogRows, installmentRows, helpRows] = await Promise.all([
     many(
-      `SELECT slug, title, published_at, updated_at, category, excerpt, featured, dek, body_json, body_html, cover_image_url
+      `SELECT slug, title, published_at, updated_at, category, excerpt, featured, dek, body_json, body_html, cover_image_url, app_whats_new
        FROM cms_blog_posts
        ORDER BY published_at DESC`
     ),
@@ -1674,8 +1687,8 @@ async function replaceCmsBundle(payload) {
       const safeHtml = sanitizeBlogHtml(p.bodyHtml || '');
       const coverImageUrl = p.coverImageUrl ? String(p.coverImageUrl).trim() : null;
       await q(
-        `INSERT INTO cms_blog_posts (slug, title, published_at, updated_at, category, excerpt, featured, dek, body_json, body_html, cover_image_url)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO cms_blog_posts (slug, title, published_at, updated_at, category, excerpt, featured, dek, body_json, body_html, cover_image_url, app_whats_new)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           String(p.slug || '').trim(),
           String(p.title || '').trim(),
@@ -1688,6 +1701,7 @@ async function replaceCmsBundle(payload) {
           JSON.stringify(Array.isArray(p.body) ? p.body : []),
           safeHtml,
           coverImageUrl,
+          p.appWhatsNew ? 1 : 0,
         ]
       );
     }
@@ -1719,7 +1733,7 @@ async function listCmsBlogPostsAdmin({ search = '', limit = 100 } = {}) {
   const qSearch = String(search || '').trim().toLowerCase();
   if (!qSearch) {
     return many(
-      `SELECT slug, title, published_at, updated_at, category, excerpt, featured, dek, body_json, body_html, cover_image_url
+      `SELECT slug, title, published_at, updated_at, category, excerpt, featured, dek, body_json, body_html, cover_image_url, app_whats_new
        FROM cms_blog_posts
        ORDER BY published_at DESC
        LIMIT ?`,
@@ -1727,7 +1741,7 @@ async function listCmsBlogPostsAdmin({ search = '', limit = 100 } = {}) {
     );
   }
   return many(
-    `SELECT slug, title, published_at, updated_at, category, excerpt, featured, dek, body_json, body_html, cover_image_url
+    `SELECT slug, title, published_at, updated_at, category, excerpt, featured, dek, body_json, body_html, cover_image_url, app_whats_new
      FROM cms_blog_posts
      WHERE LOWER(title) LIKE ? OR LOWER(slug) LIKE ? OR LOWER(category) LIKE ?
      ORDER BY published_at DESC
@@ -1756,8 +1770,8 @@ async function createCmsBlogPostAdmin(payload) {
   const coverImageUrl = payload?.coverImageUrl ? String(payload.coverImageUrl).trim() : null;
 
   await q(
-    `INSERT INTO cms_blog_posts (slug, title, published_at, updated_at, category, excerpt, featured, dek, body_json, body_html, cover_image_url)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO cms_blog_posts (slug, title, published_at, updated_at, category, excerpt, featured, dek, body_json, body_html, cover_image_url, app_whats_new)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       slug,
       title,
@@ -1770,10 +1784,11 @@ async function createCmsBlogPostAdmin(payload) {
       JSON.stringify(Array.isArray(payload?.body) ? payload.body : []),
       bodyHtml,
       coverImageUrl,
+      payload?.appWhatsNew ? 1 : 0,
     ]
   );
   return one(
-    `SELECT slug, title, published_at, updated_at, category, excerpt, featured, dek, body_json, body_html, cover_image_url
+    `SELECT slug, title, published_at, updated_at, category, excerpt, featured, dek, body_json, body_html, cover_image_url, app_whats_new
      FROM cms_blog_posts
      WHERE slug = ?
      LIMIT 1`,
@@ -1801,9 +1816,12 @@ async function updateCmsBlogPostAdmin(slug, payload) {
       ? (payload.coverImageUrl ? String(payload.coverImageUrl).trim() : null)
       : row.cover_image_url || null;
 
+  const nextAppWhatsNew =
+    payload?.appWhatsNew !== undefined ? (payload.appWhatsNew ? 1 : 0) : Number(row.app_whats_new || 0);
+
   await q(
     `UPDATE cms_blog_posts
-     SET slug = ?, title = ?, updated_at = ?, category = ?, excerpt = ?, featured = ?, dek = ?, body_html = ?, cover_image_url = ?
+     SET slug = ?, title = ?, updated_at = ?, category = ?, excerpt = ?, featured = ?, dek = ?, body_html = ?, cover_image_url = ?, app_whats_new = ?
      WHERE slug = ?`,
     [
       nextSlug,
@@ -1815,11 +1833,12 @@ async function updateCmsBlogPostAdmin(slug, payload) {
       payload?.dek !== undefined ? (payload.dek ? String(payload.dek) : null) : row.dek || null,
       bodyHtml,
       coverImageUrl,
+      nextAppWhatsNew,
       slug,
     ]
   );
   return one(
-    `SELECT slug, title, published_at, updated_at, category, excerpt, featured, dek, body_json, body_html, cover_image_url
+    `SELECT slug, title, published_at, updated_at, category, excerpt, featured, dek, body_json, body_html, cover_image_url, app_whats_new
      FROM cms_blog_posts
      WHERE slug = ?
      LIMIT 1`,
@@ -1832,6 +1851,34 @@ async function deleteCmsBlogPostAdmin(slug) {
   if (!before) return { deleted: false };
   await q(`DELETE FROM cms_blog_posts WHERE slug = ?`, [slug]);
   return { deleted: true };
+}
+
+/** Public in-app “What’s new”: super-admin–pinned posts plus release-notes categories (see `isReleaseNotesCategory`). */
+async function listPublicWhatsNewPosts({ limit = 40 } = {}) {
+  const cap = Math.max(1, Math.min(Number(limit) || 40, 80));
+  const rows = await many(
+    `SELECT slug, title, excerpt, published_at, category, app_whats_new
+     FROM cms_blog_posts
+     ORDER BY published_at DESC
+     LIMIT 250`
+  );
+  const out = [];
+  for (const r of rows) {
+    const pinned = Number(r.app_whats_new || 0) === 1;
+    const rn = isReleaseNotesCategory(r.category);
+    if (!pinned && !rn) continue;
+    const badge = pinned ? 'app_update' : 'release_notes';
+    out.push({
+      slug: r.slug,
+      title: String(r.title || '').trim(),
+      excerpt: String(r.excerpt || '').trim(),
+      publishedAt: Number(r.published_at || 0),
+      category: String(r.category || ''),
+      badge,
+    });
+    if (out.length >= cap) break;
+  }
+  return out;
 }
 
 
@@ -1889,6 +1936,7 @@ module.exports = {
   createCmsBlogPostAdmin,
   updateCmsBlogPostAdmin,
   deleteCmsBlogPostAdmin,
+  listPublicWhatsNewPosts,
   listSupportQueueAdmin,
   getUsersInsights,
   flagUserAdmin,

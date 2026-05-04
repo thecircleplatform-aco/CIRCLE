@@ -2,23 +2,21 @@ import {
   BatteryMedium,
   Bell,
   BookOpen,
-  Briefcase,
   ChevronRight,
   Folder,
-  Gift,
   HardDrive,
   Languages,
   MessageSquare,
   Shield,
   Smartphone,
   Sparkles,
-  Star,
 } from 'lucide-react-native';
 import React from 'react';
 import { Alert, Linking, Platform, Pressable, StyleSheet, Switch, Text, View } from 'react-native';
 import { useAppUiLocale } from '../contexts/AppUiLocaleContext';
 import { CIRCLE_PUBLIC_PRIVACY_POLICY_URL } from '../lib/circlePublicLinks';
 import type { ShellTheme } from '../lib/shellTheme';
+import { CircleAccountStatusSection } from './CircleAccountStatusSection';
 
 const SQUIRCLE = 34;
 const S_RADIUS = 8;
@@ -110,11 +108,19 @@ export type AppPreferenceSectionsProps = {
   onNotificationsNavigate: () => void;
   onDevicesNavigate: () => void;
   onAdminContactNavigate?: () => void;
+  /** In-app FAQ; when omitted, opens the public marketing site. */
+  onFaqNavigate?: () => void;
   onDataStorageNavigate?: () => void;
   /** When set, opens in-app policy instead of the system browser. */
   onPrivacyPolicyPress?: () => void;
   /** Shown under “Privacy policy” (e.g. canonical URL). */
   privacyPolicySubtitleOverride?: string;
+  /** Stable seed for illustrative Circle status metrics (e.g. Circle ID). */
+  circleAccountStatusSeed?: string | null;
+  /** When set with a valid session, loads `/api/me/account-trust` for live Circle status. */
+  circleTrustSessionUserId?: string | null;
+  /** You tab: open in-app What’s new (admin blog + release notes). Chat settings: omit to keep legacy alert. */
+  onWhatsNewPress?: () => void;
 };
 
 export function AppPreferenceSections({
@@ -129,9 +135,13 @@ export function AppPreferenceSections({
   onNotificationsNavigate,
   onDevicesNavigate,
   onAdminContactNavigate,
+  onFaqNavigate,
   onDataStorageNavigate,
   onPrivacyPolicyPress,
   privacyPolicySubtitleOverride,
+  circleAccountStatusSeed,
+  circleTrustSessionUserId,
+  onWhatsNewPress,
 }: AppPreferenceSectionsProps) {
   const { t, label: appLangLabel } = useAppUiLocale();
 
@@ -200,56 +210,13 @@ export function AppPreferenceSections({
         />
       </View>
 
-      <Text style={[styles.sectionLabel, { color: theme.accent }]}>Circle</Text>
-      <View style={cardWrap}>
-        <PrefRow
-          theme={theme}
-          icon={
-            <Squircle backgroundColor={theme.accent}>
-              <Star size={18} color={theme.accentFg} strokeWidth={2} />
-            </Squircle>
-          }
-          title="Circle Plus"
-          subtitle="Premium badges and perks"
-          onPress={() => Alert.alert('Circle Plus', 'Coming soon.')}
-        />
-        <PrefRow
-          theme={theme}
-          icon={
-            <Squircle backgroundColor="#f59e0b">
-              <Sparkles size={18} color="#fffbeb" strokeWidth={2} />
-            </Squircle>
-          }
-          title="Circle Stars"
-          subtitle="Support creators in Circles"
-          onPress={() => Alert.alert('Circle Stars', 'Coming soon.')}
-        />
-        <PrefRow
-          theme={theme}
-          icon={
-            <Squircle backgroundColor="#db2777">
-              <Briefcase size={18} color="#fdf2f8" strokeWidth={2} />
-            </Squircle>
-          }
-          title="Circle for teams"
-          subtitle="Admin tools and shared spaces"
-          onPress={() => Alert.alert('Circle for teams', 'Coming soon.')}
-        />
-        <PrefRow
-          theme={theme}
-          icon={
-            <Squircle backgroundColor="#ea580c">
-              <Gift size={18} color="#fff7ed" strokeWidth={2} />
-            </Squircle>
-          }
-          title="Send a gift"
-          subtitle="Digital gifts for friends"
-          isLast
-          onPress={() => Alert.alert('Gifts', 'Coming soon.')}
-        />
-      </View>
+      <CircleAccountStatusSection
+        theme={theme}
+        accountSeed={circleAccountStatusSeed}
+        trustSessionUserId={circleTrustSessionUserId}
+      />
 
-      <Text style={[styles.sectionLabel, { color: theme.accent }]}>Chats & data</Text>
+      <Text style={[styles.sectionLabel, { color: theme.accent }]}>{t('pref.chatData')}</Text>
       <View style={cardWrap}>
         <PrefRow
           theme={theme}
@@ -357,34 +324,21 @@ export function AppPreferenceSections({
         <PrefRow
           theme={theme}
           icon={
-            <Squircle backgroundColor="#ea580c">
-              <MessageSquare size={18} color="#fff7ed" strokeWidth={2} />
-            </Squircle>
-          }
-          title={t('pref.ask')}
-          subtitle={t('pref.askSub')}
-          onPress={() => {
-            if (onAdminContactNavigate) {
-              onAdminContactNavigate();
-              return;
-            }
-            Alert.alert(t('pref.ask'), t('pref.askNoEmailBody'));
-          }}
-        />
-        <PrefRow
-          theme={theme}
-          icon={
             <Squircle backgroundColor="#2563eb">
               <BookOpen size={18} color="#eff6ff" strokeWidth={2} />
             </Squircle>
           }
           title={t('pref.faq')}
           subtitle={t('pref.faqSub')}
-          onPress={() =>
+          onPress={() => {
+            if (onFaqNavigate) {
+              onFaqNavigate();
+              return;
+            }
             void Linking.openURL('https://circle.app').catch(() =>
               Alert.alert('FAQ', 'Could not open the browser. Try again on a network connection.')
-            )
-          }
+            );
+          }}
         />
         <PrefRow
           theme={theme}
@@ -395,11 +349,14 @@ export function AppPreferenceSections({
           }
           title={t('pref.whats')}
           subtitle={t('pref.whatsSub')}
-          onPress={() =>
-            Alert.alert(
-              'What’s new',
-              'Voice rooms, saved drops, translation, and Circle ID profiles. More is shipping regularly.'
-            )
+          onPress={
+            onWhatsNewPress
+              ? onWhatsNewPress
+              : () =>
+                  Alert.alert(
+                    'What’s new',
+                    'Voice rooms, saved drops, translation, and Circle ID profiles. More is shipping regularly.'
+                  )
           }
         />
         <PrefRow
@@ -431,11 +388,10 @@ const styles = StyleSheet.create({
   sectionLabel: {
     fontSize: 12,
     fontWeight: '600',
-    marginTop: 4,
-    marginBottom: 6,
-    marginLeft: 2,
     letterSpacing: 0.4,
     textTransform: 'uppercase',
+    marginBottom: 6,
+    marginLeft: 2,
   },
   card: {
     borderRadius: 8,

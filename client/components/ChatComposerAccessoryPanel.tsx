@@ -30,7 +30,7 @@ import {
   X,
   Zap,
 } from 'lucide-react-native';
-import React, { useCallback, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -292,7 +292,7 @@ const EMOJI_ICON_PACKS: ReadonlyArray<{
 
 const EMOJI_GRID_COLS = 5;
 /** Fixed height so ScrollView cannot expand unbounded (esp. web). */
-const PANEL_H = 340;
+const PANEL_H_COLLAPSED = 340;
 const BOTTOM_NAV_H = 54;
 /** Eddie tab: input + send (replaces bottom tab bar). */
 const EDDIE_FOOTER_H = 52;
@@ -320,7 +320,7 @@ export function ChatComposerAccessoryPanel({
   favouriteStickerTiles = [],
   onSendFavouriteSticker,
 }: ChatComposerAccessoryPanelProps) {
-  const { width: windowWidth } = useWindowDimensions();
+  const { width: windowWidth, height: windowHeight } = useWindowDimensions();
   const searchInputRef = useRef<TextInput>(null);
   const eddieInputRef = useRef<TextInput>(null);
   const eddieCoachInflightRef = useRef(false);
@@ -331,6 +331,19 @@ export function ChatComposerAccessoryPanel({
   const [eddieErr, setEddieErr] = useState<string | null>(null);
   const [stickerPack, setStickerPack] = useState<string>('recent');
   const [emojiIconPack, setEmojiIconPack] = useState<string>(EMOJI_ICON_PACKS[0]?.id ?? 'expressions');
+  const [panelExpanded, setPanelExpanded] = useState(false);
+  useEffect(() => {
+    if (activeTab === 'eddie') {
+      setPanelExpanded(true);
+    }
+  }, [activeTab]);
+
+  const expandedPanelH = useMemo(() => {
+    const h = Math.floor(windowHeight * 0.84);
+    return Math.max(PANEL_H_COLLAPSED, Math.min(h, windowHeight - 74));
+  }, [windowHeight]);
+  const panelH = panelExpanded ? expandedPanelH : PANEL_H_COLLAPSED;
+
   const palette = useMemo(
     () => ({
       bg: darkMode ? '#1c1c1e' : '#f1f5f9',
@@ -389,7 +402,7 @@ export function ChatComposerAccessoryPanel({
   const headerChrome = activeTab === 'eddie' ? EDDIE_HEADER_H : HEADER_H;
   const searchChrome = activeTab === 'emoji' || activeTab === 'stickers' ? SEARCH_ROW_H : 8;
   const footerChrome = activeTab === 'eddie' ? EDDIE_FOOTER_H : BOTTOM_NAV_H;
-  const scrollAreaH = PANEL_H - headerChrome - searchChrome - footerChrome - 10;
+  const scrollAreaH = panelH - headerChrome - searchChrome - footerChrome - 10;
 
   const renderEmojiCells = (data: readonly EmojiIconTile[], size: 'md' | 'lg', keyPrefix: string) => {
     const { gap, cellW } = emojiCellMetrics;
@@ -494,9 +507,17 @@ export function ChatComposerAccessoryPanel({
     <View
       style={[
         styles.wrap,
-        { backgroundColor: palette.bg, borderColor: palette.border, height: PANEL_H, maxHeight: PANEL_H },
+        { backgroundColor: palette.bg, borderColor: palette.border, height: panelH, maxHeight: panelH },
       ]}
     >
+      <Pressable
+        onPress={() => setPanelExpanded((v) => !v)}
+        accessibilityRole="button"
+        accessibilityLabel={panelExpanded ? 'Collapse panel' : 'Expand panel'}
+        style={styles.dragRail}
+      >
+        <View style={[styles.dragRailHandle, { backgroundColor: palette.border }]} />
+      </Pressable>
       <View
         style={[
           styles.headerBlock,
@@ -619,6 +640,13 @@ export function ChatComposerAccessoryPanel({
         showsVerticalScrollIndicator={false}
         style={[styles.scrollFlex, { height: scrollAreaH, maxHeight: scrollAreaH }]}
         contentContainerStyle={styles.scrollContent}
+        onScroll={(e) => {
+          if (panelExpanded) return;
+          if (e.nativeEvent.contentOffset.y > 18) {
+            setPanelExpanded(true);
+          }
+        }}
+        scrollEventThrottle={16}
       >
         {activeTab === 'emoji' ? (
           <>
@@ -994,6 +1022,16 @@ const styles = StyleSheet.create({
     borderBottomRightRadius: 14,
     overflow: 'hidden',
     flexDirection: 'column',
+  },
+  dragRail: {
+    height: 20,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  dragRailHandle: {
+    width: 42,
+    height: 4,
+    borderRadius: 999,
   },
   headerBlock: {
     paddingHorizontal: 12,

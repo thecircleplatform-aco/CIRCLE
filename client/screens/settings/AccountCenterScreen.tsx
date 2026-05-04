@@ -1,34 +1,21 @@
-import { ArrowLeft, LogOut } from 'lucide-react-native';
+import { ArrowLeft } from 'lucide-react-native';
 import { StatusBar } from 'expo-status-bar';
-import React, { useMemo, useState } from 'react';
+import React, { useState } from 'react';
 import { Alert, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useShellTheme } from '../../contexts/ShellThemeContext';
-
-type SessionRow = { id: string; createdAt: number; expiresAt: number };
 
 type Props = {
   onBack: () => void;
   email: string | null;
-  sessions: SessionRow[];
-  loadingSessions: boolean;
   onChangeEmail: (next: string) => Promise<void>;
   onChangePassword: (currentPassword: string, nextPassword: string) => Promise<void>;
-  onLogoutAllDevices: () => Promise<void>;
 };
-
-function formatDate(ts: number): string {
-  if (!ts) return 'Unknown';
-  return new Date(ts).toLocaleString();
-}
 
 export default function AccountCenterScreen({
   onBack,
   email,
-  sessions,
-  loadingSessions,
   onChangeEmail,
   onChangePassword,
-  onLogoutAllDevices,
 }: Props) {
   const { mode, theme } = useShellTheme();
   const dark = mode === 'dark';
@@ -36,8 +23,6 @@ export default function AccountCenterScreen({
   const [currentPassword, setCurrentPassword] = useState('');
   const [nextPassword, setNextPassword] = useState('');
   const [busy, setBusy] = useState<string | null>(null);
-  const activeSessionsCount = useMemo(() => sessions.length, [sessions]);
-
   const run = async (key: string, task: () => Promise<void>) => {
     if (busy) return;
     setBusy(key);
@@ -135,38 +120,6 @@ export default function AccountCenterScreen({
           </Pressable>
         </View>
 
-        <View style={cardStyle}>
-          <Text style={[styles.blockTitle, { color: theme.text }]}>
-            Active sessions {loadingSessions ? '(loading...)' : `(${activeSessionsCount})`}
-          </Text>
-          {sessions.map((s) => (
-            <View
-              key={s.id}
-              style={[styles.sessionRow, { borderColor: theme.borderSubtle, backgroundColor: theme.surface }]}
-            >
-              <Text style={[styles.sessionTitle, { color: theme.textSecondary }]}>
-                Session {s.id.slice(0, 8)}...
-              </Text>
-              <Text style={[styles.sessionMeta, { color: theme.textMuted }]}>Started: {formatDate(s.createdAt)}</Text>
-              <Text style={[styles.sessionMeta, { color: theme.textMuted }]}>Expires: {formatDate(s.expiresAt)}</Text>
-            </View>
-          ))}
-          {!loadingSessions && sessions.length === 0 ? (
-            <Text style={[styles.sessionMeta, { color: theme.textMuted }]}>No active sessions.</Text>
-          ) : null}
-          <Pressable
-            style={({ pressed }) => [styles.warnBtn, (pressed || busy === 'logout-all') && { opacity: 0.85 }]}
-            onPress={() =>
-              run('logout-all', async () => {
-                await onLogoutAllDevices();
-              })
-            }
-          >
-            <LogOut size={16} color="#fecaca" />
-            <Text style={styles.warnText}>Logout all devices</Text>
-          </Pressable>
-        </View>
-
       </ScrollView>
     </View>
   );
@@ -211,25 +164,4 @@ const styles = StyleSheet.create({
     paddingVertical: 12,
   },
   primaryText: { fontWeight: '800' },
-  sessionRow: {
-    borderRadius: 7,
-    borderWidth: 1,
-    padding: 10,
-    gap: 3,
-  },
-  sessionTitle: { fontWeight: '700', fontSize: 13 },
-  sessionMeta: { fontWeight: '600', fontSize: 12 },
-  warnBtn: {
-    borderRadius: 8,
-    borderWidth: 1,
-    borderColor: '#7f1d1d',
-    backgroundColor: '#450a0a',
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 8,
-    paddingVertical: 10,
-    marginTop: 2,
-  },
-  warnText: { color: '#fecaca', fontWeight: '800' },
 });

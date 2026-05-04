@@ -2,12 +2,13 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Alert, Animated, FlatList, Image, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { Archive, Lock, Search, Users } from 'lucide-react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { ChatListRow } from '../../components/ChatListRow';
+import { ChatListRow, type ChatListAvatarAnchorRect } from '../../components/ChatListRow';
 import ChatRowActionsSheet from '../../components/chats/ChatRowActionsSheet';
 import ChatAvatarQuickActionsModal from '../../components/chats/ChatAvatarQuickActionsModal';
 import CreateGroupModal from '../../components/chats/CreateGroupModal';
 import DiscoverUsersScreen from '../../components/chats/DiscoverUsersScreen';
 import FindUserByIdModal from '../../components/chats/FindUserByIdModal';
+import { AppListStateBlock } from '../../components/ui/AppListStateBlock';
 import { SearchHeader } from '../../components/SearchHeader';
 import { SegmentTabs } from '../../components/SegmentTabs';
 import { resolveAbsoluteCircleMediaUrl } from '../../lib/circleApiEnv';
@@ -51,7 +52,7 @@ type Props = {
   onOpenCircleInfo?: (circleSlug: string) => void;
   onOpenUserProfile?: (userId: string) => void;
   onOpenReportUser?: (userId: string) => void;
-  /** Opens in-app explainer (Chats footer “Private & protected / Ghosts” link). */
+  /** Opens in-app explainer (Chats footer “Private & protected” link). */
   onOpenE2eeInfo?: () => void;
 };
 
@@ -117,7 +118,9 @@ export default function ChatsScreen({
   const [showDiscoverUsers, setShowDiscoverUsers] = useState(false);
   const [sessionUserId, setSessionUserId] = useState<string | null>(null);
   const [actionRow, setActionRow] = useState<RowItem | null>(null);
-  const [avatarActionRow, setAvatarActionRow] = useState<RowItem | null>(null);
+  const [avatarMenu, setAvatarMenu] = useState<{ row: RowItem; anchor: ChatListAvatarAnchorRect } | null>(
+    null
+  );
   const [headerAvatarFailed, setHeaderAvatarFailed] = useState(false);
   const fadeAnim = useRef(new Animated.Value(1)).current;
   const findFabScale = useRef(new Animated.Value(1)).current;
@@ -333,10 +336,10 @@ export default function ChatsScreen({
     if (row) setActionRow(row);
   }, []);
 
-  const onAvatarPressRow = useCallback((rowId: string) => {
+  const onAvatarPressRow = useCallback((rowId: string, anchor: ChatListAvatarAnchorRect) => {
     if (!rowId.startsWith('dm:')) return;
     const row = visibleRowsRef.current.find((r) => r.id === rowId);
-    if (row) setAvatarActionRow(row);
+    if (row) setAvatarMenu({ row, anchor });
   }, []);
 
   const archivedCount = useMemo(() => {
@@ -376,7 +379,7 @@ export default function ChatsScreen({
     <View style={[styles.screen, { backgroundColor: theme.bg }]}>
       {showDiscoverUsers ? (
         <DiscoverUsersScreen
-          userId={sessionUserId}
+          userId={sessionUserId ?? session?.userId ?? null}
           onBack={() => setShowDiscoverUsers(false)}
           onOpenedDm={(peerUserId) => {
             setShowDiscoverUsers(false);
@@ -486,26 +489,34 @@ export default function ChatsScreen({
               { backgroundColor: theme.emptyBg, borderColor: theme.emptyBorder },
             ]}
           >
-            <Text style={[styles.emptyText, { color: theme.emptyText }]}>
-              {query.trim()
-                ? isZh ? '没有匹配的聊天。' : 'No chats match your search.'
-                : showArchived
+            <AppListStateBlock
+              kind="paragraph"
+              layout="feed"
+              dense
+              text={
+                query.trim()
                   ? isZh
-                    ? '没有已归档的会话。'
-                    : 'Nothing archived here.'
-                  : segment === 'circles'
+                    ? '没有匹配的聊天。'
+                    : 'No chats match your search.'
+                  : showArchived
                     ? isZh
-                      ? '还没有圈子或群组。在发现页加入圈子，或创建群组。'
-                      : 'No circles or groups yet. Join from Explore or create a group.'
-                    : isZh
-                      ? '个人文件夹还没有对话。'
-                      : 'No conversations in Personal yet.'}
-            </Text>
+                      ? '没有已归档的会话。'
+                      : 'Nothing archived here.'
+                    : segment === 'circles'
+                      ? isZh
+                        ? '还没有圈子或群组。在发现页加入圈子，或创建群组。'
+                        : 'No circles or groups yet. Join from Explore or create a group.'
+                      : isZh
+                        ? '个人文件夹还没有对话。'
+                        : 'No conversations in Personal yet.'
+              }
+            />
           </View>
         ) : null}
 
         {!loading ? (
           <FlatList
+            style={styles.listFlex}
             data={visibleRows}
             keyExtractor={(item) => item.id}
             initialNumToRender={14}
@@ -532,39 +543,27 @@ export default function ChatsScreen({
                 <Lock size={14} color={theme.securityPositive} strokeWidth={2.2} />
                 <View style={styles.listFooterTextRow}>
                   {onOpenE2eeInfo ? (
-                    <>
-                      <Pressable
-                        onPress={onOpenE2eeInfo}
-                        accessibilityRole="link"
-                        accessibilityLabel={
-                          isZh
-                            ? '了解 Circle 的安全、加密与 Ghosts 保护'
-                            : 'Learn about security, encryption, and how Ghosts protects your Circle experience'
-                        }
-                        style={({ pressed }) => [{ opacity: pressed ? 0.75 : 1 }]}
+                    <Pressable
+                      onPress={onOpenE2eeInfo}
+                      accessibilityRole="link"
+                      accessibilityLabel={
+                        isZh ? '了解 Circle 安全与加密' : 'Learn about Circle security and encryption'
+                      }
+                      style={({ pressed }) => [{ opacity: pressed ? 0.75 : 1 }]}
+                    >
+                      <Text
+                        style={[
+                          styles.listFooterLink,
+                          { color: theme.securityPositive, textDecorationLine: 'none' },
+                        ]}
                       >
-                        <Text
-                          style={[
-                            styles.listFooterLink,
-                            { color: theme.securityPositive, textDecorationLine: 'none' },
-                          ]}
-                        >
-                          {isZh ? '私密且受保护' : 'Private & protected'}
-                        </Text>
-                      </Pressable>
-                      <Text style={[styles.listFooterText, { color: theme.textMuted }]}>
-                        {isZh ? ' · 端到端聊天与加密应用流量（Ghosts）' : ' · E2E chats, encrypted app traffic (Ghosts)'}
-                      </Text>
-                    </>
-                  ) : (
-                    <>
-                      <Text style={[styles.listFooterLink, { color: theme.securityPositive }]}>
                         {isZh ? '私密且受保护' : 'Private & protected'}
                       </Text>
-                      <Text style={[styles.listFooterText, { color: theme.textMuted }]}>
-                        {isZh ? ' · 端到端聊天与加密应用流量（Ghosts）' : ' · E2E chats, encrypted app traffic (Ghosts)'}
-                      </Text>
-                    </>
+                    </Pressable>
+                  ) : (
+                    <Text style={[styles.listFooterLink, { color: theme.securityPositive }]}>
+                      {isZh ? '私密且受保护' : 'Private & protected'}
+                    </Text>
                   )}
                 </View>
               </View>
@@ -841,34 +840,35 @@ export default function ChatsScreen({
         }}
       />
       <ChatAvatarQuickActionsModal
-        visible={avatarActionRow != null}
-        title={avatarActionRow?.title ?? ''}
-        avatarUrl={avatarActionRow?.avatarUrl}
-        avatarGender={avatarActionRow?.avatarGender}
-        onClose={() => setAvatarActionRow(null)}
+        visible={avatarMenu != null}
+        anchorRect={avatarMenu?.anchor ?? null}
+        title={avatarMenu?.row.title ?? ''}
+        avatarUrl={avatarMenu?.row.avatarUrl}
+        avatarGender={avatarMenu?.row.avatarGender}
+        onClose={() => setAvatarMenu(null)}
         onMessage={() => {
-          const row = avatarActionRow;
-          setAvatarActionRow(null);
+          const row = avatarMenu?.row;
+          setAvatarMenu(null);
           if (!row) return;
           onOpenChat(row.id);
         }}
         onReport={() => {
-          const row = avatarActionRow;
-          setAvatarActionRow(null);
+          const row = avatarMenu?.row;
+          setAvatarMenu(null);
           if (!row || !onOpenReportUser || !row.id.startsWith('dm:')) return;
           onOpenReportUser(row.id.slice(3));
         }}
         onInfo={() => {
-          const row = avatarActionRow;
-          setAvatarActionRow(null);
+          const row = avatarMenu?.row;
+          setAvatarMenu(null);
           if (!row || !onOpenUserProfile || !row.id.startsWith('dm:')) return;
           onOpenUserProfile(row.id.slice(3));
         }}
         onBlock={
           sessionUserId
             ? () => {
-                const row = avatarActionRow;
-                setAvatarActionRow(null);
+                const row = avatarMenu?.row;
+                setAvatarMenu(null);
                 if (!row) return;
                 const peer = readDmPeerId(row.id);
                 if (!peer) return;
@@ -1002,7 +1002,10 @@ const styles = StyleSheet.create({
     fontWeight: '800',
     lineHeight: 11,
   },
+  /** FlatList fills `listWrap`; flexGrow lets short lists paint listRowBg down to the bottom nav. */
+  listFlex: { flex: 1 },
   listContent: {
+    flexGrow: 1,
     paddingBottom: 104,
   },
   listFooter: {
@@ -1021,11 +1024,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     flexShrink: 1,
-  },
-  listFooterText: {
-    fontSize: 12,
-    fontWeight: '600',
-    letterSpacing: 0.15,
   },
   listFooterLink: {
     fontSize: 12,
@@ -1053,7 +1051,6 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     padding: 12,
   },
-  emptyText: { fontWeight: '600' },
   errorBox: {
     marginTop: 8,
     marginBottom: 6,

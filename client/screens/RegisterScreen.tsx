@@ -156,9 +156,8 @@ function makeStyles(theme: {
     scroll: {
       flexGrow: 1,
       paddingHorizontal: 18,
-      paddingTop: 12,
+      paddingTop: 32,
       paddingBottom: 28,
-      justifyContent: 'center',
     },
     topRow: {
       alignItems: 'flex-end',
@@ -188,25 +187,24 @@ function makeStyles(theme: {
       fontWeight: '800',
     },
     heroBlock: {
-      marginBottom: 22,
-      alignItems: 'center',
-      paddingHorizontal: 8,
+      marginBottom: 24,
+      alignItems: 'flex-start',
+      paddingHorizontal: 2,
     },
     screenTitle: {
-      fontSize: 26,
+      fontSize: 28,
       fontWeight: '800',
       color: theme.text,
       letterSpacing: -0.5,
-      textAlign: 'center',
+      textAlign: 'left',
     },
     screenSub: {
-      marginTop: 10,
+      marginTop: 8,
       fontSize: 15,
       lineHeight: 22,
       color: theme.textSecondary,
       fontWeight: '500',
-      textAlign: 'center',
-      maxWidth: 400,
+      textAlign: 'left',
     },
   });
 }

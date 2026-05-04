@@ -43,6 +43,8 @@ import { circleApiBaseUrl, circleApiUrlLooksLocalDev } from '../lib/circleApiEnv
 import { CIRCLE_PUBLIC_PRIVACY_POLICY_URL } from '../lib/circlePublicLinks';
 import PrivacyPolicyScreen from './PrivacyPolicyScreen';
 import StorageManagementScreen from './settings/StorageManagementScreen';
+import FaqScreen from './settings/FaqScreen';
+import WhatsNewScreen from './settings/WhatsNewScreen';
 
 export type SettingsScreenProps = {
   onBack: () => void;
@@ -158,6 +160,7 @@ export default function SettingsScreen({
   const { t } = useAppUiLocale();
   const { session } = useAuthStore();
   const [storedName, setStoredName] = useState<string | null>(null);
+  const [storedUserId, setStoredUserId] = useState<string | null>(null);
   const [storedCircleId, setStoredCircleId] = useState<string | null>(null);
   const [storedEmail, setStoredEmail] = useState<string | null>(null);
   const [storedVerified, setStoredVerified] = useState(false);
@@ -167,14 +170,16 @@ export default function SettingsScreen({
   const [savingAvatar, setSavingAvatar] = useState(false);
   const [storageManagerOpen, setStorageManagerOpen] = useState(false);
   const [privacyPolicyOpen, setPrivacyPolicyOpen] = useState(false);
+  const [whatsNewOpen, setWhatsNewOpen] = useState(false);
+  const [faqOpen, setFaqOpen] = useState(false);
   const [pushDebug, setPushDebug] = useState<PushDebugSnapshot | null>(null);
   const [pushServerDebug, setPushServerDebug] = useState<PushDebugMine | null>(null);
   const [pushDebugLoading, setPushDebugLoading] = useState(false);
   const [pushDebugError, setPushDebugError] = useState<string | null>(null);
-
   useEffect(() => {
     void loadStoredAuth().then((a) => {
       setStoredName(a.displayName);
+      setStoredUserId(a.userId);
       setStoredCircleId(a.circleId);
       setStoredEmail(a.email);
       setStoredVerified(a.isVerified);
@@ -351,6 +356,14 @@ export default function SettingsScreen({
     return <PrivacyPolicyScreen theme={theme} onBack={() => setPrivacyPolicyOpen(false)} />;
   }
 
+  if (whatsNewOpen) {
+    return <WhatsNewScreen theme={theme} onBack={() => setWhatsNewOpen(false)} />;
+  }
+
+  if (faqOpen) {
+    return <FaqScreen theme={theme} onBack={() => setFaqOpen(false)} />;
+  }
+
   if (storageManagerOpen && session?.userId) {
     return (
       <StorageManagementScreen userId={session.userId} onBack={() => setStorageManagerOpen(false)} />
@@ -358,6 +371,7 @@ export default function SettingsScreen({
   }
 
   return (
+    <>
     <SafeAreaView style={[styles.safe, { backgroundColor: theme.bg }]} edges={['top', 'left', 'right']}>
       <StatusBar style={darkMode ? 'light' : 'dark'} />
       <View style={[styles.topBar, { borderBottomColor: theme.borderSubtle }]}>
@@ -423,8 +437,8 @@ export default function SettingsScreen({
           <SettingRow
             theme={theme}
             icon={
-              <Squircle backgroundColor="#6366f1">
-                <UserRound size={20} color="#eef2ff" strokeWidth={2.2} />
+              <Squircle backgroundColor="#0369a1">
+                <UserRound size={20} color="#f0f9ff" strokeWidth={2.2} />
               </Squircle>
             }
             title={t('settings.displayName')}
@@ -489,9 +503,13 @@ export default function SettingsScreen({
           onNotificationsNavigate={goYouOrHint}
           onDevicesNavigate={goYouOrHint}
           onAdminContactNavigate={goYouOrHint}
+          onFaqNavigate={() => setFaqOpen(true)}
           onDataStorageNavigate={openStorageManager}
           onPrivacyPolicyPress={() => setPrivacyPolicyOpen(true)}
           privacyPolicySubtitleOverride={CIRCLE_PUBLIC_PRIVACY_POLICY_URL}
+          circleAccountStatusSeed={circleId ?? session?.userId ?? null}
+          circleTrustSessionUserId={session?.userId ?? storedUserId ?? null}
+          onWhatsNewPress={() => setWhatsNewOpen(true)}
         />
 
         <Text style={[styles.sectionLabel, { color: theme.accent }]}>{t('settings.appearance')}</Text>
@@ -511,8 +529,8 @@ export default function SettingsScreen({
                 value={darkMode}
                 onValueChange={onToggleTheme}
                 disabled={!onToggleTheme}
-                thumbColor={darkMode ? '#c7d2fe' : '#f8fafc'}
-                trackColor={{ false: '#cbd5e1', true: '#6366f1' }}
+                thumbColor={darkMode ? '#e0f2fe' : '#f8fafc'}
+                trackColor={{ false: '#cbd5e1', true: theme.accent }}
               />
             }
           />
@@ -655,6 +673,7 @@ export default function SettingsScreen({
         </Text>
       </ScrollView>
     </SafeAreaView>
+    </>
   );
 }
 

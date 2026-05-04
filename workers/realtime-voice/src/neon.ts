@@ -6,6 +6,8 @@ export function createNeon(sqlConnectionString: string): NeonSql {
   return neon(sqlConnectionString);
 }
 
+export type RealtimeCallKind = 'circle' | 'direct' | 'circle_video';
+
 export async function insertSessionStart(
   sql: NeonSql,
   row: {
@@ -14,7 +16,7 @@ export async function insertSessionStart(
     circleId: string | null;
     hostUserId: string;
     peerUserId?: string | null;
-    callKind?: 'circle' | 'direct';
+    callKind?: RealtimeCallKind;
   }
 ): Promise<void> {
   const peer = row.peerUserId ?? null;
@@ -37,13 +39,14 @@ export async function bumpJoinCount(sql: NeonSql, meetingId: string): Promise<vo
 
 export async function getActiveMeetingByCircle(
   sql: NeonSql,
-  circleId: string
+  circleId: string,
+  callKind: 'circle' | 'circle_video' = 'circle'
 ): Promise<{ meetingId: string; participantCount: number } | null> {
   const rows = await sql<{ meeting_id: string; participant_count: number }[]>`
     SELECT meeting_id, participant_count
     FROM voice_realtime_sessions
     WHERE circle_id = ${circleId}
-      AND call_kind = 'circle'
+      AND call_kind = ${callKind}
       AND ended_at IS NULL
     ORDER BY started_at DESC
     LIMIT 1
@@ -59,7 +62,7 @@ export async function getActiveMeetingByCircle(
 export type VoiceSessionRow = {
   participantCount: number;
   maxParticipants: number;
-  callKind: 'circle' | 'direct';
+  callKind: RealtimeCallKind;
   hostUserId: string;
   peerUserId: string | null;
 };
@@ -84,8 +87,10 @@ export async function getActiveSessionByMeeting(
   `;
   const row = rows[0];
   if (!row) return null;
-  const callKind = row.call_kind === 'direct' ? 'direct' : 'circle';
-  const maxParticipants = callKind === 'direct' ? 2 : 5;
+  const rawKind = String(row.call_kind || 'circle').toLowerCase();
+  const callKind: RealtimeCallKind =
+    rawKind === 'direct' ? 'direct' : rawKind === 'circle_video' ? 'circle_video' : 'circle';
+  const maxParticipants = callKind === 'direct' ? 2 : callKind === 'circle_video' ? 8 : 5;
   return {
     participantCount: Number(row.participant_count ?? 0),
     maxParticipants,

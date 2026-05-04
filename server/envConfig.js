@@ -8,6 +8,24 @@ function trim(s) {
   return String(s).trim();
 }
 
+/** Strip wrapping quotes from .env / Fly secrets (common copy-paste mistake). */
+function trimEnvValue(raw) {
+  let s = trim(raw);
+  if (!s) return '';
+  if ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'"))) {
+    s = s.slice(1, -1).trim();
+  }
+  return s;
+}
+
+function firstEnv(...names) {
+  for (const n of names) {
+    const v = trimEnvValue(process.env[n]);
+    if (v) return v;
+  }
+  return '';
+}
+
 function parseCsvList(raw) {
   return trim(raw)
     .split(',')
@@ -48,10 +66,15 @@ function loadServerEnv() {
       publicBaseUrl: trim(process.env.R2_PUBLIC_BASE_URL),
     },
     deepseek: {
-      apiKey: trim(process.env.DEEPSEEK_API_KEY),
+      apiKey: firstEnv('DEEPSEEK_API_KEY', 'DEEPSEEK_KEY'),
       timeoutMs: intEnv('DEEPSEEK_TIMEOUT_MS', 20000),
       translateModel: trim(process.env.DEEPSEEK_TRANSLATE_MODEL) || 'deepseek-chat',
       companionModel: trim(process.env.DEEPSEEK_COMPANION_MODEL) || 'deepseek-chat',
+    },
+    gemini: {
+      apiKey: firstEnv('GEMINI_API_KEY', 'GOOGLE_API_KEY', 'GOOGLE_GEMINI_API_KEY'),
+      model: trim(process.env.GEMINI_MODEL) || 'gemini-2.0-flash',
+      timeoutMs: intEnv('GEMINI_TIMEOUT_MS', 60000),
     },
     smtp: {
       host: trim(process.env.SMTP_HOST),
@@ -97,8 +120,13 @@ function assertServerEnv() {
   const e = getServerEnv();
   const problems = [];
 
+  // In production, DATABASE_URL is required. In development, SQLite is used as fallback.
   if (!e.databaseUrl || e.databaseUrl.length < 12) {
-    problems.push('DATABASE_URL must be set to a PostgreSQL URL (e.g. Neon).');
+    if (e.isProd) {
+      problems.push('DATABASE_URL must be set to a PostgreSQL URL (e.g. Neon).');
+    } else {
+      console.log('[env] DATABASE_URL not set - will use SQLite for local development');
+    }
   }
 
   if (e.isProd) {
@@ -117,7 +145,15 @@ function assertServerEnv() {
   }
 
   if (!e.deepseek.apiKey) {
-    console.warn('[env] DEEPSEEK_API_KEY is not set — translation / companion AI routes will return TRANSLATE_DISABLED.');
+    console.warn(
+      '[env] DEEPSEEK_API_KEY (or DEEPSEEK_KEY) is not set — translation / companion / AI Support text routes need it.'
+    );
+  }
+
+  if (!e.gemini.apiKey) {
+    console.warn(
+      '[env] GEMINI_API_KEY (or GOOGLE_API_KEY / GOOGLE_GEMINI_API_KEY) is not set — Circle AI + photo support need it.'
+    );
   }
 
   if (problems.length) {

@@ -62,7 +62,7 @@ export default function WelcomeOnboardingScreen({ onDone }: Props) {
 
 const styles = StyleSheet.create({
   safe: { flex: 1, backgroundColor: '#000' },
-  wrap: { flex: 1, justifyContent: 'center', padding: 24 },
+  wrap: { flex: 1, paddingTop: 48, paddingHorizontal: 24, paddingBottom: 24 },
   title: { color: '#fff', fontSize: 34, fontWeight: '900' },
   sub: { color: '#94a3b8', marginTop: 8, fontSize: 15, lineHeight: 22, fontWeight: '500' },
   btn: { marginTop: 24, backgroundColor: '#5E5CE6', borderRadius: 8, paddingVertical: 14, alignItems: 'center' },

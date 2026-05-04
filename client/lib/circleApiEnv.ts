@@ -2,7 +2,7 @@ import Constants from 'expo-constants';
 import { Platform } from 'react-native';
 
 /** Used when no env/extra is set (release) or dev heuristics do not apply — keeps phones off bare localhost. */
-const DEFAULT_PUBLIC_API = 'https://status.thecircleplatform.org';
+const DEFAULT_PUBLIC_API = 'https://silent-frost-6804.fly.dev';
 
 function forceLocalApi(): boolean {
   const raw = process.env.EXPO_PUBLIC_FORCE_LOCAL_API?.trim().toLowerCase();
@@ -35,6 +35,17 @@ function devPackagerHostname(): string | null {
  * Kept separate from `voiceSend.ts` so web does not import `expo-file-system` (native-only) at startup.
  */
 export function circleApiBaseUrl() {
+  if (Platform.OS === 'web' && typeof window !== 'undefined') {
+    const host = String(window.location.hostname || '').toLowerCase();
+    if (host === 'localhost' || host === '127.0.0.1') {
+      const raw = process.env.EXPO_PUBLIC_FORCE_LOCAL_API?.trim().toLowerCase();
+      // During localhost web dev, default to local API unless explicitly turned off.
+      if (raw !== '0' && raw !== 'false' && raw !== 'no') {
+        return 'http://localhost:3004';
+      }
+    }
+  }
+
   if (forceLocalApi()) {
     if (Platform.OS === 'android') {
       const host = devPackagerHostname();
@@ -51,7 +62,34 @@ export function circleApiBaseUrl() {
 
   const fromExtra = Constants.expoConfig?.extra?.circleApiBaseUrl;
   if (typeof fromExtra === 'string' && fromExtra.trim()) {
-    return normalizeWebApiBase(fromExtra.trim());
+    const normalized = normalizeWebApiBase(fromExtra.trim());
+    // Expo web dev: `extra.circleApiBaseUrl` often points at production, which may not ship newest API
+    // routes yet — same-machine API is almost always what you want when the page is opened from a dev host.
+    if (
+      typeof __DEV__ !== 'undefined' &&
+      __DEV__ &&
+      Platform.OS === 'web' &&
+      typeof window !== 'undefined' &&
+      !process.env.EXPO_PUBLIC_CIRCLE_API_URL?.trim() &&
+      !process.env.EXPO_PUBLIC_SOCKET_URL?.trim()
+    ) {
+      const pageHost = String(window.location.hostname || '').toLowerCase();
+      const devWebPage =
+        pageHost === 'localhost' ||
+        pageHost === '127.0.0.1' ||
+        /^192\.168\./.test(pageHost) ||
+        /^10\./.test(pageHost) ||
+        /^172\.(1[6-9]|2\d|3[01])\./.test(pageHost);
+      if (
+        devWebPage &&
+        (normalized === DEFAULT_PUBLIC_API || /thecircleplatform\.org/i.test(normalized))
+      ) {
+        const ph = devPackagerHostname();
+        if (ph && ph !== 'localhost' && ph !== '127.0.0.1') return `http://${ph}:3004`;
+        return 'http://localhost:3004';
+      }
+    }
+    return normalized;
   }
 
   if (typeof __DEV__ !== 'undefined' && __DEV__) {
@@ -71,10 +109,8 @@ export function circleApiBaseUrl() {
     if (Platform.OS === 'android') {
       return 'http://10.0.2.2:3004';
     }
-    // Expo web (`npm run web`, port 8003): default to the public API unless explicitly overridden
-    // via EXPO_PUBLIC_CIRCLE_API_URL / app.config `extra.circleApiBaseUrl` or EXPO_PUBLIC_FORCE_LOCAL_API.
     if (Platform.OS === 'web') {
-      return DEFAULT_PUBLIC_API;
+      return 'http://localhost:3004';
     }
     // iOS simulator / native dev on the same machine as Metro.
     return 'http://localhost:3004';

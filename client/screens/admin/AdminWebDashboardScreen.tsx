@@ -629,6 +629,7 @@ export default function AdminWebDashboardScreen({
   const [webNewBlogCoverImageUrl, setWebNewBlogCoverImageUrl] = useState('');
   const [webNewBlogHtml, setWebNewBlogHtml] = useState('');
   const [webNewBlogFeatured, setWebNewBlogFeatured] = useState(false);
+  const [webNewBlogAppWhatsNew, setWebNewBlogAppWhatsNew] = useState(false);
   const [webCoverUploadBusy, setWebCoverUploadBusy] = useState(false);
   const [webLinksDirty, setWebLinksDirty] = useState(false);
   const [webPricingDirty, setWebPricingDirty] = useState(false);
@@ -760,7 +761,12 @@ export default function AdminWebDashboardScreen({
     ]);
     setWebDownloadLinks(links.length ? links : DEFAULT_WEB_DOWNLOAD_LINKS);
     setWebPricingPlans(plans.length ? plans : DEFAULT_WEB_PRICING_PLANS);
-    setWebBlogPosts(blogPosts);
+    setWebBlogPosts(
+      blogPosts.map((p) => ({
+        ...p,
+        app_whats_new: Number(p.app_whats_new) === 1 ? 1 : 0,
+      }))
+    );
     setWebLinksDirty(false);
     setWebPricingDirty(false);
   }, [sessionUserId, webBlogSearch]);
@@ -2371,6 +2377,8 @@ export default function AdminWebDashboardScreen({
                 setWebNewBlogHtml={setWebNewBlogHtml}
                 webNewBlogFeatured={webNewBlogFeatured}
                 setWebNewBlogFeatured={setWebNewBlogFeatured}
+                webNewBlogAppWhatsNew={webNewBlogAppWhatsNew}
+                setWebNewBlogAppWhatsNew={setWebNewBlogAppWhatsNew}
                 webCoverUploadBusy={webCoverUploadBusy}
                 patchWebBlogPost={patchWebBlogPost}
                 handleWebBlogCoverUpload={handleWebBlogCoverUpload}

@@ -29,6 +29,10 @@ const moderationService = require('./moderationService');
 const dmPrefsService = require('./dmPrefsService');
 const analyticsService = require('./analyticsService');
 const { setupVoiceSignaling } = require('./voiceSignalingService');
+const dmP2pCallService = require('./dmP2pCallService');
+const userCallPrefsService = require('./userCallPrefsService');
+const aiCompanionGeminiService = require('./aiCompanionGeminiService');
+const aiSupportAssistantService = require('./aiSupportAssistantService');
 const { hit, clientKey } = require('./rateLimit');
 const adminService = require('./adminService');
 const licenseService = require('./licenseService');
@@ -178,7 +182,7 @@ app.post('/api/r2/proxy-upload/:token', rawR2ProxyBody, async (req, res) => {
   }
 });
 
-app.use(express.json({ limit: '2mb' }));
+app.use(express.json({ limit: '14mb' }));
 app.use(express.urlencoded({ extended: false }));
 
 app.use('/api/auth', createAuthRouter());
@@ -259,6 +263,16 @@ app.get('/api/public/cms', async (_req, res) => {
     });
   } catch (e) {
     console.error('[public cms]', e);
+    return res.status(500).json({ ok: false, error: 'server_error' });
+  }
+});
+
+app.get('/api/public/whats-new', async (_req, res) => {
+  try {
+    const items = await adminService.listPublicWhatsNewPosts({ limit: 40 });
+    return res.status(200).json({ ok: true, items });
+  } catch (e) {
+    console.error('[public whats-new]', e);
     return res.status(500).json({ ok: false, error: 'server_error' });
   }
 });
@@ -393,12 +407,71 @@ app.post('/api/voice-rooms/start', requireAuth(), async (req, res) => {
   try {
     const body = req.body || {};
     const circleId = typeof body.circleId === 'string' ? body.circleId : 'main';
-    const room = await circleSpaceService.startVoiceRoom(req.circleUserId, circleId);
+    const room = await circleSpaceService.startVoiceRoom(req.circleUserId, circleId, 'voice');
     res.status(200).json({ ok: true, room });
   } catch (e) {
     if (e.code === 'NOT_FOUND') return res.status(404).json({ ok: false, error: 'not_found' });
     if (e.code === 'NOT_MEMBER') return res.status(403).json({ ok: false, error: 'not_member' });
     console.error('[voice rooms start]', e);
+    res.status(500).json({ ok: false, error: 'server_error' });
+  }
+});
+
+app.get('/api/video-rooms/active', requireAuth(), async (req, res) => {
+  try {
+    const limit = Number(req.query.limit) || 20;
+    const rooms = await circleSpaceService.listActiveVoiceRooms(req.circleUserId, { limit, kind: 'video' });
+    res.status(200).json({ ok: true, rooms });
+  } catch (e) {
+    console.error('[video rooms active]', e);
+    res.status(500).json({ ok: false, error: 'server_error' });
+  }
+});
+
+app.post('/api/video-rooms/start', requireAuth(), async (req, res) => {
+  try {
+    const body = req.body || {};
+    const circleId = typeof body.circleId === 'string' ? body.circleId : 'main';
+    const room = await circleSpaceService.startVoiceRoom(req.circleUserId, circleId, 'video');
+    res.status(200).json({ ok: true, room });
+  } catch (e) {
+    if (e.code === 'NOT_FOUND') return res.status(404).json({ ok: false, error: 'not_found' });
+    if (e.code === 'NOT_MEMBER') return res.status(403).json({ ok: false, error: 'not_member' });
+    console.error('[video rooms start]', e);
+    res.status(500).json({ ok: false, error: 'server_error' });
+  }
+});
+
+app.post('/api/video-rooms/:roomId/join', requireAuth(), async (req, res) => {
+  try {
+    const out = await circleSpaceService.joinVoiceRoom(req.circleUserId, req.params.roomId);
+    res.status(200).json({ ok: true, ...out });
+  } catch (e) {
+    if (e.code === 'NOT_FOUND') return res.status(404).json({ ok: false, error: 'not_found' });
+    if (e.code === 'NOT_MEMBER') return res.status(403).json({ ok: false, error: 'not_member' });
+    if (e.code === 'BAD_ROOM') return res.status(400).json({ ok: false, error: 'bad_room' });
+    console.error('[video rooms join]', e);
+    res.status(500).json({ ok: false, error: 'server_error' });
+  }
+});
+
+app.post('/api/video-rooms/:roomId/leave', requireAuth(), async (req, res) => {
+  try {
+    await circleSpaceService.leaveVoiceRoom(req.circleUserId, req.params.roomId);
+    res.status(200).json({ ok: true });
+  } catch (e) {
+    console.error('[video rooms leave]', e);
+    res.status(500).json({ ok: false, error: 'server_error' });
+  }
+});
+
+app.get('/api/video-rooms/:roomId/participants', requireAuth(), async (req, res) => {
+  try {
+    const out = await circleSpaceService.listVoiceRoomParticipants(req.params.roomId);
+    res.status(200).json({ ok: true, ...out });
+  } catch (e) {
+    if (e.code === 'NOT_FOUND') return res.status(404).json({ ok: false, error: 'not_found' });
+    console.error('[video rooms participants]', e);
     res.status(500).json({ ok: false, error: 'server_error' });
   }
 });
@@ -437,6 +510,142 @@ app.get('/api/voice-rooms/:roomId/participants', requireAuth(), async (req, res)
   }
 });
 
+function buildWebRtcIceServers() {
+  const raw = process.env.WEBRTC_ICE_SERVERS_JSON;
+  if (typeof raw === 'string' && raw.trim()) {
+    try {
+      const j = JSON.parse(raw);
+      if (Array.isArray(j) && j.length) return j;
+    } catch {
+      /* ignore bad JSON */
+    }
+  }
+  const turnUrl = typeof process.env.WEBRTC_TURN_URL === 'string' ? process.env.WEBRTC_TURN_URL.trim() : '';
+  const turnUser = typeof process.env.WEBRTC_TURN_USERNAME === 'string' ? process.env.WEBRTC_TURN_USERNAME.trim() : '';
+  const turnCred = typeof process.env.WEBRTC_TURN_CREDENTIAL === 'string' ? process.env.WEBRTC_TURN_CREDENTIAL.trim() : '';
+  const out = [{ urls: 'stun:stun.l.google.com:19302' }];
+  if (turnUrl && turnUser) {
+    out.push({
+      urls: turnUrl,
+      username: turnUser,
+      credential: turnCred || undefined,
+    });
+  }
+  return out;
+}
+
+app.get('/api/webrtc/ice', requireAuth(), async (_req, res) => {
+  try {
+    res.status(200).json({ ok: true, iceServers: buildWebRtcIceServers() });
+  } catch (e) {
+    console.error('[webrtc ice]', e);
+    res.status(500).json({ ok: false, error: 'server_error' });
+  }
+});
+
+app.get('/api/me/call-prefs', requireAuth(), async (req, res) => {
+  try {
+    const p = await userCallPrefsService.getUserCallPrefs(req.circleUserId);
+    res.status(200).json({ ok: true, prefs: userCallPrefsService.toApi(p) });
+  } catch (e) {
+    console.error('[call-prefs get]', e);
+    res.status(500).json({ ok: false, error: 'server_error' });
+  }
+});
+
+app.patch('/api/me/call-prefs', requireAuth(), async (req, res) => {
+  try {
+    const prefs = await userCallPrefsService.patchUserCallPrefs(req.circleUserId, req.body || {});
+    res.status(200).json({ ok: true, prefs });
+  } catch (e) {
+    console.error('[call-prefs patch]', e);
+    res.status(500).json({ ok: false, error: 'server_error' });
+  }
+});
+
+app.post('/api/dm-calls/start', requireAuth(), async (req, res) => {
+  try {
+    const out = await dmP2pCallService.startCall(req.circleUserId, {
+      chatId: req.body?.chatId,
+      kind: req.body?.kind,
+      callerDisplayName: req.body?.callerDisplayName,
+    });
+    const status = out.status || 200;
+    if (!out.ok) {
+      return res.status(status).json({
+        ok: false,
+        error: out.error || 'error',
+        ...(typeof out.retryAfterMs === 'number' ? { retryAfterMs: out.retryAfterMs } : {}),
+      });
+    }
+    res.status(200).json({
+      ok: true,
+      callId: out.callId,
+      signalingRoomId: out.signalingRoomId,
+      calleeUserId: out.calleeUserId,
+    });
+  } catch (e) {
+    console.error('[dm-calls start]', e);
+    res.status(500).json({ ok: false, error: 'server_error' });
+  }
+});
+
+app.post('/api/dm-calls/:callId/accept', requireAuth(), async (req, res) => {
+  try {
+    const out = await dmP2pCallService.acceptCall(req.circleUserId, req.params.callId);
+    const status = out.status || 200;
+    if (!out.ok) {
+      return res.status(status).json({ ok: false, error: out.error || 'error' });
+    }
+    res.status(200).json({ ok: true, signalingRoomId: out.signalingRoomId });
+  } catch (e) {
+    console.error('[dm-calls accept]', e);
+    res.status(500).json({ ok: false, error: 'server_error' });
+  }
+});
+
+app.post('/api/dm-calls/:callId/decline', requireAuth(), async (req, res) => {
+  try {
+    const out = await dmP2pCallService.declineCall(req.circleUserId, req.params.callId);
+    const status = out.status || 200;
+    if (!out.ok) {
+      return res.status(status).json({ ok: false, error: out.error || 'error' });
+    }
+    res.status(200).json({ ok: true });
+  } catch (e) {
+    console.error('[dm-calls decline]', e);
+    res.status(500).json({ ok: false, error: 'server_error' });
+  }
+});
+
+app.post('/api/dm-calls/:callId/cancel', requireAuth(), async (req, res) => {
+  try {
+    const out = await dmP2pCallService.cancelCall(req.circleUserId, req.params.callId);
+    const status = out.status || 200;
+    if (!out.ok) {
+      return res.status(status).json({ ok: false, error: out.error || 'error' });
+    }
+    res.status(200).json({ ok: true });
+  } catch (e) {
+    console.error('[dm-calls cancel]', e);
+    res.status(500).json({ ok: false, error: 'server_error' });
+  }
+});
+
+app.post('/api/dm-calls/:callId/end', requireAuth(), async (req, res) => {
+  try {
+    const out = await dmP2pCallService.endCall(req.circleUserId, req.params.callId, req.body || {});
+    const status = out.status || 200;
+    if (!out.ok) {
+      return res.status(status).json({ ok: false, error: out.error || 'error' });
+    }
+    res.status(200).json({ ok: true });
+  } catch (e) {
+    console.error('[dm-calls end]', e);
+    res.status(500).json({ ok: false, error: 'server_error' });
+  }
+});
+
 app.post('/api/voice/dm/ring', requireAuth(), async (req, res) => {
   try {
     const lim = hit(`dm_voice_ring:${req.circleUserId}`, { max: 40, windowMs: 60_000 });
@@ -447,7 +656,7 @@ app.post('/api/voice/dm/ring', requireAuth(), async (req, res) => {
     const meetingId = typeof req.body?.meetingId === 'string' ? req.body.meetingId.trim() : '';
     const callerDisplayName =
       typeof req.body?.callerDisplayName === 'string' ? req.body.callerDisplayName.trim().slice(0, 80) : '';
-    if (!peerUserId || peerUserId.length < 8 || !meetingId) {
+    if (!peerUserId.trim() || !meetingId.trim()) {
       return res.status(400).json({ ok: false, error: 'bad_payload' });
     }
     if (peerUserId === req.circleUserId) {
@@ -1066,6 +1275,9 @@ app.post('/api/dm/open', requireAuth(), async (req, res) => {
     if (e.code === 'PEER_NOT_FOUND') {
       return res.status(404).json({ ok: false, error: 'peer_not_found' });
     }
+    if (e.code === 'USER_BLOCKED') {
+      return res.status(403).json({ ok: false, error: 'user_blocked' });
+    }
     if (e.code === 'FORBIDDEN') {
       return res.status(403).json({ ok: false, error: 'forbidden' });
     }
@@ -1110,6 +1322,9 @@ app.get('/api/dm/prefs', requireAuth(), async (req, res) => {
     if (e.code === 'PEER_NOT_FOUND') {
       return res.status(404).json({ ok: false, error: 'peer_not_found' });
     }
+    if (e.code === 'USER_BLOCKED') {
+      return res.status(403).json({ ok: false, error: 'user_blocked' });
+    }
     console.error('[dm prefs get]', e);
     res.status(500).json({ ok: false, error: 'server_error' });
   }
@@ -1136,6 +1351,9 @@ app.post('/api/dm/prefs', requireAuth(), async (req, res) => {
     if (e.code === 'FORBIDDEN' || e.code === 'NOT_DM') {
       return res.status(403).json({ ok: false, error: 'forbidden' });
     }
+    if (e.code === 'USER_BLOCKED') {
+      return res.status(403).json({ ok: false, error: 'user_blocked' });
+    }
     if (e.code === 'BAD_PEER') {
       return res.status(400).json({ ok: false, error: 'bad_peer' });
     }
@@ -1160,6 +1378,9 @@ app.post('/api/dm/secret', requireAuth(), async (req, res) => {
   } catch (e) {
     if (e.code === 'FORBIDDEN' || e.code === 'NOT_DM') {
       return res.status(403).json({ ok: false, error: 'forbidden' });
+    }
+    if (e.code === 'USER_BLOCKED') {
+      return res.status(403).json({ ok: false, error: 'user_blocked' });
     }
     console.error('[dm secret]', e);
     res.status(500).json({ ok: false, error: 'server_error' });
@@ -1194,6 +1415,9 @@ app.post('/api/dm/gift', requireAuth(), async (req, res) => {
   } catch (e) {
     if (e.code === 'FORBIDDEN' || e.code === 'NOT_DM') {
       return res.status(403).json({ ok: false, error: 'forbidden' });
+    }
+    if (e.code === 'USER_BLOCKED') {
+      return res.status(403).json({ ok: false, error: 'user_blocked' });
     }
     console.error('[dm gift]', e);
     res.status(500).json({ ok: false, error: 'server_error' });
@@ -1238,9 +1462,15 @@ app.get('/api/users/discover', requireAuth(), async (req, res) => {
   try {
     const limit = Number(req.query.limit) || 30;
     const search = typeof req.query.search === 'string' ? req.query.search : '';
+    const country = typeof req.query.country === 'string' ? req.query.country : '';
+    const gender = typeof req.query.gender === 'string' ? req.query.gender : '';
+    const language = typeof req.query.language === 'string' ? req.query.language : '';
     const users = await circleSpaceService.listDiscoverableUsersForDm(req.circleUserId, {
       limit,
       search,
+      country,
+      gender,
+      language,
     });
     res.status(200).json({ ok: true, users });
   } catch (e) {
@@ -1294,6 +1524,51 @@ app.get('/api/users/:targetUserId/follows', requireAuth(), async (req, res) => {
   }
 });
 
+app.get('/api/me/blocked-users', requireAuth(), async (req, res) => {
+  try {
+    const users = await circleSpaceService.listMyBlockedUsers(req.circleUserId);
+    res.status(200).json({ ok: true, users });
+  } catch (e) {
+    if (e.code === 'BAD_REQUEST') {
+      return res.status(400).json({ ok: false, error: 'bad_request' });
+    }
+    console.error('[me blocked users]', e);
+    res.status(500).json({ ok: false, error: 'server_error' });
+  }
+});
+
+app.get('/api/me/account-trust', requireAuth(), async (req, res) => {
+  try {
+    const snap = await authService.getAccountTrustSnapshot(req.circleUserId);
+    res.status(200).json({ ok: true, ...snap });
+  } catch (e) {
+    if (e.code === 'BAD_REQUEST') {
+      return res.status(400).json({ ok: false, error: 'bad_request' });
+    }
+    if (e.code === 'NOT_FOUND') {
+      return res.status(404).json({ ok: false, error: 'not_found' });
+    }
+    console.error('[me account trust]', e);
+    res.status(500).json({ ok: false, error: 'server_error' });
+  }
+});
+
+app.post('/api/me/account-trust/refresh', requireAuth(), async (req, res) => {
+  try {
+    const snap = await authService.refreshAccountTrustSnapshot(req.circleUserId);
+    res.status(200).json({ ok: true, ...snap });
+  } catch (e) {
+    if (e.code === 'BAD_REQUEST') {
+      return res.status(400).json({ ok: false, error: 'bad_request' });
+    }
+    if (e.code === 'NOT_FOUND') {
+      return res.status(404).json({ ok: false, error: 'not_found' });
+    }
+    console.error('[me account trust refresh]', e);
+    res.status(500).json({ ok: false, error: 'server_error' });
+  }
+});
+
 app.get('/api/users/:targetUserId/drops', requireAuth(), async (req, res) => {
   try {
     const targetUserId = String(req.params.targetUserId || '').trim();
@@ -1326,7 +1601,27 @@ app.post('/api/users/:targetUserId/block', requireAuth(), async (req, res) => {
     if (e.code === 'BAD_REQUEST') {
       return res.status(400).json({ ok: false, error: 'bad_request' });
     }
+    if (e.code === 'NOT_FOUND') {
+      return res.status(404).json({ ok: false, error: 'peer_not_found' });
+    }
     console.error('[user block]', e);
+    res.status(500).json({ ok: false, error: 'server_error' });
+  }
+});
+
+app.delete('/api/users/:targetUserId/block', requireAuth(), async (req, res) => {
+  try {
+    const targetUserId = String(req.params.targetUserId || '').trim();
+    if (!targetUserId) {
+      return res.status(400).json({ ok: false, error: 'bad_request' });
+    }
+    const out = await circleSpaceService.unblockUser(req.circleUserId, targetUserId);
+    res.status(200).json({ ok: true, ...out });
+  } catch (e) {
+    if (e.code === 'BAD_REQUEST') {
+      return res.status(400).json({ ok: false, error: 'bad_request' });
+    }
+    console.error('[user unblock]', e);
     res.status(500).json({ ok: false, error: 'server_error' });
   }
 });
@@ -1346,6 +1641,9 @@ app.post('/api/private-chats/by-circle-id', requireAuth(), async (req, res) => {
     }
     if (e.code === 'PEER_NOT_FOUND') {
       return res.status(404).json({ ok: false, error: 'peer_not_found' });
+    }
+    if (e.code === 'USER_BLOCKED') {
+      return res.status(403).json({ ok: false, error: 'user_blocked' });
     }
     console.error('[private-chats by-circle-id]', e);
     res.status(500).json({ ok: false, error: 'server_error' });
@@ -1600,6 +1898,9 @@ app.post('/api/chats/:chatId/messages', requireAuth(), async (req, res) => {
     if (e.code === 'FORBIDDEN') {
       return res.status(403).json({ ok: false, error: 'not_member' });
     }
+    if (e.code === 'BLOCKED') {
+      return res.status(403).json({ ok: false, error: 'blocked' });
+    }
     if (e.code === 'BAD_REQUEST') {
       return res.status(400).json({ ok: false, error: 'bad_request' });
     }
@@ -1627,6 +1928,7 @@ app.post('/api/chats/:chatId/polls', requireAuth(), async (req, res) => {
     res.status(200).json({ ok: true, message });
   } catch (e) {
     if (e.code === 'FORBIDDEN') return res.status(403).json({ ok: false, error: 'not_member' });
+    if (e.code === 'BLOCKED') return res.status(403).json({ ok: false, error: 'blocked' });
     if (e.code === 'BAD_REQUEST') return res.status(400).json({ ok: false, error: 'bad_request' });
     console.error('[poll create]', e);
     res.status(500).json({ ok: false, error: 'server_error' });
@@ -1801,6 +2103,172 @@ app.post('/api/storage/media/bulk-delete', requireAuth(), async (req, res) => {
   }
 });
 
+app.post('/api/ai-companion/gemini', requireAuth(), async (req, res) => {
+  const rl = hit(`ai-companion-gemini:${req.circleUserId}`, { windowMs: 60_000, max: 24 });
+  if (!rl.ok) {
+    return res.status(429).json({ ok: false, error: 'rate_limited' });
+  }
+  try {
+    const body = req.body || {};
+    const intentRaw = body.intent;
+    const intent = intentRaw === 'support' ? 'support' : 'companion';
+    const reply =
+      intent === 'support'
+        ? await aiSupportAssistantService.supportAssistantRespond(req.circleUserId, {
+            history: body.history,
+            message: body.message,
+            imageMimeType: body.imageMimeType,
+            imageBase64: body.imageBase64,
+          })
+        : await aiCompanionGeminiService.geminiAiCompanionRespond({
+            history: body.history,
+            message: body.message,
+            imageMimeType: body.imageMimeType,
+            imageBase64: body.imageBase64,
+            intent: 'companion',
+          });
+    return res.status(200).json({ ok: true, reply });
+  } catch (e) {
+    if (e && e.code === 'AI_SUPPORT_NOT_CONFIGURED') {
+      return res.status(503).json({
+        ok: false,
+        error: 'ai_support_not_configured',
+        reason: e instanceof Error ? e.message : 'not_configured',
+      });
+    }
+    if (e && e.code === 'AI_SUPPORT_PHOTO_DISABLED') {
+      return res.status(503).json({
+        ok: false,
+        error: 'ai_support_photo_disabled',
+        reason: e instanceof Error ? e.message : 'photo_disabled',
+      });
+    }
+    if (e && e.code === 'GEMINI_DISABLED') {
+      return res.status(503).json({ ok: false, error: 'gemini_not_configured' });
+    }
+    if (e && e.code === 'BAD_REQUEST') {
+      return res.status(400).json({ ok: false, error: 'bad_request' });
+    }
+    console.warn('[ai-companion/gemini]', e?.message || e);
+    return res.status(502).json({
+      ok: false,
+      error: 'gemini_failed',
+      reason: e instanceof Error ? e.message : 'upstream_error',
+    });
+  }
+});
+
+app.post('/api/ai-companion/gemini-stream', requireAuth(), async (req, res) => {
+  const rl = hit(`ai-companion-gemini:${req.circleUserId}`, { windowMs: 60_000, max: 24 });
+  if (!rl.ok) {
+    return res.status(429).json({ ok: false, error: 'rate_limited' });
+  }
+  res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
+  res.setHeader('Connection', 'keep-alive');
+  res.setHeader('X-Accel-Buffering', 'no');
+  if (typeof res.flushHeaders === 'function') res.flushHeaders();
+  const sse = (obj) => {
+    res.write(`data: ${JSON.stringify(obj)}\n\n`);
+  };
+  try {
+    const body = req.body || {};
+    const intentRaw = body.intent;
+    const intent = intentRaw === 'support' ? 'support' : 'companion';
+    const onDelta = (text) => {
+      sse({ ok: true, reply: text, done: false });
+    };
+    const full =
+      intent === 'support'
+        ? await aiSupportAssistantService.supportAssistantRespondStream(req.circleUserId, body, onDelta)
+        : await aiCompanionGeminiService.geminiAiCompanionRespondStream(
+            {
+              history: body.history,
+              message: body.message,
+              imageMimeType: body.imageMimeType,
+              imageBase64: body.imageBase64,
+              intent: 'companion',
+            },
+            onDelta,
+            {}
+          );
+    sse({ ok: true, reply: full, done: true });
+    res.end();
+  } catch (e) {
+    if (e && e.code === 'AI_SUPPORT_NOT_CONFIGURED') {
+      sse({
+        ok: false,
+        error: 'ai_support_not_configured',
+        reason: e instanceof Error ? e.message : 'not_configured',
+        done: true,
+      });
+      res.end();
+      return;
+    }
+    if (e && e.code === 'AI_SUPPORT_PHOTO_DISABLED') {
+      sse({
+        ok: false,
+        error: 'ai_support_photo_disabled',
+        reason: e instanceof Error ? e.message : 'photo_disabled',
+        done: true,
+      });
+      res.end();
+      return;
+    }
+    if (e && e.code === 'GEMINI_DISABLED') {
+      sse({ ok: false, error: 'gemini_not_configured', done: true });
+      res.end();
+      return;
+    }
+    if (e && e.code === 'BAD_REQUEST') {
+      sse({ ok: false, error: 'bad_request', done: true });
+      res.end();
+      return;
+    }
+    console.warn('[ai-companion/gemini-stream]', e?.message || e);
+    sse({
+      ok: false,
+      error: 'gemini_failed',
+      reason: e instanceof Error ? e.message : 'upstream_error',
+      done: true,
+    });
+    res.end();
+  }
+});
+
+/** AI Support composer: polish on-device STT and/or transcribe short voice via Gemini. */
+app.post('/api/ai-support/voice-composer', requireAuth(), async (req, res) => {
+  const rl = hit(`ai-support-voice-composer:${req.circleUserId}`, { windowMs: 60_000, max: 24 });
+  if (!rl.ok) {
+    return res.status(429).json({ ok: false, error: 'rate_limited' });
+  }
+  try {
+    const body = req.body || {};
+    const transcript = typeof body.transcript === 'string' ? body.transcript : '';
+    const audioBase64 = typeof body.audioBase64 === 'string' ? body.audioBase64 : '';
+    const audioMimeType = typeof body.audioMimeType === 'string' ? body.audioMimeType : '';
+    const text = await aiCompanionGeminiService.geminiSupportVoiceComposerPolish({
+      transcript,
+      audioBase64,
+      audioMimeType,
+    });
+    return res.status(200).json({ ok: true, text });
+  } catch (e) {
+    if (e && e.code === 'GEMINI_DISABLED') {
+      return res.status(503).json({ ok: false, error: 'gemini_not_configured' });
+    }
+    if (e && e.code === 'BAD_REQUEST') {
+      return res.status(400).json({ ok: false, error: 'bad_request' });
+    }
+    console.warn('[ai-support/voice-composer]', e?.message || e);
+    return res.status(502).json({
+      ok: false,
+      error: 'gemini_failed',
+      reason: e instanceof Error ? e.message : 'upstream_error',
+    });
+  }
+});
+
 app.post('/api/translate', requireAuth(), async (req, res) => {
   const body = req.body || {};
   const text = typeof body.text === 'string' ? body.text : '';
@@ -1931,6 +2399,11 @@ app.get('/circles', (_req, res) => {
       userDiscover: 'GET /api/users/discover?search=&limit=30',
       userPublicProfile: 'GET /api/users/:targetUserId/profile',
       userProfileFollows: 'GET /api/users/:targetUserId/follows?mode=following|followers',
+      userBlock: 'POST /api/users/:targetUserId/block',
+      userUnblock: 'DELETE /api/users/:targetUserId/block',
+      meBlockedUsers: 'GET /api/me/blocked-users',
+      accountTrust: 'GET /api/me/account-trust',
+      accountTrustRefresh: 'POST /api/me/account-trust/refresh',
       privateChatByCircleId: 'POST /api/private-chats/by-circle-id { circleId }',
       markRead: 'POST /api/chats/:chatId/mark-read',
       chatMyStorageSummary: 'GET /api/chats/:chatId/my-storage-summary',
@@ -1941,7 +2414,7 @@ app.get('/circles', (_req, res) => {
       r2Presign: 'POST /api/r2/presign',
       voicePresignLegacy: 'POST /api/r2/voice-upload-url',
     },
-    note: 'Expo web: npm run web in client → http://localhost:8003',
+    note: 'Expo web: npm run web in client → http://localhost:8005',
     database: 'postgresql (DATABASE_URL / Neon)',
   });
 });
@@ -1977,7 +2450,7 @@ app.use((req, res) => {
       ok: false,
       error: 'js_bundle_wrong_server',
       message:
-        'This is the Circle API server, not Expo Metro. Run the app from the client folder (e.g. npm run web) so the JS bundle is served from the Expo port (8003 in this repo). Keep the API on PORT (default 3004).',
+        'This is the Circle API server, not Expo Metro. Run the app from the client folder (e.g. npm run web) so the JS bundle is served from the Expo port (8005 in this repo). Keep the API on PORT (default 3004).',
       circleApiPort: PORT,
     });
   }
@@ -2012,6 +2485,7 @@ const io = new Server(server, {
   maxHttpBufferSize: 1e6,
 });
 circleSocketIo = io;
+dmP2pCallService.bindSocketIo(() => circleSocketIo);
 setupVoiceSignaling(io);
 
 function circleLiveRoom(circleId) {
@@ -2091,6 +2565,88 @@ io.on('connection', (socket) => {
     });
   });
 
+  /**
+   * Authenticated streaming AI (support + companion). Same backends as HTTP `/api/ai-companion/gemini-stream`
+   * but pushes deltas over the socket so proxies cannot buffer SSE.
+   */
+  socket.on('circle_ai_stream', async (payload, ack) => {
+    const rid = typeof payload?.rid === 'string' ? payload.rid.trim().slice(0, 80) : '';
+    const tok = typeof payload?.accessToken === 'string' ? payload.accessToken.trim() : '';
+    if (!rid || !tok) {
+      ack?.({ ok: false, error: 'bad_request' });
+      return;
+    }
+    let userId = null;
+    try {
+      userId = authService.verifyAccessToken(tok);
+    } catch {
+      ack?.({ ok: false, error: 'unauthorized' });
+      return;
+    }
+    const rl = hit(`ai-companion-gemini:${userId}`, { windowMs: 60_000, max: 24 });
+    if (!rl.ok) {
+      ack?.({ ok: false, error: 'rate_limited' });
+      return;
+    }
+    const intent = payload?.intent === 'support' ? 'support' : 'companion';
+    const body = {
+      history: payload?.history,
+      message: payload?.message,
+      imageMimeType: payload?.imageMimeType,
+      imageBase64: payload?.imageBase64,
+    };
+    const imgLen = String(body.imageBase64 || '').length;
+    if (imgLen > 900_000) {
+      ack?.({ ok: false, error: 'payload_too_large' });
+      return;
+    }
+    ack?.({ ok: true, rid });
+    const emitErr = (error, reason = '') => {
+      socket.emit('circle_ai_stream_error', { rid, error, reason: String(reason || '').slice(0, 400) });
+    };
+    try {
+      const onDelta = (text) => {
+        socket.emit('circle_ai_stream_delta', { rid, reply: text });
+      };
+      let full = '';
+      if (intent === 'support') {
+        full = await aiSupportAssistantService.supportAssistantRespondStream(userId, body, onDelta);
+      } else {
+        full = await aiCompanionGeminiService.geminiAiCompanionRespondStream(
+          {
+            history: body.history,
+            message: body.message,
+            imageMimeType: body.imageMimeType,
+            imageBase64: body.imageBase64,
+            intent: 'companion',
+          },
+          onDelta,
+          {}
+        );
+      }
+      socket.emit('circle_ai_stream_done', { rid, reply: full });
+    } catch (e) {
+      if (e && e.code === 'AI_SUPPORT_NOT_CONFIGURED') {
+        emitErr('ai_support_not_configured', e instanceof Error ? e.message : '');
+        return;
+      }
+      if (e && e.code === 'AI_SUPPORT_PHOTO_DISABLED') {
+        emitErr('ai_support_photo_disabled', e instanceof Error ? e.message : '');
+        return;
+      }
+      if (e && e.code === 'GEMINI_DISABLED') {
+        emitErr('gemini_not_configured');
+        return;
+      }
+      if (e && e.code === 'BAD_REQUEST') {
+        emitErr('bad_request');
+        return;
+      }
+      console.warn('[socket circle_ai_stream]', e?.message || e);
+      emitErr('gemini_failed', e instanceof Error ? e.message : 'upstream_error');
+    }
+  });
+
   socket.on('identify_app', (payload, ack) => {
     try {
       const tok =
@@ -2099,7 +2655,18 @@ io.on('connection', (socket) => {
           : typeof payload?.token === 'string'
             ? payload.token.trim()
             : '';
-      const uid = tok ? authService.verifyAccessToken(tok) : null;
+      const uidFromPayload =
+        typeof payload?.userId === 'string' ? payload.userId.trim() : '';
+      let uid = null;
+      if (tok) {
+        try {
+          uid = authService.verifyAccessToken(tok);
+        } catch {
+          // Expired/invalid token on web should still allow app-room identity via explicit userId.
+          uid = null;
+        }
+      }
+      if (!uid && uidFromPayload.length >= 8) uid = uidFromPayload;
       if (!uid) {
         ack?.({ ok: false, error: 'unauthorized' });
         return;

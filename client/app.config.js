@@ -32,8 +32,8 @@ loadEnvFile();
 
 const appJson = require('./app.json');
 
-/** Production Circle API (Fly). Override with EXPO_PUBLIC_CIRCLE_API_URL in client/.env for local dev. */
-const DEFAULT_CIRCLE_API_URL = 'https://status.thecircleplatform.org';
+/** Production Circle API (Fly `*.fly.dev`). Override with EXPO_PUBLIC_CIRCLE_API_URL in client/.env for local dev. */
+const DEFAULT_CIRCLE_API_URL = 'https://silent-frost-6804.fly.dev';
 
 const apiFromEnv = (
   process.env.EXPO_PUBLIC_CIRCLE_API_URL ||
@@ -41,7 +41,15 @@ const apiFromEnv = (
   ''
 ).trim();
 
-const easProjectId = (process.env.EAS_PROJECT_ID || '').trim();
+// Store / public builds: put the Expo project UUID in app.json → expo.extra.eas.projectId (not secret).
+// Local dev / CI can override with EAS_PROJECT_ID or EXPO_PUBLIC_EAS_PROJECT_ID in the environment.
+const easProjectIdFromAppJson = String(appJson.expo?.extra?.eas?.projectId || '').trim();
+const easProjectId = (
+  process.env.EAS_PROJECT_ID ||
+  process.env.EXPO_PUBLIC_EAS_PROJECT_ID ||
+  easProjectIdFromAppJson ||
+  ''
+).trim();
 
 module.exports = {
   expo: {
@@ -50,6 +58,9 @@ module.exports = {
       ...(appJson.expo.extra || {}),
       /** Baked into the dev client / release; matches voiceSend fallback when unset */
       circleApiBaseUrl: apiFromEnv || DEFAULT_CIRCLE_API_URL,
+      revenueCatApiKey:
+        (process.env.EXPO_PUBLIC_REVENUECAT_API_KEY || '').trim() ||
+        'test_ZylgyQgmlbYLmdLIHBvoUugsTzJ',
       realtimeVoiceWorkerUrl:
         (process.env.EXPO_PUBLIC_REALTIME_VOICE_WORKER_URL || '').trim() || null,
       eas: {

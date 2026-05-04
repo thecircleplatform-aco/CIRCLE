@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { LayoutChangeEvent, StyleSheet, View } from 'react-native';
-import Svg, { Circle, Defs, LinearGradient, Path, Stop } from 'react-native-svg';
+import Svg, { Circle, Defs, LinearGradient, Path, Rect, Stop } from 'react-native-svg';
 
 import { useShellTheme } from '../contexts/ShellThemeContext';
 import { CHAT_BUBBLE } from '../lib/chatBubbleTheme';
@@ -15,8 +15,9 @@ type Props = {
   /**
    * `wave` — filled waveform (playback-friendly).
    * `dots` — soft pill / bubble row (compact, for live recording).
+   * `sticks` — vertical level bars (composer / compact surfaces).
    */
-  presentation?: 'wave' | 'dots';
+  presentation?: 'wave' | 'dots' | 'sticks';
 };
 
 function resampleLevels(levels: number[], target: number): number[] {
@@ -112,6 +113,40 @@ function waveStrokePath(
 }
 
 type DotSpec = { cx: number; cy: number; r: number; opacity: number };
+type StickSpec = { x: number; y: number; w: number; h: number; opacity: number };
+
+function stickSpecs(
+  width: number,
+  height: number,
+  levels: number[],
+  barCount: number,
+  padY: number
+): StickSpec[] {
+  if (width <= 2 || height <= 4) return [];
+  const n = Math.min(56, Math.max(14, Math.floor(barCount)));
+  const raw = resampleLevels(levels, n);
+  const sm = smoothTriple(raw);
+  const gap = Math.max(1, Math.min(3, width * 0.02));
+  const totalGap = gap * Math.max(0, n - 1);
+  const stickW = Math.max(1.5, (width - totalGap) / n);
+  const innerH = Math.max(4, height - padY * 2);
+  const minH = Math.max(2, innerH * 0.12);
+  const out: StickSpec[] = [];
+  for (let i = 0; i < n; i++) {
+    const hNorm = sm[i] ?? 0.12;
+    const bh = minH + (innerH - minH) * (0.18 + hNorm * 0.82);
+    const y = padY + (innerH - bh) / 2;
+    const x = i * (stickW + gap);
+    out.push({
+      x,
+      y,
+      w: stickW,
+      h: bh,
+      opacity: 0.42 + hNorm * 0.52,
+    });
+  }
+  return out;
+}
 
 function bubbleDots(width: number, height: number, levels: number[], count: number): DotSpec[] {
   if (width <= 2 || height <= 4 || count <= 0) return [];
@@ -155,14 +190,14 @@ export function WaveformVisualizer({
 
   const fillD = useMemo(
     () =>
-      presentation === 'dots'
+      presentation === 'dots' || presentation === 'sticks'
         ? ''
         : waveFillPath(widthPx, height, levels, padY, pointBudget),
     [presentation, widthPx, height, levels, padY, pointBudget]
   );
   const strokeD = useMemo(
     () =>
-      presentation === 'dots'
+      presentation === 'dots' || presentation === 'sticks'
         ? ''
         : waveStrokePath(widthPx, height, levels, padY, pointBudget),
     [presentation, widthPx, height, levels, padY, pointBudget]
@@ -173,29 +208,35 @@ export function WaveformVisualizer({
     return bubbleDots(widthPx, height, levels, Math.min(32, Math.max(12, barCount)));
   }, [presentation, widthPx, height, levels, barCount]);
 
+  const sticks = useMemo(() => {
+    if (presentation !== 'sticks') return [];
+    return stickSpecs(widthPx, height, levels, barCount, padY);
+  }, [presentation, widthPx, height, levels, barCount, padY]);
+
   const prog = progress == null ? null : Math.max(0, Math.min(1, progress));
   const outgoing = variant === 'outgoing';
 
   /** Outgoing bubble is light cyan (`CHAT_BUBBLE.outgoingBg`); white fills read as invisible. */
   const playedA = outgoing ? CHAT_BUBBLE.metaOutgoing : theme.accent;
-  const playedB = outgoing ? '#0B5C7A' : theme.accent;
+  const playedB = outgoing ? CHAT_BUBBLE.mentionLinkOutgoing : theme.accent;
   const idleA = outgoing
-    ? 'rgba(3, 105, 161, 0.42)'
+    ? 'rgba(31, 127, 170, 0.28)'
     : theme.mode === 'dark'
       ? 'rgba(148,163,184,0.45)'
       : 'rgba(94,92,230,0.22)';
   const idleB = outgoing
-    ? 'rgba(14, 116, 144, 0.26)'
+    ? 'rgba(3, 105, 161, 0.18)'
     : theme.mode === 'dark'
       ? 'rgba(148,163,184,0.28)'
       : 'rgba(15,23,42,0.12)';
 
   const strokeTop = outgoing
-    ? 'rgba(3, 105, 161, 0.55)'
+    ? 'rgba(31, 127, 170, 0.35)'
     : theme.mode === 'dark'
       ? 'rgba(196,181,253,0.55)'
       : 'rgba(94,92,230,0.35)';
   const dotFill = outgoing ? CHAT_BUBBLE.metaOutgoing : theme.accent;
+  const stickFill = outgoing ? CHAT_BUBBLE.metaOutgoing : theme.accent;
 
   const p0 = prog == null ? 0 : prog;
   const p1 = prog == null ? 1 : Math.min(1, prog + 0.0001);
@@ -214,6 +255,29 @@ export function WaveformVisualizer({
               opacity={d.opacity}
             />
           ))}
+        </Svg>
+      ) : w > 0 && presentation === 'sticks' && sticks.length ? (
+        <Svg width={w} height={height} viewBox={`0 0 ${widthPx} ${height}`}>
+          {sticks.map((s, i) => {
+            const nSt = sticks.length;
+            const t = nSt <= 1 ? 0 : i / (nSt - 1);
+            const played = prog == null ? true : t <= prog + 0.001;
+            const fill = played ? stickFill : idleA;
+            const op = played ? s.opacity : Math.min(1, s.opacity * 0.58);
+            return (
+              <Rect
+                key={i}
+                x={s.x}
+                y={s.y}
+                width={s.w}
+                height={s.h}
+                rx={Math.min(s.w * 0.42, 3)}
+                ry={Math.min(s.w * 0.42, 3)}
+                fill={fill}
+                opacity={op}
+              />
+            );
+          })}
         </Svg>
       ) : w > 0 && fillD && presentation === 'wave' ? (
         <Svg width={w} height={height} viewBox={`0 0 ${widthPx} ${height}`}>

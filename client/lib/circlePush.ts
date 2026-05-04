@@ -60,12 +60,15 @@ function resolveExpoProjectId(): string | undefined {
   if (typeof fromExtra === 'string' && fromExtra.trim()) return fromExtra.trim();
   const eas = (Constants as { easConfig?: { projectId?: string } }).easConfig;
   if (typeof eas?.projectId === 'string' && eas.projectId.trim()) return eas.projectId.trim();
+  const manifestExtra = (Constants as { manifest?: { extra?: { eas?: { projectId?: string } } } }).manifest?.extra;
+  const fromManifest = manifestExtra?.eas?.projectId;
+  if (typeof fromManifest === 'string' && fromManifest.trim()) return fromManifest.trim();
   return undefined;
 }
 
 /**
  * Registers the device Expo push token with the Circle API (native only).
- * Requires `extra.eas.projectId` in app config (set `EAS_PROJECT_ID` when building, or run `eas init`).
+ * Requires `extra.eas.projectId` in the shipped app config (commit it under `expo.extra.eas.projectId` in app.json for store builds; env overrides are optional).
  */
 export async function syncExpoPushTokenWithServer(accessToken: string): Promise<void> {
   if (Platform.OS === 'web' || !accessToken.trim()) return;
@@ -93,7 +96,7 @@ export async function syncExpoPushTokenWithServer(accessToken: string): Promise<
   const projectId = resolveExpoProjectId();
   if (!projectId) {
     console.warn(
-      '[push] No EAS projectId in app config; set `extra.eas.projectId` or env `EAS_PROJECT_ID` for remote message notifications.'
+      '[push] No EAS projectId in app config; add `expo.extra.eas.projectId` in app.json (Expo project UUID) or set EAS_PROJECT_ID for dev builds.'
     );
     return;
   }

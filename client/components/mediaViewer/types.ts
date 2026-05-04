@@ -31,6 +31,8 @@ export type MediaViewerProps = {
   onPin: (messageId: string) => void;
   onForward: (messageId: string) => void;
   onDownload: (messageId: string, imageUrl: string) => void;
+  /** After saving from the in-viewer image editor — parent may refresh viewer URL. */
+  onImageEdited?: (messageId: string, publicUrl: string) => void;
   /** Save current image into local sticker library (Saved from chat pack). */
   onAddStickerToLibrary?: (imageUrl: string) => void | Promise<void>;
   /** Remove a sticker that was saved from this image URL. */

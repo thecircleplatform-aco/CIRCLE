@@ -1,5 +1,20 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Alert, FlatList, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, type ViewToken } from 'react-native';
+import {
+  Alert,
+  Animated,
+  FlatList,
+  Modal,
+  Platform,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+  type NativeSyntheticEvent,
+  type NativeScrollEvent,
+  type ViewToken,
+} from 'react-native';
 import { Plus, Search, SlidersHorizontal, X } from 'lucide-react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { AppScreenHeader } from '../../components/AppScreenHeader';
@@ -7,6 +22,7 @@ import { UserProfileModal } from '../../components/UserProfileModal';
 import QuickDropComposer from '../../components/drops/QuickDropComposer';
 import AdvancedDropEditor from '../../components/drops/AdvancedDropEditor';
 import DropCard from '../../components/drops/DropCard';
+import DropEditTextModal from '../../components/drops/DropEditTextModal';
 import SuggestedCircleCard from '../../components/drops/SuggestedCircleCard';
 import { TranslationPanel } from '../../components/TranslationPanel';
 import { humanizeCircleFetchError } from '../../lib/circleNetworkError';
@@ -33,8 +49,10 @@ import { useAppUiLocale } from '../../contexts/AppUiLocaleContext';
 import { uiImpactLight } from '../../lib/haptics';
 import { loadDropsTopicProfile, saveDropsTopicProfile } from '../../lib/dropsTopicProfileStorage';
 import { DROPS_NEW_PATH, SAVED_DROPS_PATH, isDropsNewPath } from '../../lib/chatRoute';
-import { connectDropsUploadSocket, retryDropUpload, useDropsUploadProgress } from '../../lib/dropsUploadProgress';
+import { connectDropsUploadSocket } from '../../lib/dropsUploadProgress';
 import { runWhenIdle } from '../../lib/runWhenIdle';
+import { AppListStateBlock } from '../../components/ui/AppListStateBlock';
+import { motionEaseNativeOut, motionMs } from '../../lib/appMotion';
 import { ScreenProfiler } from '../../components/dev/ScreenProfiler';
 import { useAuthStore } from '../../hooks/useAuthStore';
 import { circleApiBaseUrl } from '../../lib/circleApiEnv';
@@ -50,7 +68,6 @@ export default function DropsScreen() {
   const { session } = useAuthStore();
   const { theme } = useShellTheme();
   const { lang, t } = useAppUiLocale();
-  const uploadProgress = useDropsUploadProgress();
   const isZh = lang === 'zh';
   const [userId, setUserId] = useState<string | null>(null);
   const [viewerDisplayName, setViewerDisplayName] = useState('');
@@ -72,6 +89,7 @@ export default function DropsScreen() {
     translatedText: string;
     languageLabel: string;
   } | null>(null);
+  const [webDropEdit, setWebDropEdit] = useState<{ postId: string; text: string } | null>(null);
   const [creatorProfileUserId, setCreatorProfileUserId] = useState<string | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchScope, setSearchScope] = useState<'drops' | 'users'>('drops');
@@ -83,7 +101,6 @@ export default function DropsScreen() {
   const [circleInterest, setCircleInterest] = useState<Record<string, number>>({});
   const [selectedCircleId, setSelectedCircleId] = useState<string | null>(null);
   const [circleFilterSearch, setCircleFilterSearch] = useState('');
-  const [expandedUploadId, setExpandedUploadId] = useState<number | null>(null);
   const tapTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const didHydrateProfile = useRef(false);
   const feedSocketRef = useRef<Socket | null>(null);
@@ -91,6 +108,81 @@ export default function DropsScreen() {
   const searchHistoryStorageKey = useMemo(
     () => (userId ? `circle:drops:search-history:${userId}` : null),
     [userId]
+  );
+
+  /** Collapsing header: slide + fade while scrolling down; restores near top or on scroll up. */
+  const dropsHeaderTranslateY = useRef(new Animated.Value(0)).current;
+  const dropsHeaderOpacity = useRef(new Animated.Value(1)).current;
+  const dropsScrollLastY = useRef(0);
+  const dropsHeaderHiddenRef = useRef(false);
+  const dropsHeaderHeightRef = useRef(0);
+  const [dropsHeaderInset, setDropsHeaderInset] = useState(0);
+
+  const animateDropsHeaderVisible = useCallback(
+    (hidden: boolean) => {
+      const H = dropsHeaderHeightRef.current;
+      if (H <= 1) return;
+      dropsHeaderHiddenRef.current = hidden;
+      Animated.parallel([
+        Animated.timing(dropsHeaderTranslateY, {
+          toValue: hidden ? -H : 0,
+          duration: motionMs.enter,
+          easing: motionEaseNativeOut,
+          useNativeDriver: true,
+        }),
+        Animated.timing(dropsHeaderOpacity, {
+          toValue: hidden ? 0 : 1,
+          duration: motionMs.enter,
+          easing: motionEaseNativeOut,
+          useNativeDriver: true,
+        }),
+      ]).start();
+    },
+    [dropsHeaderOpacity, dropsHeaderTranslateY]
+  );
+
+  useEffect(() => {
+    if (!showFilterMenu) return;
+    dropsHeaderHiddenRef.current = false;
+    Animated.parallel([
+      Animated.timing(dropsHeaderTranslateY, {
+        toValue: 0,
+        duration: motionMs.micro,
+        easing: motionEaseNativeOut,
+        useNativeDriver: true,
+      }),
+      Animated.timing(dropsHeaderOpacity, {
+        toValue: 1,
+        duration: motionMs.micro,
+        easing: motionEaseNativeOut,
+        useNativeDriver: true,
+      }),
+    ]).start();
+  }, [dropsHeaderOpacity, dropsHeaderTranslateY, showFilterMenu]);
+
+  const onDropsFeedScroll = useCallback(
+    (e: NativeSyntheticEvent<NativeScrollEvent>) => {
+      if (showFilterMenu || searchOpen) return;
+      const y = e.nativeEvent.contentOffset.y;
+      const dy = y - dropsScrollLastY.current;
+      dropsScrollLastY.current = y;
+      const H = dropsHeaderHeightRef.current;
+      if (H <= 1) return;
+
+      const nearTop = y <= 14;
+      if (nearTop) {
+        if (dropsHeaderHiddenRef.current) animateDropsHeaderVisible(false);
+        return;
+      }
+
+      const threshold = 12;
+      if (dy > threshold && y > 40 && !dropsHeaderHiddenRef.current) {
+        animateDropsHeaderVisible(true);
+      } else if (dy < -threshold && dropsHeaderHiddenRef.current) {
+        animateDropsHeaderVisible(false);
+      }
+    },
+    [animateDropsHeaderVisible, searchOpen, showFilterMenu]
   );
 
   useEffect(() => {
@@ -450,15 +542,30 @@ export default function DropsScreen() {
     }, 220);
   }, []);
 
-  const hasHeaderAfterTitle =
-    Boolean(activeCircleLabel) || uploadProgress.active || uploadProgress.history.length > 0;
+  const hasHeaderAfterTitle = Boolean(activeCircleLabel);
 
   return (
     <ScreenProfiler id="Drops">
     <View style={[styles.root, { backgroundColor: dropsSurfaceBg }]}>
+      <Animated.View
+        pointerEvents="box-none"
+        style={[
+          styles.dropsHeaderFloating,
+          showFilterMenu && styles.dropsHeaderStackMenuOpen,
+          {
+            opacity: dropsHeaderOpacity,
+            transform: [{ translateY: dropsHeaderTranslateY }],
+          },
+        ]}
+      >
       <View
         style={[styles.dropsHeaderStack, showFilterMenu && styles.dropsHeaderStackMenuOpen]}
         pointerEvents="box-none"
+        onLayout={(ev) => {
+          const h = ev.nativeEvent.layout.height;
+          dropsHeaderHeightRef.current = h;
+          setDropsHeaderInset((prev) => (Math.abs(prev - h) > 0.5 ? h : prev));
+        }}
       >
       <AppScreenHeader
         style={{ backgroundColor: dropsSurfaceBg }}
@@ -551,85 +658,6 @@ export default function DropsScreen() {
                 </Text>
               </View>
             ) : null}
-            {uploadProgress.active ? (
-              <View style={[styles.uploadBarWrap, { borderColor: theme.inputBorder, backgroundColor: theme.surface }]}>
-                <View style={styles.uploadBarHead}>
-                  <Text style={[styles.uploadLabel, { color: theme.text }]} numberOfLines={1}>
-                    {uploadProgress.label || (isZh ? '上传中' : 'Uploading')}
-                  </Text>
-                  <Text style={[styles.uploadPct, { color: theme.accent }]}>
-                    {Math.max(1, uploadProgress.percentage)}%
-                  </Text>
-                </View>
-                <View style={[styles.uploadTrack, { backgroundColor: theme.inputBg }]}>
-                  <View
-                    style={[
-                      styles.uploadFill,
-                      {
-                        backgroundColor: theme.accent,
-                        width: `${Math.max(1, Math.min(100, uploadProgress.percentage))}%`,
-                      },
-                    ]}
-                  />
-                </View>
-                <Text style={[styles.uploadMeta, { color: theme.textMuted }]} numberOfLines={1}>
-                  {uploadProgress.phase === 'processing'
-                    ? (isZh ? '处理中…' : 'Processing...')
-                    : uploadProgress.etaSec != null
-                      ? isZh
-                        ? `预计 ${uploadProgress.etaSec}s`
-                        : `ETA ${uploadProgress.etaSec}s`
-                      : uploadProgress.message || (isZh ? '上传中…' : 'Uploading...')}
-                </Text>
-              </View>
-            ) : null}
-            {uploadProgress.history.length ? (
-              <View style={[styles.uploadHistoryWrap, { borderColor: theme.inputBorder, backgroundColor: theme.surface }]}>
-                {uploadProgress.history.map((item) => (
-                  <Pressable
-                    key={`${item.id}-${item.finishedAt}`}
-                    style={styles.uploadHistoryItem}
-                    onPress={() => setExpandedUploadId((prev) => (prev === item.id ? null : item.id))}
-                  >
-                    <View style={styles.uploadHistoryRow}>
-                      <Text
-                        style={[
-                          styles.uploadHistoryStatus,
-                          { color: item.status === 'done' ? theme.accent : '#dc2626' },
-                        ]}
-                      >
-                        {item.status === 'done' ? (isZh ? '完成' : 'Done') : (isZh ? '失败' : 'Failed')}
-                      </Text>
-                      <Text style={[styles.uploadHistoryLabel, { color: theme.text }]} numberOfLines={1}>
-                        {item.label}
-                      </Text>
-                      <Text style={[styles.uploadHistoryPct, { color: theme.textMuted }]}>
-                        {Math.max(0, Math.min(100, item.percentage))}%
-                      </Text>
-                    </View>
-                    {expandedUploadId === item.id ? (
-                      <View style={styles.uploadHistoryExpanded}>
-                        <Text style={[styles.uploadHistoryMessage, { color: theme.textMuted }]}>
-                          {item.message || (item.status === 'done' ? (isZh ? '上传完成。' : 'Upload completed.') : (isZh ? '上传失败。' : 'Upload failed.'))}
-                        </Text>
-                        {item.status === 'error' && item.canRetry ? (
-                          <Pressable
-                            style={[styles.uploadRetryBtn, { borderColor: theme.accent, backgroundColor: theme.accentSoft }]}
-                            onPress={() => {
-                              void retryDropUpload(item.id);
-                            }}
-                          >
-                            <Text style={[styles.uploadRetryText, { color: theme.accent }]}>
-                              {isZh ? '重试' : 'Retry'}
-                            </Text>
-                          </Pressable>
-                        ) : null}
-                      </View>
-                    ) : null}
-                  </Pressable>
-                ))}
-              </View>
-            ) : null}
             {showFilterMenu ? (
               <View style={[styles.filterMenu, { backgroundColor: theme.surface, borderColor: theme.border }]}>
                 <Text style={[styles.filterMenuHeading, { color: theme.text }]}>
@@ -712,6 +740,7 @@ export default function DropsScreen() {
         }
       />
       </View>
+      </Animated.View>
       <View style={[styles.listWrap, showFilterMenu && styles.listWrapBehindMenu]}>
           <FlatList
         data={filteredListData}
@@ -721,9 +750,16 @@ export default function DropsScreen() {
         onEndReachedThreshold={0.5}
         onEndReached={() => void onLoadMore()}
         scrollEventThrottle={16}
+        onScroll={onDropsFeedScroll}
         viewabilityConfig={viewabilityConfig}
         onViewableItemsChanged={onViewableItemsChanged}
-        contentContainerStyle={[styles.wrap, { paddingHorizontal: 0 }]}
+        contentContainerStyle={[
+          styles.wrap,
+          {
+            paddingHorizontal: 0,
+            paddingTop: dropsHeaderInset > 8 ? dropsHeaderInset : 96,
+          },
+        ]}
         ListHeaderComponent={error ? <Text style={[styles.error, { color: theme.dropsErrorText, backgroundColor: theme.dropsErrorBg }]}>{error}</Text> : null}
         renderItem={({ item }) =>
           item.type === 'post' ? (
@@ -796,22 +832,7 @@ export default function DropsScreen() {
                   Alert.alert(isZh ? '暂不支持' : 'Not supported yet', isZh ? '当前平台请使用网页版编辑动态。' : 'Please edit this post from web for now.');
                   return;
                 }
-                const nextText = window.prompt(isZh ? '编辑动态内容' : 'Edit your drop', currentText || '');
-                if (nextText == null) return;
-                const trimmed = nextText.trim();
-                if (!trimmed) {
-                  window.alert(isZh ? '无法保存：内容不能为空。' : 'Unable to save: post text cannot be empty.');
-                  return;
-                }
-                try {
-                  await editDropApi(userId, postId, trimmed);
-                  setItems((prev) =>
-                    prev.map((p) => (p.id === postId ? { ...p, text: trimmed, originalText: trimmed } : p))
-                  );
-                } catch (e) {
-                  const msg = e instanceof Error ? e.message : String(e);
-                  window.alert(`${isZh ? '编辑失败' : 'Edit failed'}\n\n${msg}`);
-                }
+                setWebDropEdit({ postId, text: currentText || '' });
               }}
               onDelete={(postId) => {
                 if (!userId) return;
@@ -886,23 +907,14 @@ export default function DropsScreen() {
         }
         ListEmptyComponent={
           loading && !error ? (
-            <View style={styles.emptyBusy}>
-              <ActivityIndicator size="large" color={theme.accent} />
-              <Text style={[styles.emptyBusyText, { color: theme.textMuted }]}>{isZh ? '正在加载你的动态…' : 'Loading your feed…'}</Text>
-            </View>
+            <AppListStateBlock kind="busy" caption={t('drops.feed.loading')} />
           ) : !loading && !error && filteredListData.length === 0 ? (
-            <View style={styles.emptyWrap} accessibilityRole="text">
-              <Text style={[styles.emptyTitle, { color: theme.text }]}>{isZh ? '这里还没有内容' : 'Nothing here yet'}</Text>
-              <Text style={[styles.emptyBody, { color: theme.textMuted }]}>
-                {searchNeedle
-                  ? isZh
-                    ? '没有匹配的结果，试试更短关键词或切换到“动态/用户”。'
-                    : 'No matching results. Try a shorter keyword or switch between Drops and Users.'
-                  : isZh
-                    ? '下拉刷新、切换标签页，或点击右上角加号与圈子分享内容。'
-                    : 'Pull down to refresh, switch tabs, or tap the + in the header to share something with your Circle.'}
-              </Text>
-            </View>
+            <AppListStateBlock
+              kind="empty"
+              layout="feed"
+              title={t('drops.empty.title')}
+              subtitle={searchNeedle ? t('drops.empty.searchHint') : t('drops.empty.defaultHint')}
+            />
           ) : null
         }
         ListFooterComponent={
@@ -1002,6 +1014,29 @@ export default function DropsScreen() {
         translatedText={translationPanel?.translatedText || ''}
         languageLabel={translationPanel?.languageLabel || (isZh ? '中文' : 'English')}
         onClose={() => setTranslationPanel(null)}
+      />
+      <DropEditTextModal
+        visible={webDropEdit !== null}
+        initialText={webDropEdit?.text ?? ''}
+        title={isZh ? '编辑动态内容' : 'Edit your drop'}
+        saveLabel={isZh ? '保存' : 'Save'}
+        cancelLabel={isZh ? '取消' : 'Cancel'}
+        emptyError={isZh ? '无法保存：内容不能为空。' : 'Unable to save: post text cannot be empty.'}
+        onClose={() => setWebDropEdit(null)}
+        onSave={async (trimmed) => {
+          if (!webDropEdit || !userId) return;
+          try {
+            await editDropApi(userId, webDropEdit.postId, trimmed);
+            const pid = webDropEdit.postId;
+            setItems((prev) =>
+              prev.map((p) => (p.id === pid ? { ...p, text: trimmed, originalText: trimmed } : p))
+            );
+          } catch (e) {
+            const msg = e instanceof Error ? e.message : String(e);
+            window.alert(`${isZh ? '编辑失败' : 'Edit failed'}\n\n${msg}`);
+            throw e;
+          }
+        }}
       />
       <UserProfileModal
         visible={!!creatorProfileUserId}
@@ -1169,6 +1204,18 @@ export default function DropsScreen() {
 
 const styles = StyleSheet.create({
   root: { flex: 1 },
+  /** Absolutely positioned so collapsing translate does not leave an empty strip above the feed. */
+  dropsHeaderFloating: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    zIndex: 100,
+    ...Platform.select({
+      web: { isolation: 'isolate' as const },
+      default: {},
+    }),
+  },
   listWrap: { flex: 1, position: 'relative' },
   /** Puts the feed under the header chrome while the circle filter menu is open. */
   listWrapBehindMenu: {
@@ -1309,41 +1356,6 @@ const styles = StyleSheet.create({
       default: { elevation: 24 },
     }),
   },
-  uploadBarWrap: {
-    borderWidth: StyleSheet.hairlineWidth,
-    borderRadius: 12,
-    paddingHorizontal: 10,
-    paddingVertical: 8,
-    gap: 6,
-  },
-  uploadBarHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
-  uploadLabel: { fontSize: 12, fontWeight: '700', flex: 1 },
-  uploadPct: { fontSize: 12, fontWeight: '900' },
-  uploadTrack: { width: '100%', height: 6, borderRadius: 999, overflow: 'hidden' },
-  uploadFill: { height: '100%', borderRadius: 999 },
-  uploadMeta: { fontSize: 11, fontWeight: '600' },
-  uploadHistoryWrap: {
-    borderWidth: StyleSheet.hairlineWidth,
-    borderRadius: 12,
-    paddingHorizontal: 10,
-    paddingVertical: 8,
-    gap: 6,
-  },
-  uploadHistoryItem: { gap: 4 },
-  uploadHistoryRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  uploadHistoryStatus: { fontSize: 11, fontWeight: '900', minWidth: 42 },
-  uploadHistoryLabel: { flex: 1, fontSize: 12, fontWeight: '600' },
-  uploadHistoryPct: { fontSize: 11, fontWeight: '700' },
-  uploadHistoryExpanded: { gap: 6, paddingLeft: 50, paddingRight: 2, paddingBottom: 2 },
-  uploadHistoryMessage: { fontSize: 11, fontWeight: '500' },
-  uploadRetryBtn: {
-    alignSelf: 'flex-start',
-    borderWidth: StyleSheet.hairlineWidth,
-    borderRadius: 999,
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-  },
-  uploadRetryText: { fontSize: 11, fontWeight: '800' },
   searchScopeRow: { flexDirection: 'row', gap: 8 },
   searchHintsBlock: { gap: 8 },
   searchHintsTitle: { fontSize: 13, fontWeight: '800' },
@@ -1410,11 +1422,6 @@ const styles = StyleSheet.create({
   },
   error: { borderRadius: 7, padding: 10, marginBottom: 10, marginHorizontal: 16 },
   loadingMore: { textAlign: 'center', paddingVertical: 14, fontWeight: '700' },
-  emptyBusy: { paddingVertical: 48, alignItems: 'center', gap: 12 },
-  emptyBusyText: { fontSize: 14, fontWeight: '600' },
-  emptyWrap: { paddingHorizontal: 12, paddingVertical: 32, alignItems: 'center' },
-  emptyTitle: { fontSize: 18, fontWeight: '800', textAlign: 'center', marginBottom: 8 },
-  emptyBody: { fontSize: 14, fontWeight: '500', textAlign: 'center', lineHeight: 20 },
   searchModalRoot: { flex: 1 },
   searchModalTop: {
     minHeight: 56,

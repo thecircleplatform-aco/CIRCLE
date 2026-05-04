@@ -10,10 +10,11 @@ import {
   UserPlus,
   Video,
 } from 'lucide-react-native';
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
+  FlatList,
   Image,
   Modal,
   Platform,
@@ -22,10 +23,19 @@ import {
   StyleSheet,
   Text,
   View,
+  type ViewToken,
 } from 'react-native';
 import { io, type Socket } from 'socket.io-client';
 
+import DropCard from './drops/DropCard';
+import DropEditTextModal from './drops/DropEditTextModal';
+import { TranslationPanel } from './TranslationPanel';
 import { UserProfileOverflowMenu } from './UserProfileOverflowMenu';
+
+/** Lazy break require cycle: UserProfileModal → UserProfileBody → (was) UserProfileModal. */
+const UserProfileModalLazy = React.lazy(() =>
+  import('./UserProfileModal').then((mod) => ({ default: mod.UserProfileModal }))
+);
 
 import {
   blockUserApi,
@@ -40,9 +50,17 @@ import {
   type ProfileFollowUser,
   type PublicUserProfile,
 } from '../lib/circleSpacesApi';
-import { hasRealtimeVoiceWorkerUrl } from '../lib/realtimeVoiceApi';
 import { circleApiBaseUrl } from '../lib/circleApiEnv';
-import { mapDropPost, setCircleCreatorApi, type DropPost } from '../lib/dropsApi';
+import {
+  deleteDropApi,
+  editDropApi,
+  joinCircleFromDropApi,
+  mapDropPost,
+  setCircleCreatorApi,
+  toggleDropLikeApi,
+  toggleDropSaveApi,
+  type DropPost,
+} from '../lib/dropsApi';
 import {
   getDmAutoDeletePref,
   getDisableSharingPref,
@@ -54,6 +72,11 @@ import { avatarStyleForGender } from '../lib/userGender';
 import { presenceFromActivity } from '../lib/userPresence';
 import { useChatListPreferencesStore } from '../hooks/useChatListPreferencesStore';
 import { ensureSession } from '../lib/circleSession';
+import { SAVED_DROPS_PATH } from '../lib/chatRoute';
+import { translateText } from '../lib/translateApi';
+import { useAppUiLocale } from '../contexts/AppUiLocaleContext';
+import { useShellTheme } from '../contexts/ShellThemeContext';
+import RepliesScreen from '../screens/RepliesScreen';
 
 export type UserProfileBodyProps = {
   sessionUserId: string | null;
@@ -64,7 +87,7 @@ export type UserProfileBodyProps = {
   onToggleTheme?: () => void;
   onOpenDirectMessage?: (peerUserId: string) => void;
   onAfterOpenDm?: () => void;
-  onInviteVoiceCall?: (ctx: { peerUserId: string; displayName: string }) => void;
+  onInviteVoiceCall?: (ctx: { peerUserId: string; displayName: string; kind?: 'audio' | 'video' }) => void;
   /** Opens full-screen share page with profile URL + QR (web updates URL when provided). */
   onOpenAccountShare?: (userId: string) => void;
   /** Dedicated in-app report flow (full screen). */
@@ -75,46 +98,6 @@ export type UserProfileBodyProps = {
 
 function asDropRow(raw: unknown): Record<string, unknown> {
   return raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
-}
-
-/** Image / poster URL for profile strip (column + payload fallbacks). */
-function profileDropPosterUri(post: DropPost): string {
-  const direct = post.imageUrl?.trim();
-  if (direct) return direct;
-  const p = post.payload;
-  if (!p || typeof p !== 'object') return '';
-  const rec = p as Record<string, unknown>;
-  const scalarKeys = [
-    'thumbnailUrl',
-    'posterUrl',
-    'previewUrl',
-    'coverUrl',
-    'thumbUrl',
-    'heroImage',
-    'ogImage',
-    'imageUrl',
-  ] as const;
-  for (const k of scalarKeys) {
-    const v = rec[k];
-    if (typeof v === 'string' && v.trim()) return v.trim();
-  }
-  const urls = rec.imageUrls;
-  if (Array.isArray(urls)) {
-    for (const u of urls) {
-      if (typeof u === 'string' && u.trim()) return u.trim();
-    }
-  }
-  const imgs = rec.images;
-  if (Array.isArray(imgs)) {
-    for (const u of imgs) {
-      if (typeof u === 'string' && u.trim()) return u.trim();
-      if (u && typeof u === 'object' && typeof (u as { url?: unknown }).url === 'string') {
-        const s = String((u as { url: string }).url).trim();
-        if (s) return s;
-      }
-    }
-  }
-  return '';
 }
 
 /** Avatar diameter in the profile hero (kept moderate for dense, professional layout). */
@@ -155,6 +138,31 @@ export function UserProfileBody({
   const [followRows, setFollowRows] = useState<ProfileFollowUser[]>([]);
   const [followsLoading, setFollowsLoading] = useState(false);
   const [followsErr, setFollowsErr] = useState<string | null>(null);
+  const [viewerDisplayName, setViewerDisplayName] = useState('');
+  const [viewerAvatarUrl, setViewerAvatarUrl] = useState<string | null>(null);
+  const [profileDropPosts, setProfileDropPosts] = useState<DropPost[]>([]);
+  const [visiblePostId, setVisiblePostId] = useState<string | null>(null);
+  const [repliesPost, setRepliesPost] = useState<DropPost | null>(null);
+  const [translationPanel, setTranslationPanel] = useState<{
+    originalText: string;
+    translatedText: string;
+    languageLabel: string;
+  } | null>(null);
+  const [webDropEdit, setWebDropEdit] = useState<{ postId: string; text: string } | null>(null);
+  const [nestedProfileUserId, setNestedProfileUserId] = useState<string | null>(null);
+
+  const { theme } = useShellTheme();
+  const { lang } = useAppUiLocale();
+  const isUiZh = lang === 'zh';
+  const viewabilityConfig = useRef({ itemVisiblePercentThreshold: 55 }).current;
+  const onProfileDropViewableItemsChanged = useCallback(
+    ({ viewableItems }: { viewableItems: ViewToken<DropPost>[] }) => {
+      const row = viewableItems.find((v) => v.isViewable);
+      if (row?.item?.id) setVisiblePostId(row.item.id);
+      else if (!viewableItems.some((v) => v.isViewable)) setVisiblePostId(null);
+    },
+    []
+  );
 
   type ProfileCircleUpdatedPayload = {
     actorUserId: string;
@@ -176,8 +184,9 @@ export function UserProfileBody({
     targetUserId ? s.isMuted('private', `dm:${targetUserId}`) : false
   );
 
-  const bg = darkMode ? '#0f172a' : '#f5f5f5';
-  const surface = darkMode ? '#1e293b' : '#ffffff';
+  /** Match shell / Drops canvas so the feed is not a different color slab than the header. */
+  const bg = darkMode ? theme.bg : '#f5f5f5';
+  const surface = darkMode ? theme.surface2 : '#ffffff';
   const text = darkMode ? '#f8fafc' : '#0f172a';
   const muted = darkMode ? '#94a3b8' : '#64748b';
   const border = darkMode ? 'rgba(148, 163, 184, 0.22)' : 'rgba(0, 0, 0, 0.06)';
@@ -268,6 +277,37 @@ export function UserProfileBody({
       cancelled = true;
     };
   }, [sessionUserId, targetUserId]);
+
+  useEffect(() => {
+    setProfileDropPosts(
+      drops.map((raw) => mapDropPost(asDropRow(raw))).filter((p) => Boolean(p.id))
+    );
+  }, [drops]);
+
+  useEffect(() => {
+    if (!sessionUserId) {
+      setViewerDisplayName('');
+      setViewerAvatarUrl(null);
+      return;
+    }
+    let cancelled = false;
+    void (async () => {
+      try {
+        const s = await ensureSession();
+        if (cancelled) return;
+        setViewerDisplayName(s.displayName || (isUiZh ? 'Circle 用户' : 'Circle user'));
+        setViewerAvatarUrl(s.avatarUrl ?? null);
+      } catch {
+        if (!cancelled) {
+          setViewerDisplayName(isUiZh ? 'Circle 用户' : 'Circle user');
+          setViewerAvatarUrl(null);
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [sessionUserId, isUiZh]);
 
   useEffect(() => {
     if (!sessionUserId || !targetUserId) return;
@@ -487,23 +527,28 @@ export function UserProfileBody({
     })();
   }, [targetUserId, onOpenAccountShare, profile?.circleId]);
 
+  const startDmP2pFromProfile = useCallback(
+    (kind: 'audio' | 'video') => {
+      if (!onInviteVoiceCall || !targetUserId || !profile || profile.isSelf) {
+        Alert.alert(kind === 'video' ? 'Video' : 'Call', `${kind === 'video' ? 'Video' : 'Voice'} calls are not available here.`);
+        return;
+      }
+      onInviteVoiceCall({
+        peerUserId: targetUserId,
+        displayName: profile.displayName || 'Circle member',
+        kind,
+      });
+    },
+    [onInviteVoiceCall, targetUserId, profile]
+  );
+
   const onCall = useCallback(() => {
     if (!onInviteVoiceCall || !targetUserId || !profile || profile.isSelf) {
       Alert.alert('Call', 'Voice calls are not available here.');
       return;
     }
-    if (!hasRealtimeVoiceWorkerUrl()) {
-      Alert.alert(
-        'Voice calls',
-        'Live voice uses WebRTC via your Cloudflare Worker. Add EXPO_PUBLIC_REALTIME_VOICE_WORKER_URL to client/.env (see client/.env.example), restart Expo, and use a dev build on device for best results.'
-      );
-      return;
-    }
-    onInviteVoiceCall({
-      peerUserId: targetUserId,
-      displayName: profile.displayName || 'Circle member',
-    });
-  }, [onInviteVoiceCall, targetUserId, profile]);
+    startDmP2pFromProfile('audio');
+  }, [onInviteVoiceCall, targetUserId, profile, startDmP2pFromProfile]);
 
   const openFollows = useCallback((mode: 'following' | 'followers') => {
     setFollowsMode(mode);
@@ -688,144 +733,11 @@ export function UserProfileBody({
   }, []);
 
   const presence = profile ? presenceFromActivity(profile.activity, Date.now()) : { online: false, label: null as string | null };
+  const dropsSurfaceBg = theme.dropCardBg || theme.bg;
+  const prefZh = (profile?.preferredLanguage || '').toLowerCase().startsWith('zh');
 
-  const renderPostedDrops = () => {
-    const zh = (profile?.preferredLanguage || '').toLowerCase().startsWith('zh');
-    if (dropsLoading) {
-      return (
-        <View style={styles.mediaStripPad}>
-          <ActivityIndicator color={accentText} />
-          <Text style={[styles.mediaStripStatus, { color: muted }]}>{zh ? '加载动态中…' : 'Loading drops…'}</Text>
-        </View>
-      );
-    }
-    if (dropsError) {
-      return (
-        <View style={styles.mediaStripPad}>
-          <Text style={[styles.mediaStripStatus, { color: muted }]}>{dropsError}</Text>
-        </View>
-      );
-    }
-    const posts = drops
-      .map((raw) => mapDropPost(asDropRow(raw)))
-      .filter((p) => Boolean(p.id));
-    if (!posts.length) {
-      const emptyLabel = profile?.isSelf
-        ? zh
-          ? '你还没有发布过动态。'
-          : "You haven't posted any drops yet."
-        : zh
-          ? '暂无可见动态。'
-          : 'No drops to show yet.';
-      return (
-        <View style={styles.mediaStripPad}>
-          <Text style={[styles.mediaStripStatus, { color: muted }]}>{emptyLabel}</Text>
-        </View>
-      );
-    }
-    return (
-      <ScrollView
-        horizontal
-        showsHorizontalScrollIndicator={false}
-        contentContainerStyle={styles.mediaStripInner}
-      >
-        {posts.map((post) => {
-          const posterUri = profileDropPosterUri(post);
-          const videoUrl = post.videoUrl?.trim() || '';
-          const body = (post.text || post.originalText || '').trim();
-          const circleTitle = post.circleTitle?.trim() || '';
-          const postType = post.postType || 'text';
-
-          const textPreview = (() => {
-            if (body) return body.length > 140 ? `${body.slice(0, 139)}…` : body;
-            if (postType === 'poll') return zh ? '投票' : 'Poll';
-            if (postType === 'link') return zh ? '链接' : 'Link';
-            if (postType === 'carousel') return zh ? '图片集' : 'Photos';
-            if (postType === 'video') return zh ? '视频动态' : 'Video';
-            if (postType === 'question') return zh ? '提问' : 'Question';
-            return zh ? '动态' : 'Drop';
-          })();
-
-          return (
-            <View key={post.id} style={[styles.mediaThumbWrap, { borderColor: border, backgroundColor: surface }]}>
-              {posterUri ? (
-                <View style={styles.mediaThumb}>
-                  <Image source={{ uri: posterUri }} style={StyleSheet.absoluteFillObject} resizeMode="cover" />
-                  {videoUrl ? (
-                    <View style={styles.videoThumbOverlay} pointerEvents="none">
-                      <Video color="#ffffff" size={22} strokeWidth={2.2} />
-                    </View>
-                  ) : null}
-                </View>
-              ) : videoUrl ? (
-                <View
-                  style={[
-                    styles.mediaThumb,
-                    styles.dropTextThumb,
-                    { backgroundColor: darkMode ? '#1e293b' : '#f1f5f9' },
-                  ]}
-                >
-                  <View style={styles.videoStripBadge} pointerEvents="none">
-                    <Video color={accentText} size={16} strokeWidth={2.2} />
-                  </View>
-                  <Text style={[styles.dropThumbText, { color: text }]} numberOfLines={4}>
-                    {textPreview}
-                  </Text>
-                  {circleTitle ? (
-                    <Text style={[styles.dropThumbCircle, { color: muted }]} numberOfLines={1}>
-                      {circleTitle}
-                    </Text>
-                  ) : null}
-                </View>
-              ) : (
-                <View
-                  style={[
-                    styles.mediaThumb,
-                    styles.dropTextThumb,
-                    { backgroundColor: darkMode ? '#1e293b' : '#f1f5f9' },
-                  ]}
-                >
-                  <Text style={[styles.dropThumbText, { color: text }]} numberOfLines={4}>
-                    {textPreview}
-                  </Text>
-                  {circleTitle ? (
-                    <Text style={[styles.dropThumbCircle, { color: muted }]} numberOfLines={1}>
-                      {circleTitle}
-                    </Text>
-                  ) : null}
-                </View>
-              )}
-            </View>
-          );
-        })}
-      </ScrollView>
-    );
-  };
-
-  return (
-    <>
-    <ScrollView
-      style={styles.scrollFlex}
-      keyboardShouldPersistTaps="handled"
-      contentContainerStyle={[styles.scrollBody, { backgroundColor: bg }]}
-      showsVerticalScrollIndicator={false}
-    >
-      {loading ? (
-        <View style={styles.centerPad}>
-          <ActivityIndicator size="large" color={accentText} />
-          <Text style={[styles.muted, { color: muted, marginTop: 12 }]}>Loading profile…</Text>
-        </View>
-      ) : err ? (
-        <View style={styles.centerPad}>
-          <Text
-            style={[styles.errorText, { color: darkMode ? '#fecaca' : '#b91c1c' }]}
-            selectable
-          >
-            {err === 'not_found' ? 'This profile is hidden or not available.' : err}
-          </Text>
-        </View>
-      ) : profile ? (
-        <View style={styles.content}>
+  const profileListHeader = profile ? (
+        <View style={[styles.content, { backgroundColor: dropsSurfaceBg }]}>
           <View style={styles.hero}>
             <View style={styles.coverBleed}>
               {profile.bannerUrl?.trim() ? (
@@ -1029,7 +941,9 @@ export function UserProfileBody({
               </Pressable>
               <View style={[styles.actionBarVsep, { backgroundColor: border }]} />
               <Pressable
-                onPress={() => Alert.alert('Video', 'Coming soon.')}
+                onPress={() => {
+                  startDmP2pFromProfile('video');
+                }}
                 style={({ pressed }) => [styles.actionBarCell, { opacity: pressed ? 0.88 : 1 }]}
               >
                 <Video size={18} color={iconStroke} strokeWidth={2} />
@@ -1038,26 +952,238 @@ export function UserProfileBody({
             </View>
           ) : null}
 
-          <View style={styles.sharedSection}>
+          <View style={[styles.sharedSection, { borderBottomColor: theme.borderSubtle }]}>
             <View style={[styles.sharedPill, { backgroundColor: accentSoft }]}>
               <Text style={[styles.sharedPillText, { color: accentText }]}>Drops</Text>
             </View>
-            {renderPostedDrops()}
           </View>
-
-          {!profile.isSelf && !overflowMenuOpenRef ? (
-            <Pressable
-              onPress={() => openPeerOverflow()}
-              style={({ pressed }) => [styles.inlineMore, { opacity: pressed ? 0.75 : 1 }]}
-            >
-              <MoreHorizontal size={22} color={muted} strokeWidth={2} />
-              <Text style={[styles.inlineMoreText, { color: muted }]}>More options</Text>
-            </Pressable>
-          ) : null}
         </View>
+  ) : null;
+
+  return (
+    <>
+      {loading ? (
+        <ScrollView
+          style={styles.scrollFlex}
+          keyboardShouldPersistTaps="handled"
+          contentContainerStyle={[styles.scrollBody, { backgroundColor: bg }]}
+          showsVerticalScrollIndicator={false}
+        >
+          <View style={styles.centerPad}>
+            <ActivityIndicator size="large" color={accentText} />
+            <Text style={[styles.muted, { color: muted, marginTop: 12 }]}>Loading profile…</Text>
+          </View>
+        </ScrollView>
+      ) : err ? (
+        <ScrollView
+          style={styles.scrollFlex}
+          keyboardShouldPersistTaps="handled"
+          contentContainerStyle={[styles.scrollBody, { backgroundColor: bg }]}
+          showsVerticalScrollIndicator={false}
+        >
+          <View style={styles.centerPad}>
+            <Text
+              style={[styles.errorText, { color: darkMode ? '#fecaca' : '#b91c1c' }]}
+              selectable
+            >
+              {err === 'not_found' ? 'This profile is hidden or not available.' : err}
+            </Text>
+          </View>
+        </ScrollView>
+      ) : profile ? (
+        <FlatList
+          style={[styles.scrollFlex, { backgroundColor: dropsSurfaceBg }]}
+          data={profileDropPosts}
+          keyExtractor={(item) => item.id}
+          keyboardShouldPersistTaps="handled"
+          contentContainerStyle={[
+            styles.scrollBody,
+            styles.profileFeedContent,
+            { backgroundColor: dropsSurfaceBg, paddingHorizontal: 0, flexGrow: 1 },
+          ]}
+          showsVerticalScrollIndicator={false}
+          scrollEventThrottle={16}
+          viewabilityConfig={viewabilityConfig}
+          onViewableItemsChanged={onProfileDropViewableItemsChanged}
+          ListHeaderComponent={profileListHeader}
+          ListFooterComponent={
+            !profile.isSelf && !overflowMenuOpenRef ? (
+              <View style={[styles.content, { backgroundColor: dropsSurfaceBg }]}>
+                <Pressable
+                  onPress={() => openPeerOverflow()}
+                  style={({ pressed }) => [styles.inlineMore, { opacity: pressed ? 0.75 : 1 }]}
+                >
+                  <MoreHorizontal size={22} color={muted} strokeWidth={2} />
+                  <Text style={[styles.inlineMoreText, { color: muted }]}>More options</Text>
+                </Pressable>
+              </View>
+            ) : null
+          }
+          ListEmptyComponent={
+            <View style={[styles.profileDropsEmptyWrap, { backgroundColor: dropsSurfaceBg }]}>
+              {dropsLoading ? (
+                <View style={styles.profileDropsEmptyInner}>
+                  <ActivityIndicator size="large" color={theme.accent} />
+                  <Text style={[styles.profileDropsEmptyBody, { color: theme.textMuted }]}>
+                    {prefZh ? '加载动态中…' : 'Loading drops…'}
+                  </Text>
+                </View>
+              ) : dropsError ? (
+                <Text style={[styles.profileDropsEmptyBody, { color: theme.textMuted }]}>{dropsError}</Text>
+              ) : (
+                <View style={styles.profileDropsEmptyInner}>
+                  <Text style={[styles.profileDropsEmptyTitle, { color: theme.text }]}>
+                    {prefZh ? '这里还没有内容' : 'Nothing here yet'}
+                  </Text>
+                  <Text style={[styles.profileDropsEmptySub, { color: theme.textMuted }]}>
+                    {profile.isSelf
+                      ? prefZh
+                        ? '你还没有发布过动态。'
+                        : "You haven't posted any drops yet."
+                      : prefZh
+                        ? '暂无可见动态。'
+                        : 'No drops to show yet.'}
+                  </Text>
+                </View>
+              )}
+            </View>
+          }
+          renderItem={({ item }) => (
+            <DropCard
+              item={item}
+              viewerUserId={sessionUserId}
+              viewerDisplayName={viewerDisplayName}
+              viewerAvatarUrl={viewerAvatarUrl}
+              isMediaActive={visiblePostId === item.id}
+              onLike={async (postId) => {
+                if (!sessionUserId) return;
+                const liked = await toggleDropLikeApi(sessionUserId, postId);
+                setProfileDropPosts((prev) =>
+                  prev.map((p) =>
+                    p.id === postId
+                      ? { ...p, likedByMe: liked, likeCount: Math.max(0, p.likeCount + (liked ? 1 : -1)) }
+                      : p
+                  )
+                );
+              }}
+              onSave={async (postId) => {
+                if (!sessionUserId) return;
+                const saved = await toggleDropSaveApi(sessionUserId, postId);
+                setProfileDropPosts((prev) => prev.map((p) => (p.id === postId ? { ...p, savedByMe: saved } : p)));
+                if (saved) {
+                  Alert.alert(
+                    isUiZh ? '已保存动态' : 'Drop saved',
+                    isUiZh ? '已添加到已保存动态。' : 'Added to Saved Drops.',
+                    [
+                      { text: isUiZh ? '关闭' : 'Close', style: 'cancel' },
+                      {
+                        text: isUiZh ? '查看已保存' : 'View saved',
+                        onPress: () => {
+                          if (Platform.OS === 'web' && typeof window !== 'undefined') {
+                            window.history.pushState({}, '', SAVED_DROPS_PATH);
+                            window.dispatchEvent(new PopStateEvent('popstate'));
+                          }
+                        },
+                      },
+                    ]
+                  );
+                }
+              }}
+              onFollowRequest={async (authorUserId) => {
+                if (!sessionUserId) return false;
+                const row = profileDropPosts.find((p) => p.authorUserId === authorUserId);
+                const nextCircled = !(row?.authorCircledByMe ?? row?.authorFollowedByMe);
+                return setCircleCreatorApi(sessionUserId, authorUserId, nextCircled);
+              }}
+              onFollowChange={(authorUserId, following) => {
+                setProfileDropPosts((prev) =>
+                  prev.map((p) =>
+                    p.authorUserId === authorUserId
+                      ? { ...p, authorFollowedByMe: following, authorCircledByMe: following }
+                      : p
+                  )
+                );
+              }}
+              onOpenReplies={(post) => setRepliesPost(post)}
+              onCommentPosted={(postId) => {
+                setProfileDropPosts((prev) =>
+                  prev.map((p) => (p.id === postId ? { ...p, replyCount: p.replyCount + 1 } : p))
+                );
+              }}
+              onEdit={async (postId, currentText) => {
+                if (!sessionUserId) return;
+                if (Platform.OS !== 'web' || typeof window === 'undefined') {
+                  Alert.alert(
+                    isUiZh ? '暂不支持' : 'Not supported yet',
+                    isUiZh ? '当前平台请使用网页版编辑动态。' : 'Please edit this post from web for now.'
+                  );
+                  return;
+                }
+                setWebDropEdit({ postId, text: currentText || '' });
+              }}
+              onDelete={(postId) => {
+                if (!sessionUserId) return;
+                if (Platform.OS === 'web' && typeof window !== 'undefined') {
+                  const ok = window.confirm(
+                    isUiZh ? '删除后无法恢复，确定删除吗？' : 'This cannot be undone. Delete this post?'
+                  );
+                  if (!ok) return;
+                  void (async () => {
+                    try {
+                      await deleteDropApi(sessionUserId, postId);
+                      setProfileDropPosts((prev) => prev.filter((p) => p.id !== postId));
+                    } catch (e) {
+                      const msg = e instanceof Error ? e.message : String(e);
+                      window.alert(`${isUiZh ? '删除失败' : 'Delete failed'}\n\n${msg}`);
+                    }
+                  })();
+                  return;
+                }
+                Alert.alert(
+                  isUiZh ? '删除动态' : 'Delete post',
+                  isUiZh ? '删除后无法恢复，确定删除吗？' : 'This cannot be undone. Delete this post?',
+                  [
+                    { text: isUiZh ? '取消' : 'Cancel', style: 'cancel' },
+                    {
+                      text: isUiZh ? '删除' : 'Delete',
+                      style: 'destructive',
+                      onPress: () => {
+                        void (async () => {
+                          try {
+                            await deleteDropApi(sessionUserId, postId);
+                            setProfileDropPosts((prev) => prev.filter((p) => p.id !== postId));
+                          } catch (e) {
+                            Alert.alert(isUiZh ? '删除失败' : 'Delete failed', e instanceof Error ? e.message : String(e));
+                          }
+                        })();
+                      },
+                    },
+                  ]
+                );
+              }}
+              onJoinCircle={async (postId, circleId) => {
+                if (!sessionUserId) return;
+                await joinCircleFromDropApi(sessionUserId, postId, circleId);
+                Alert.alert(isUiZh ? '已加入' : 'Joined', isUiZh ? '你已从动态加入该圈子。' : 'You joined this Circle from Drops.');
+              }}
+              onTranslate={async (_postId, text) => {
+                if (!sessionUserId) return;
+                const out = await translateText(sessionUserId, text, 'en');
+                setTranslationPanel({
+                  originalText: text,
+                  translatedText: out.translatedText,
+                  languageLabel: isUiZh ? '中文' : 'English',
+                });
+              }}
+              onOpenCreator={(authorUserId) => {
+                if (authorUserId === targetUserId) return;
+                setNestedProfileUserId(authorUserId);
+              }}
+            />
+          )}
+        />
       ) : null}
-    </ScrollView>
-    {!profile?.isSelf ? (
+      {!profile?.isSelf ? (
       <UserProfileOverflowMenu
         visible={overflowMenuVisible}
         darkMode={darkMode}
@@ -1072,7 +1198,76 @@ export function UserProfileBody({
         onAddToHomeScreen={() => handleAddToHome()}
         onReportUser={() => openReportFlow()}
       />
-    ) : null}
+      ) : null}
+      <Modal visible={!!repliesPost} animationType="slide" onRequestClose={() => setRepliesPost(null)}>
+        {repliesPost && sessionUserId ? (
+          <RepliesScreen
+            postId={repliesPost.id}
+            targetUsername={repliesPost.authorName.replace(/\s+/g, '_').toLowerCase()}
+            userId={sessionUserId}
+            viewerAvatarUrl={viewerAvatarUrl}
+            viewerDisplayName={viewerDisplayName}
+            onClose={() => setRepliesPost(null)}
+            onReplied={() => {
+              setProfileDropPosts((prev) =>
+                prev.map((p) => (p.id === repliesPost.id ? { ...p, replyCount: p.replyCount + 1 } : p))
+              );
+            }}
+          />
+        ) : null}
+      </Modal>
+      <TranslationPanel
+        visible={!!translationPanel}
+        originalText={translationPanel?.originalText || ''}
+        translatedText={translationPanel?.translatedText || ''}
+        languageLabel={translationPanel?.languageLabel || (isUiZh ? '中文' : 'English')}
+        onClose={() => setTranslationPanel(null)}
+      />
+      <DropEditTextModal
+        visible={webDropEdit !== null}
+        initialText={webDropEdit?.text ?? ''}
+        title={isUiZh ? '编辑动态内容' : 'Edit your drop'}
+        saveLabel={isUiZh ? '保存' : 'Save'}
+        cancelLabel={isUiZh ? '取消' : 'Cancel'}
+        emptyError={isUiZh ? '无法保存：内容不能为空。' : 'Unable to save: post text cannot be empty.'}
+        onClose={() => setWebDropEdit(null)}
+        onSave={async (trimmed) => {
+          if (!webDropEdit || !sessionUserId) return;
+          try {
+            await editDropApi(sessionUserId, webDropEdit.postId, trimmed);
+            const pid = webDropEdit.postId;
+            setProfileDropPosts((prev) =>
+              prev.map((p) => (p.id === pid ? { ...p, text: trimmed, originalText: trimmed } : p))
+            );
+          } catch (e) {
+            const msg = e instanceof Error ? e.message : String(e);
+            window.alert(`${isUiZh ? '编辑失败' : 'Edit failed'}\n\n${msg}`);
+            throw e;
+          }
+        }}
+      />
+      {nestedProfileUserId ? (
+        <React.Suspense fallback={null}>
+          <UserProfileModalLazy
+            visible
+            sessionUserId={sessionUserId}
+            targetUserId={nestedProfileUserId}
+            darkMode={darkMode}
+            onClose={() => setNestedProfileUserId(null)}
+            onOpenDirectMessage={
+              onOpenDirectMessage
+                ? (peerUserId) => {
+                    onOpenDirectMessage(peerUserId);
+                    setNestedProfileUserId(null);
+                  }
+                : undefined
+            }
+            onOpenAccountShare={onOpenAccountShare}
+            onOpenReportUser={onOpenReportUser}
+            onOpenEditContact={onOpenEditContact}
+          />
+        </React.Suspense>
+      ) : null}
     <Modal visible={followsOpen} transparent animationType="fade" onRequestClose={() => setFollowsOpen(false)}>
       <View style={styles.followsModalRoot}>
         <Pressable
@@ -1183,7 +1378,7 @@ const styles = StyleSheet.create({
   },
   content: {
     paddingHorizontal: 16,
-    paddingTop: 4,
+    paddingTop: 12,
   },
   centerPad: {
     paddingVertical: 48,
@@ -1203,7 +1398,7 @@ const styles = StyleSheet.create({
   },
   hero: {
     alignItems: 'center',
-    paddingBottom: 16,
+    paddingBottom: 20,
     ...Platform.select({
       web: { overflow: 'visible' } as const,
       default: {},
@@ -1493,71 +1688,52 @@ const styles = StyleSheet.create({
     letterSpacing: 0.15,
   },
   sharedSection: {
-    marginTop: 8,
-    marginBottom: 8,
+    marginTop: 10,
+    marginBottom: 0,
+    paddingBottom: 14,
+    borderBottomWidth: StyleSheet.hairlineWidth,
   },
   sharedPill: {
     alignSelf: 'center',
     paddingHorizontal: 18,
     paddingVertical: 8,
     borderRadius: 999,
-    marginBottom: 12,
+    marginBottom: 6,
+  },
+  profileFeedContent: {
+    paddingBottom: 56,
   },
   sharedPillText: {
     fontSize: 14,
     fontWeight: '800',
   },
-  mediaStripPad: {
-    paddingVertical: 20,
+  profileDropsEmptyWrap: {
     paddingHorizontal: 12,
+    paddingVertical: 28,
     alignItems: 'center',
   },
-  mediaStripStatus: {
-    marginTop: 10,
+  profileDropsEmptyInner: {
+    alignItems: 'center',
+    gap: 12,
+    maxWidth: 340,
+  },
+  profileDropsEmptyTitle: {
+    fontSize: 18,
+    fontWeight: '800',
+    textAlign: 'center',
+    marginBottom: 8,
+  },
+  profileDropsEmptySub: {
+    fontSize: 14,
+    fontWeight: '500',
+    textAlign: 'center',
+    lineHeight: 20,
+  },
+  profileDropsEmptyBody: {
     fontSize: 14,
     fontWeight: '600',
     textAlign: 'center',
     lineHeight: 20,
-  },
-  mediaStripInner: {
-    gap: 10,
-    paddingBottom: 4,
-  },
-  mediaThumbWrap: {
-    borderRadius: 8,
-    borderWidth: StyleSheet.hairlineWidth,
-    overflow: 'hidden',
-  },
-  mediaThumb: {
-    width: 88,
-    height: 96,
-    position: 'relative',
-    overflow: 'hidden',
-  },
-  videoThumbOverlay: {
-    ...StyleSheet.absoluteFillObject,
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: 'rgba(15, 23, 42, 0.35)',
-  },
-  dropTextThumb: {
-    paddingHorizontal: 8,
-    paddingVertical: 8,
-    justifyContent: 'flex-start',
-  },
-  dropThumbText: {
-    fontSize: 12,
-    fontWeight: '600',
-    lineHeight: 16,
-  },
-  dropThumbCircle: {
-    marginTop: 6,
-    fontSize: 10,
-    fontWeight: '600',
-  },
-  dropThumbMeta: {
-    fontSize: 10,
-    fontWeight: '700',
   },
   inlineMore: {
     flexDirection: 'row',

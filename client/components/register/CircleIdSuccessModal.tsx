@@ -1,6 +1,6 @@
 import * as Clipboard from 'expo-clipboard';
 import { Check, Copy } from 'lucide-react-native';
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   Alert,
   Modal,
@@ -10,8 +10,10 @@ import {
   Text,
   View,
 } from 'react-native';
+import { useShellTheme } from '../../contexts/ShellThemeContext';
 import { resendVerificationEmail } from '../../lib/authApi';
 import { loadStoredAuth } from '../../lib/circleSession';
+import type { ShellTheme } from '../../lib/shellTheme';
 
 type Props = {
   visible: boolean;
@@ -21,6 +23,8 @@ type Props = {
 };
 
 export function CircleIdSuccessModal({ visible, circleId, displayName, onContinue }: Props) {
+  const { theme } = useShellTheme();
+  const styles = useMemo(() => makeStyles(theme), [theme]);
   const [copied, setCopied] = useState(false);
   const [resending, setResending] = useState(false);
 
@@ -77,7 +81,7 @@ export function CircleIdSuccessModal({ visible, circleId, displayName, onContinu
               <Text style={styles.copyBtnText}>Copied</Text>
             ) : (
               <>
-                <Copy color="#e0e7ff" size={18} />
+                <Copy color={theme.accentFg} size={18} />
                 <Text style={[styles.copyBtnText, { marginLeft: 8 }]}>Copy Circle ID</Text>
               </>
             )}
@@ -98,124 +102,130 @@ export function CircleIdSuccessModal({ visible, circleId, displayName, onContinu
   );
 }
 
-const styles = StyleSheet.create({
-  backdrop: {
-    flex: 1,
-    backgroundColor: 'rgba(15, 23, 42, 0.55)',
-    justifyContent: 'center',
-    padding: 20,
-  },
-  sheet: {
-    maxWidth: 400,
-    width: '100%',
-    alignSelf: 'center',
-    backgroundColor: '#fff',
-    borderRadius: 12,
-    padding: 26,
-    alignItems: 'center',
-    ...Platform.select({
-      web: {
-        boxShadow: '0 32px 90px rgba(0,0,0,0.35)',
-      },
-      default: {
-        shadowColor: '#000',
-        shadowOpacity: 0.25,
-        shadowRadius: 24,
-        elevation: 16,
-      },
-    }),
-  },
-  checkWrap: {
-    width: 72,
-    height: 72,
-    borderRadius: 12,
-    backgroundColor: '#22c55e',
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginBottom: 18,
-  },
-  title: {
-    fontSize: 22,
-    fontWeight: '800',
-    color: '#0f172a',
-    textAlign: 'center',
-    letterSpacing: -0.3,
-  },
-  sub: {
-    marginTop: 10,
-    fontSize: 14,
-    color: '#64748b',
-    textAlign: 'center',
-    lineHeight: 21,
-    fontWeight: '500',
-  },
-  idLabel: {
-    marginTop: 22,
-    fontSize: 12,
-    fontWeight: '700',
-    color: '#64748b',
-    letterSpacing: 1.2,
-    textTransform: 'uppercase',
-  },
-  idBox: {
-    marginTop: 10,
-    backgroundColor: '#f1f5f9',
-    borderRadius: 8,
-    paddingVertical: 14,
-    paddingHorizontal: 18,
-    borderWidth: 1,
-    borderColor: 'rgba(99, 102, 241, 0.25)',
-  },
-  idText: {
-    fontSize: 22,
-    fontWeight: '800',
-    letterSpacing: 2.4,
-    color: '#312e81',
-    fontVariant: ['tabular-nums'],
-  },
-  idHint: {
-    marginTop: 10,
-    fontSize: 12,
-    color: '#94a3b8',
-    textAlign: 'center',
-    fontWeight: '500',
-  },
-  copyBtn: {
-    marginTop: 16,
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingVertical: 12,
-    paddingHorizontal: 20,
-    borderRadius: 8,
-    backgroundColor: '#5E5CE6',
-  },
-  copyBtnText: {
-    color: '#fff',
-    fontWeight: '700',
-    fontSize: 15,
-  },
-  continueBtn: {
-    marginTop: 14,
-    paddingVertical: 14,
-    width: '100%',
-    alignItems: 'center',
-  },
-  continueText: {
-    color: '#5E5CE6',
-    fontWeight: '800',
-    fontSize: 16,
-  },
-  resendWrap: {
-    marginTop: 8,
-    paddingVertical: 10,
-    minHeight: 36,
-    justifyContent: 'center',
-  },
-  resendText: {
-    color: '#64748b',
-    fontSize: 13,
-    fontWeight: '600',
-    textAlign: 'center',
-    textDecorationLine: 'underline',
-  },
-});
+function makeStyles(theme: ShellTheme) {
+  const idBorder = theme.mode === 'dark' ? 'rgba(56, 189, 248, 0.35)' : 'rgba(34, 158, 217, 0.28)';
+  const idText = theme.mode === 'dark' ? '#e0f2fe' : '#075985';
+  return StyleSheet.create({
+    backdrop: {
+      flex: 1,
+      backgroundColor: theme.mode === 'dark' ? 'rgba(0, 0, 0, 0.65)' : 'rgba(15, 23, 42, 0.45)',
+      justifyContent: 'center',
+      padding: 20,
+    },
+    sheet: {
+      maxWidth: 400,
+      width: '100%',
+      alignSelf: 'center',
+      backgroundColor: theme.surface,
+      borderRadius: 16,
+      padding: 26,
+      alignItems: 'center',
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: theme.border,
+      ...Platform.select({
+        web: {
+          boxShadow: '0 24px 64px rgba(15, 23, 42, 0.12)',
+        },
+        default: {
+          shadowColor: '#0f172a',
+          shadowOpacity: 0.12,
+          shadowRadius: 20,
+          elevation: 12,
+        },
+      }),
+    },
+    checkWrap: {
+      width: 72,
+      height: 72,
+      borderRadius: 14,
+      backgroundColor: theme.securityPositive,
+      alignItems: 'center',
+      justifyContent: 'center',
+      marginBottom: 18,
+    },
+    title: {
+      fontSize: 22,
+      fontWeight: '800',
+      color: theme.text,
+      textAlign: 'center',
+      letterSpacing: -0.3,
+    },
+    sub: {
+      marginTop: 10,
+      fontSize: 14,
+      color: theme.textSecondary,
+      textAlign: 'center',
+      lineHeight: 21,
+      fontWeight: '500',
+    },
+    idLabel: {
+      marginTop: 22,
+      fontSize: 12,
+      fontWeight: '700',
+      color: theme.textMuted,
+      letterSpacing: 1.2,
+      textTransform: 'uppercase',
+    },
+    idBox: {
+      marginTop: 10,
+      backgroundColor: theme.inputBg,
+      borderRadius: 12,
+      paddingVertical: 14,
+      paddingHorizontal: 18,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: idBorder,
+    },
+    idText: {
+      fontSize: 22,
+      fontWeight: '800',
+      letterSpacing: 2.4,
+      color: idText,
+      fontVariant: ['tabular-nums'],
+    },
+    idHint: {
+      marginTop: 10,
+      fontSize: 12,
+      color: theme.textMuted,
+      textAlign: 'center',
+      fontWeight: '500',
+    },
+    copyBtn: {
+      marginTop: 16,
+      flexDirection: 'row',
+      alignItems: 'center',
+      paddingVertical: 12,
+      paddingHorizontal: 20,
+      borderRadius: 12,
+      backgroundColor: theme.accent,
+    },
+    copyBtnText: {
+      color: theme.accentFg,
+      fontWeight: '700',
+      fontSize: 15,
+    },
+    continueBtn: {
+      marginTop: 14,
+      paddingVertical: 14,
+      width: '100%',
+      alignItems: 'center',
+    },
+    continueText: {
+      color: theme.accent,
+      fontWeight: '800',
+      fontSize: 16,
+    },
+    resendWrap: {
+      marginTop: 8,
+      paddingVertical: 10,
+      minHeight: 36,
+      justifyContent: 'center',
+    },
+    resendText: {
+      color: theme.textSecondary,
+      fontSize: 13,
+      fontWeight: '600',
+      textAlign: 'center',
+      textDecorationLine: 'underline',
+    },
+  });
+}

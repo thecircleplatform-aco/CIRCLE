@@ -55,6 +55,7 @@ export default function PrivacySettingsScreen({
 }: Props) {
   const { mode, theme } = useShellTheme();
   const dark = mode === 'dark';
+  const switchThumbOn = dark ? '#e0f2fe' : '#f0f9ff';
   const rowStyle = [
     styles.row,
     { borderColor: theme.border, backgroundColor: theme.surface2 },
@@ -115,8 +116,8 @@ export default function PrivacySettingsScreen({
             value={value.readReceipts}
             onValueChange={onChangeReadReceipts}
             disabled={savingKey === 'readReceipts'}
-            thumbColor={value.readReceipts ? '#c7d2fe' : '#f8fafc'}
-            trackColor={{ false: '#cbd5e1', true: '#6366f1' }}
+            thumbColor={value.readReceipts ? switchThumbOn : '#f8fafc'}
+            trackColor={{ false: '#cbd5e1', true: theme.accent }}
           />
         </View>
         <View style={rowStyle}>

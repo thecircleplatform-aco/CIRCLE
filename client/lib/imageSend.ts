@@ -196,6 +196,25 @@ export async function compressAndUploadPickedImage(
   };
 }
 
+/** JPEG already produced (e.g. canvas/data URL on web); uploads without re-encoding when possible. */
+export async function uploadPreparedJpeg(
+  jpegUriOrDataUrl: string,
+  width: number,
+  height: number,
+  opts?: { progressLabel?: string }
+): Promise<PickedImageUpload> {
+  if (jpegUriOrDataUrl.startsWith('data:image')) {
+    const buf = await (await fetch(jpegUriOrDataUrl)).arrayBuffer();
+    const label = opts?.progressLabel ?? 'Uploading photo';
+    const { publicUrl } = await presignAndPut('image/jpeg', 'jpg', buf, {
+      progressLabel: label,
+      retry: () => uploadPreparedJpeg(jpegUriOrDataUrl, width, height, opts),
+    });
+    return { publicUrl, contentType: 'image/jpeg', width, height };
+  }
+  return compressAndUploadPickedImage(jpegUriOrDataUrl, width, height);
+}
+
 export async function pickImageFromLibrary(): Promise<PickedImageUpload | null> {
   const picked = await pickImageAsset('library');
   if (!picked) {

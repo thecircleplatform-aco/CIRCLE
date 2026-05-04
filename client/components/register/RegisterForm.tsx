@@ -398,24 +398,22 @@ function makeStyles(theme: ReturnType<typeof useShellTheme>['theme']) {
   return StyleSheet.create({
   card: {
     width: '100%',
-    maxWidth: 420,
-    alignSelf: 'center',
     backgroundColor: theme.surface,
-    borderRadius: 10,
+    borderRadius: 12,
     borderWidth: 1,
     borderColor: theme.border,
-    paddingHorizontal: 22,
-    paddingVertical: 26,
+    paddingHorizontal: 20,
+    paddingVertical: 22,
     ...Platform.select({
       web: {
-        boxShadow: '0 24px 90px rgba(0, 0, 0, 0.52)',
+        boxShadow: '0 4px 20px rgba(0, 0, 0, 0.15)',
       },
       default: {
         shadowColor: '#000',
-        shadowOpacity: 0.42,
-        shadowRadius: 28,
-        shadowOffset: { width: 0, height: 18 },
-        elevation: 10,
+        shadowOpacity: 0.08,
+        shadowRadius: 8,
+        shadowOffset: { width: 0, height: 2 },
+        elevation: 2,
       },
     }),
   },

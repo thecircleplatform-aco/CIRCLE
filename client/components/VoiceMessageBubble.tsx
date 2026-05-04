@@ -1,8 +1,17 @@
 import { Mic, Pause, Play } from 'lucide-react-native';
 import React, { memo, useCallback, useMemo, useRef, useState } from 'react';
-import { LayoutChangeEvent, Pressable, StyleSheet, Text, View } from 'react-native';
+import {
+  Image,
+  LayoutChangeEvent,
+  Platform,
+  Pressable,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
 
 import { useShellTheme } from '../contexts/ShellThemeContext';
+import { resolveShadow } from '../lib/platformShadow';
 import { useAudioPlayer, type AudioSource } from '../hooks/useAudioPlayer';
 import { CHAT_BUBBLE } from '../lib/chatBubbleTheme';
 import { WaveformVisualizer } from './WaveformVisualizer';
@@ -14,8 +23,9 @@ type Props = {
   audioUrl?: string;
   mediaUrl?: string;
   audioBase64?: string;
-  /** First letter / glyph for avatar placeholder */
+  /** @deprecated Kept for callers; avatar uses photo or mic icon instead of a letter. */
   senderInitial?: string;
+  senderAvatarUrl?: string;
   /** Wall-clock send time (bottom-right) + optional DM read-receipt dot when outgoing */
   sentTimeLabel?: string;
   /** 1:1 DMs: red / blue / green read receipt in front of the time */
@@ -97,7 +107,7 @@ function VoiceMessageBubbleInner(props: Props) {
   const tone = props.tone ?? 'incoming';
   const outgoing = tone === 'outgoing';
   const fillWidth = props.fillWidth ?? false;
-  const initial = (props.senderInitial ?? '?').trim().charAt(0).toUpperCase() || '?';
+  const voiceA11yLabelInitial = (props.senderInitial ?? '?').trim().charAt(0).toUpperCase() || '?';
   const waveHeight = fillWidth ? 34 : 30;
 
   const barCount = useMemo(() => {
@@ -118,17 +128,41 @@ function VoiceMessageBubbleInner(props: Props) {
   const playIconColor = outgoing ? CHAT_BUBBLE.metaOutgoing : theme.accent;
   const playIconFill = playIconColor;
 
+  const avatarUri = props.senderAvatarUrl?.trim();
+  const showAvatarColumn = !outgoing;
+
   return (
-    <View style={[styles.wrap, fillWidth && styles.wrapFill]}>
-      <View style={[styles.mainRow, fillWidth && styles.mainRowFill]}>
-        <View style={styles.avatarWrap}>
-          <View style={[styles.avatarCircle, outgoing && styles.avatarCircleOutgoing]}>
-            <Text style={[styles.avatarLetter, outgoing && styles.avatarLetterOutgoing]}>{initial}</Text>
+    <View
+      style={[styles.wrap, fillWidth && styles.wrapFill]}
+      accessibilityLabel={`Voice message · ${voiceA11yLabelInitial}`}
+    >
+      <View style={[styles.mainRow, fillWidth && styles.mainRowFill, !showAvatarColumn && styles.mainRowOutgoing]}>
+        {showAvatarColumn ? (
+          <View style={styles.avatarWrap} accessibilityRole="image" accessibilityLabel="Sender">
+            {avatarUri ? (
+              <>
+                <Image source={{ uri: avatarUri }} style={styles.avatarPhoto} />
+                <View
+                  style={[
+                    styles.micBadge,
+                    { backgroundColor: theme.accent, borderColor: 'rgba(255, 255, 255, 0.35)' },
+                  ]}
+                >
+                  <Mic color={theme.accentFg} size={9} strokeWidth={2.4} />
+                </View>
+              </>
+            ) : (
+              <View
+                style={[
+                  styles.avatarCircle,
+                  { backgroundColor: theme.accentSoft, borderColor: theme.borderSubtle },
+                ]}
+              >
+                <Mic color={theme.accent} size={19} strokeWidth={2.25} />
+              </View>
+            )}
           </View>
-          <View style={[styles.micBadge, { backgroundColor: theme.accent, borderColor: 'rgba(255, 255, 255, 0.35)' }]}>
-            <Mic color={theme.accentFg} size={9} strokeWidth={2.4} />
-          </View>
-        </View>
+        ) : null}
 
         <View style={styles.voiceColumn}>
           <View style={styles.transportRow}>
@@ -170,19 +204,21 @@ function VoiceMessageBubbleInner(props: Props) {
                 progress={progress}
                 height={waveHeight}
                 variant={tone}
+                presentation="sticks"
               />
               {waveW > 0 ? (
                 <View
-                  pointerEvents="none"
                   style={[
+                    { pointerEvents: 'none' },
                     styles.scrubDot,
                     {
                       width: dotSize,
                       height: dotSize,
                       borderRadius: dotSize / 2,
+                      top: Math.max(0, (waveHeight - dotSize) / 2),
                       left: dotLeft,
-                      backgroundColor: outgoing ? CHAT_BUBBLE.metaOutgoing : theme.accent,
-                      borderColor: outgoing ? 'rgba(255,255,255,0.95)' : theme.elevated,
+                      backgroundColor: outgoing ? '#FFFFFF' : theme.accent,
+                      borderColor: outgoing ? 'rgba(29, 161, 242, 0.45)' : theme.elevated,
                     },
                   ]}
                 />
@@ -265,8 +301,12 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
+    minHeight: 48,
     width: '100%',
     minWidth: 0,
+  },
+  mainRowOutgoing: {
+    gap: 8,
   },
   mainRowFill: {
     width: '100%',
@@ -283,9 +323,9 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   playFab: {
-    width: 34,
-    height: 34,
-    borderRadius: 17,
+    width: 38,
+    height: 38,
+    borderRadius: 19,
     alignItems: 'center',
     justifyContent: 'center',
     flexShrink: 0,
@@ -325,33 +365,25 @@ const styles = StyleSheet.create({
     letterSpacing: -0.15,
   },
   avatarWrap: {
-    width: 38,
-    height: 38,
+    width: 40,
+    height: 40,
     position: 'relative',
     flexShrink: 0,
   },
   avatarCircle: {
-    width: 38,
-    height: 38,
-    borderRadius: 19,
-    backgroundColor: '#e2e8f0',
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    borderWidth: StyleSheet.hairlineWidth,
     alignItems: 'center',
     justifyContent: 'center',
-    overflow: 'visible',
+    overflow: 'hidden',
   },
-  avatarCircleOutgoing: {
-    backgroundColor: 'rgba(255, 255, 255, 0.88)',
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: 'rgba(11, 20, 26, 0.08)',
-  },
-  avatarLetter: {
-    fontSize: 14,
-    fontWeight: '800',
-    color: '#64748b',
-    letterSpacing: -0.5,
-  },
-  avatarLetterOutgoing: {
-    color: '#475569',
+  avatarPhoto: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    backgroundColor: 'rgba(148, 163, 184, 0.22)',
   },
   micBadge: {
     position: 'absolute',
@@ -363,20 +395,38 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     borderWidth: StyleSheet.hairlineWidth,
-    shadowColor: '#0f172a',
-    shadowOpacity: 0.18,
-    shadowRadius: 1,
-    shadowOffset: { width: 0, height: 1 },
-    elevation: 2,
+    ...Platform.select({
+      web: { boxShadow: 'none', elevation: 0 },
+      default: {
+        ...resolveShadow({
+          shadowColor: '#0f172a',
+          shadowOpacity: 0.18,
+          shadowRadius: 1,
+          shadowOffset: { width: 0, height: 1 },
+        }),
+        elevation: 2,
+      },
+    }),
   },
   playBusy: {
     opacity: 0.35,
   },
   scrubDot: {
     position: 'absolute',
-    bottom: 0,
     zIndex: 3,
-    borderWidth: 1.5,
+    borderWidth: 1.75,
+    ...Platform.select({
+      web: { boxShadow: 'none', elevation: 0 },
+      default: {
+        ...resolveShadow({
+          shadowColor: '#0f172a',
+          shadowOpacity: 0.13,
+          shadowRadius: 2,
+          shadowOffset: { width: 0, height: 1 },
+        }),
+        elevation: 2,
+      },
+    }),
   },
   sentTime: {
     fontSize: 11,

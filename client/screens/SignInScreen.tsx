@@ -1,5 +1,5 @@
 import { StatusBar } from 'expo-status-bar';
-import { ArrowLeft, Lock, Mail } from 'lucide-react-native';
+import { ArrowLeft, Eye, EyeOff, Lock, Mail, QrCode } from 'lucide-react-native';
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   Alert,
@@ -14,8 +14,10 @@ import {
   View,
 } from 'react-native';
 import Animated, { useAnimatedStyle, useSharedValue, withSpring, withTiming } from 'react-native-reanimated';
+import { motionEaseOut, motionMs, motionSpringCard } from '../lib/appMotion';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { AnimatedAuthGrid } from '../components/AnimatedAuthGrid';
+import QrLoginEntryPanel from '../components/auth/QrLoginEntryPanel';
 import { useAppUiLocale } from '../contexts/AppUiLocaleContext';
 import { useShellTheme } from '../contexts/ShellThemeContext';
 import { setAuthSession } from '../hooks/useAuthStore';
@@ -27,37 +29,32 @@ import { saveAuthBundle, setMemoryAccessToken } from '../lib/circleSession';
 type Props = {
   onBack: () => void;
   onComplete: (result: AuthSuccess) => void;
+  onForgotPassword?: () => void;
 };
 
-export default function SignInScreen({ onBack, onComplete }: Props) {
+export default function SignInScreen({ onBack, onComplete, onForgotPassword }: Props) {
   const { theme } = useShellTheme();
   const { t, lang, setLang } = useAppUiLocale();
   const styles = React.useMemo(() => makeStyles(theme), [theme]);
   const [emailOrId, setEmailOrId] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [qrOpen, setQrOpen] = useState(false);
   const cardVisible = useSharedValue(0);
 
   useEffect(() => {
-    cardVisible.value = withTiming(1, { duration: 300 });
+    cardVisible.value = withTiming(1, { duration: motionMs.enter, easing: motionEaseOut });
   }, [cardVisible]);
 
   const cardAnim = useAnimatedStyle(() => ({
     opacity: cardVisible.value,
-    transform: [{ translateY: withSpring(cardVisible.value ? 0 : 16) }],
+    transform: [{ translateY: withSpring(cardVisible.value ? 0 : 16, motionSpringCard) }],
   }));
 
-  const submit = useCallback(async () => {
-    setError(null);
-    const id = emailOrId.trim();
-    if (!id || !password) {
-      setError(t('auth.login.error.missingFields'));
-      return;
-    }
-    setBusy(true);
-    try {
-      const r = await loginAccount({ emailOrCircleId: id, password });
+  const persistAuthSuccess = useCallback(
+    async (r: AuthSuccess) => {
       await saveAuthBundle({
         userId: r.userId,
         displayName: r.displayName,
@@ -89,6 +86,21 @@ export default function SignInScreen({ onBack, onComplete }: Props) {
         country: r.country ?? null,
       });
       onComplete(r);
+    },
+    [onComplete]
+  );
+
+  const submit = useCallback(async () => {
+    setError(null);
+    const id = emailOrId.trim();
+    if (!id || !password) {
+      setError(t('auth.login.error.missingFields'));
+      return;
+    }
+    setBusy(true);
+    try {
+      const r = await loginAccount({ emailOrCircleId: id, password });
+      await persistAuthSuccess(r);
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       if (msg === 'bad_credentials') setError(t('auth.login.error.badCredentials'));
@@ -99,8 +111,8 @@ export default function SignInScreen({ onBack, onComplete }: Props) {
         if (dev) {
           const p =
             Platform.OS === 'web' && typeof window !== 'undefined'
-              ? window.location.port || '8003'
-              : '8003';
+              ? window.location.port || '8005'
+              : '8005';
           copy = copy.replace(/\{port\}/g, p);
         }
         setError(copy);
@@ -115,22 +127,17 @@ export default function SignInScreen({ onBack, onComplete }: Props) {
     } finally {
       setBusy(false);
     }
-  }, [emailOrId, password, onComplete, t]);
+  }, [emailOrId, password, persistAuthSuccess, t]);
 
   const goToSignUp = useCallback(() => {
     onBack();
   }, [onBack]);
 
   const forgotPassword = useCallback(() => {
-    Alert.alert(
-      t('auth.passwordReset.title'),
-      t('auth.passwordReset.body'),
-      [
-        { text: t('auth.cancel'), style: 'cancel' },
-        { text: t('auth.goToSignUp'), onPress: goToSignUp },
-      ]
-    );
-  }, [goToSignUp, t]);
+    if (onForgotPassword) {
+      onForgotPassword();
+    }
+  }, [onForgotPassword]);
 
   const toggleLang = useCallback(() => {
     void setLang(lang === 'zh' ? 'en' : 'zh');
@@ -194,9 +201,20 @@ export default function SignInScreen({ onBack, onComplete }: Props) {
                 placeholderTextColor={theme.placeholder}
                 value={password}
                 onChangeText={setPassword}
-                secureTextEntry
+                secureTextEntry={!showPassword}
                 editable={!busy}
               />
+              <Pressable
+                style={styles.eyeBtn}
+                onPress={() => setShowPassword((v) => !v)}
+                accessibilityLabel={showPassword ? 'Hide password' : 'Show password'}
+              >
+                {showPassword ? (
+                  <EyeOff size={20} color={theme.textMuted} />
+                ) : (
+                  <Eye size={20} color={theme.textMuted} />
+                )}
+              </Pressable>
             </View>
 
             <Pressable
@@ -214,9 +232,31 @@ export default function SignInScreen({ onBack, onComplete }: Props) {
                 <Text style={styles.authLinkText}>{t('auth.signUp')}</Text>
               </Pressable>
             </View>
+            <Pressable
+              style={({ pressed }) => [styles.qrRow, pressed && { opacity: 0.85 }]}
+              onPress={() => setQrOpen(true)}
+              disabled={busy}
+            >
+              <QrCode size={18} color={theme.accent} />
+              <Text style={[styles.qrRowText, { color: theme.accent }]}>Log in with QR code</Text>
+            </Pressable>
           </Animated.View>
         </ScrollView>
       </KeyboardAvoidingView>
+      {qrOpen ? (
+        <View style={[StyleSheet.absoluteFill, { zIndex: 20 }]}>
+          <QrLoginEntryPanel
+            onCancel={() => setQrOpen(false)}
+            onSuccess={async (r) => {
+              try {
+                await persistAuthSuccess(r);
+              } finally {
+                setQrOpen(false);
+              }
+            }}
+          />
+        </View>
+      ) : null}
     </SafeAreaView>
   );
 }
@@ -231,9 +271,8 @@ function makeStyles(theme: ReturnType<typeof useShellTheme>['theme']) {
   scroll: {
     flexGrow: 1,
     paddingHorizontal: 20,
-    paddingTop: 8,
+    paddingTop: 32,
     paddingBottom: 32,
-    justifyContent: 'center',
   },
   topRow: {
     flexDirection: 'row',
@@ -291,27 +330,28 @@ function makeStyles(theme: ReturnType<typeof useShellTheme>['theme']) {
   errBox: {
     backgroundColor: theme.errorBg,
     borderColor: theme.errorBorder,
-    borderWidth: 1,
-    borderRadius: 8,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 12,
     padding: 12,
     marginBottom: 14,
   },
   errText: { color: theme.errorText, fontWeight: '600', fontSize: 13 },
   card: {
     backgroundColor: theme.surface,
-    borderWidth: 1,
+    borderWidth: StyleSheet.hairlineWidth,
     borderColor: theme.border,
-    borderRadius: 10,
-    padding: 20,
+    borderRadius: 16,
+    padding: 22,
     ...Platform.select({
       web: {
-        boxShadow: '0 20px 80px rgba(0,0,0,0.45)',
+        boxShadow: '0 12px 40px rgba(15, 23, 42, 0.08)',
       },
       default: {
-        elevation: 10,
-        shadowColor: '#000',
-        shadowOpacity: 0.34,
-        shadowRadius: 22,
+        elevation: 3,
+        shadowColor: '#0f172a',
+        shadowOpacity: 0.06,
+        shadowRadius: 16,
+        shadowOffset: { width: 0, height: 6 },
       },
     }),
   },
@@ -325,12 +365,13 @@ function makeStyles(theme: ReturnType<typeof useShellTheme>['theme']) {
     flexDirection: 'row',
     alignItems: 'center',
     backgroundColor: theme.inputBg,
-    borderRadius: 8,
-    borderWidth: 1,
+    borderRadius: 12,
+    borderWidth: StyleSheet.hairlineWidth,
     borderColor: theme.inputBorder,
-    minHeight: 50,
+    minHeight: 52,
   },
   icon: { marginLeft: 14, color: theme.placeholder },
+  eyeBtn: { padding: 10, marginRight: 4 },
   input: {
     flex: 1,
     paddingVertical: 12,
@@ -338,20 +379,14 @@ function makeStyles(theme: ReturnType<typeof useShellTheme>['theme']) {
     fontSize: 16,
     color: theme.text,
     fontWeight: '500',
-    ...Platform.select({
-      web: {
-        outlineStyle: 'none',
-      },
-      default: null,
-    }),
   },
   btn: {
     marginTop: 22,
     backgroundColor: theme.accent,
-    borderRadius: 8,
+    borderRadius: 12,
     paddingVertical: 15,
     alignItems: 'center',
-    minHeight: 50,
+    minHeight: 52,
   },
   btnText: {
     color: theme.accentFg,
@@ -368,6 +403,18 @@ function makeStyles(theme: ReturnType<typeof useShellTheme>['theme']) {
     color: theme.textSecondary,
     fontWeight: '700',
     fontSize: 13,
+  },
+  qrRow: {
+    marginTop: 18,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    paddingVertical: 10,
+  },
+  qrRowText: {
+    fontWeight: '800',
+    fontSize: 14,
   },
 });
 }

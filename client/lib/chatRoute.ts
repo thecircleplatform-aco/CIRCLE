@@ -1,7 +1,7 @@
 import { Platform } from 'react-native';
 import type { NavTabId } from '../hooks/useNavigationStore';
 
-export type ChatMode = 'dm' | 'circle' | 'group';
+export type ChatMode = 'dm' | 'circle' | 'group' | 'ai';
 
 /** Bottom-nav shell routes (must stay out of `parseChatRoute` single-segment circle slugs). */
 const SHELL_TAB_SEGMENTS = new Set<string>(['drops', 'explore', 'chats', 'rooms', 'you']);
@@ -13,6 +13,15 @@ export type ParsedChatRoute = {
 
 export const DROPS_NEW_PATH = '/drops/new';
 export const SAVED_DROPS_PATH = '/saveddrops';
+
+/** Full-screen AI Support chat (handled by App.js, not the tab shell). */
+export const AI_SUPPORT_PATH = '/ai-support';
+export const AI_SUPPORT_SESSION_ID = 'circle-ai-support';
+
+export function isAiSupportShellPath(pathname: string): boolean {
+  const path = String(pathname || '/').replace(/\/+$/, '').toLowerCase() || '/';
+  return path === AI_SUPPORT_PATH;
+}
 
 /** Chats tab list views (web shell). */
 export const CHATS_LIST_PATH_CIRCLES = '/chats/circles';
@@ -42,12 +51,14 @@ export function isDropsNewPath(pathname: string): boolean {
 
 /**
  * Web URL routes (same ChatScreen for every space):
- *   /:circleId              — community (slug or id, e.g. music, main)
+ *   /circle/:slug         — dedicated hub / marketing page for a public circle
+ *   /:circleId             — community chat (slug or id, e.g. music, main)
  *   /chat/:userId           — DM (peer user UUID)
  *   /user/:userId, /u/:id   — member profile (handled by App; not a circle slug)
  *   /report/:userId         — report member (handled by App)
  *   /drops /explore /chats/circles /chats/personal /rooms /you — main shell tabs (handled by App)
  *   /                       — Home shell (handled by App; may normalize to a tab path on web)
+ *   /ai-support             — Full-screen Circle AI Support (handled by App; no tab bar)
  */
 export function parseProfileUserRoute(pathname: string): string | null {
   const path = pathname.replace(/\/$/, '') || '/';
@@ -88,6 +99,8 @@ export function parseProfileShareRoute(pathname: string): string | null {
 
 export function shellPathForTab(tab: NavTabId): string {
   if (tab === 'chats') return CHATS_LIST_PATH_CIRCLES;
+  /** Web Rooms tab deep-links to voice discovery (`RoomsScreen` syncs `/rooms/video` etc.). */
+  if (tab === 'rooms') return '/rooms/voice';
   return `/${tab}`;
 }
 
@@ -135,10 +148,18 @@ export function parseChatRoute(pathname: string): ParsedChatRoute | null {
     'you',
     'saveddrops',
     'group',
+    'ai-chat',
+    'ai-support',
+    'circle',
   ]);
   /** `/chats/circles` etc. are shell list routes, not circle slugs. */
   if (parseChatsListPath(path) != null) return null;
-  let m = path.match(/^\/chat\/([^/]+)$/i);
+  let m = path.match(/^\/ai-chat\/([^/]+)$/i);
+  if (m) {
+    const id = decodeURIComponent(m[1]).trim();
+    return id.length > 0 ? { mode: 'ai', targetId: id } : null;
+  }
+  m = path.match(/^\/chat\/([^/]+)$/i);
   if (m) {
     return { mode: 'dm', targetId: decodeURIComponent(m[1]) };
   }
@@ -157,7 +178,24 @@ export function parseChatRoute(pathname: string): ParsedChatRoute | null {
   return null;
 }
 
+/** Public circle hub route (not the in-chat view). */
+export function circleHubPath(slug: string): string {
+  const raw = String(slug || '').trim();
+  return `/circle/${encodeURIComponent(raw || 'main')}`;
+}
+
+export function parseCircleHubRoute(pathname: string): string | null {
+  const path = pathname.replace(/\/$/, '') || '/';
+  const m = path.match(/^\/circle\/([^/]+)$/i);
+  if (!m) return null;
+  const slug = decodeURIComponent(m[1]).trim();
+  return slug.length > 0 ? slug : null;
+}
+
 export function chatPathForRoute(route: ParsedChatRoute): string {
+  if (route.mode === 'ai') {
+    return `/ai-chat/${encodeURIComponent(route.targetId)}`;
+  }
   if (route.mode === 'circle') {
     return `/${encodeURIComponent(route.targetId)}`;
   }

@@ -228,6 +228,8 @@ export type AdminCmsBlogPost = {
   category: string;
   excerpt: string;
   featured: number;
+  /** 1 = show in mobile app “What’s new” (admin Web Control → News & updates). */
+  app_whats_new: number;
   dek: string | null;
   body_html: string;
   cover_image_url: string | null;
@@ -733,6 +735,7 @@ export async function createAdminCmsBlogPost(
     bodyHtml: string;
     coverImageUrl?: string | null;
     featured?: boolean;
+    appWhatsNew?: boolean;
   }
 ): Promise<AdminCmsBlogPost | null> {
   const data = await adminFetch(
@@ -756,6 +759,7 @@ export async function updateAdminCmsBlogPost(
     bodyHtml?: string;
     coverImageUrl?: string | null;
     featured?: boolean;
+    appWhatsNew?: boolean;
   }
 ): Promise<AdminCmsBlogPost | null> {
   const data = await adminFetch(
@@ -903,4 +907,30 @@ export async function updateAdminAgentPrompts(
     eddieSystemPrompt: typeof data.eddieSystemPrompt === 'string' ? data.eddieSystemPrompt : '',
     ghostSystemPrompt: typeof data.ghostSystemPrompt === 'string' ? data.ghostSystemPrompt : '',
   };
+}
+
+export async function fetchAdminAiSupportKnowledge(sessionUserId: string): Promise<string> {
+  const data = await adminFetch(
+    sessionUserId,
+    '/api/admin/content/ai-support-knowledge',
+    undefined,
+    'admin_ai_support_knowledge_get'
+  );
+  return typeof data.markdown === 'string' ? data.markdown : '';
+}
+
+export async function updateAdminAiSupportKnowledge(
+  sessionUserId: string,
+  markdown: string
+): Promise<string> {
+  const data = await adminFetch(
+    sessionUserId,
+    '/api/admin/content/ai-support-knowledge',
+    {
+      method: 'PUT',
+      body: JSON.stringify({ markdown }),
+    },
+    'admin_ai_support_knowledge_put'
+  );
+  return typeof data.markdown === 'string' ? data.markdown : '';
 }

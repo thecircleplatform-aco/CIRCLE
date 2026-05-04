@@ -120,6 +120,47 @@ export async function registerAccount(body: RegisterBody): Promise<AuthSuccess> 
   };
 }
 
+export async function redeemQrLogin(challengeId: string): Promise<AuthSuccess> {
+  const api = circleApiBaseUrl();
+  const res = await authFetch(`${api}/api/auth/qr-login/redeem`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ challengeId }),
+  });
+  const data = await readJsonObject(res);
+  if (!res.ok) {
+    throw new Error(
+      apiErrorOrHttpFallback(typeof data.error === 'string' ? data.error : undefined, `qr-redeem HTTP ${res.status}`)
+    );
+  }
+  if (!data.accessToken || !data.refreshToken || !data.userId || !data.chatId) {
+    throw new Error('Bad qr login response');
+  }
+  return {
+    ok: true,
+    accessToken: String(data.accessToken),
+    refreshToken: String(data.refreshToken),
+    userId: String(data.userId),
+    circleId: String(data.circleId ?? ''),
+    displayName: String(data.displayName ?? ''),
+    email: String(data.email ?? ''),
+    chatId: String(data.chatId),
+    isVerified: Boolean(data.isVerified),
+    accountStatus:
+      typeof data.accountStatus === 'string'
+        ? (data.accountStatus as AuthSuccess['accountStatus'])
+        : 'active',
+    requiresCompletion: Boolean(data.requiresCompletion),
+    needsOnboarding: Boolean(data.needsOnboarding),
+    avatarUrl: typeof data.avatarUrl === 'string' ? data.avatarUrl : null,
+    gender:
+      data.gender === 'male' || data.gender === 'female' || data.gender === 'other'
+        ? data.gender
+        : 'other',
+    country: data.country != null && String(data.country).trim() ? String(data.country).trim() : null,
+  };
+}
+
 export async function loginAccount(body: {
   emailOrCircleId: string;
   password: string;
@@ -288,4 +329,35 @@ export async function updateProfile(
     displayName: String(data.displayName ?? ''),
     avatarUrl: typeof data.avatarUrl === 'string' ? data.avatarUrl : null,
   };
+}
+
+export async function requestPasswordReset(email: string): Promise<{ ok: true; sent: boolean }> {
+  const api = circleApiBaseUrl();
+  const res = await authFetch(`${api}/api/auth/forgot-password`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email }),
+  });
+  const data = await readJsonObject(res);
+  if (!res.ok) {
+    throw new Error(
+      apiErrorOrHttpFallback(typeof data.error === 'string' ? data.error : undefined, `forgot password HTTP ${res.status}`)
+    );
+  }
+  return { ok: true, sent: Boolean(data.sent) };
+}
+
+export async function resetPassword(token: string, password: string): Promise<void> {
+  const api = circleApiBaseUrl();
+  const res = await authFetch(`${api}/api/auth/reset-password`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ token, password }),
+  });
+  const data = await readJsonObject(res);
+  if (!res.ok) {
+    throw new Error(
+      apiErrorOrHttpFallback(typeof data.error === 'string' ? data.error : undefined, `reset password HTTP ${res.status}`)
+    );
+  }
 }

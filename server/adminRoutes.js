@@ -708,6 +708,35 @@ function createAdminRouter() {
     res.status(200).json({ ok: true, eddieSystemPrompt, ghostSystemPrompt });
   }));
 
+  router.get('/content/ai-support-knowledge', asyncRoute(async (_req, res) => {
+    const raw = await adminService.getConfig('ai.supportKnowledgeMd', '');
+    const markdown =
+      typeof raw === 'string'
+        ? raw
+        : raw && typeof raw === 'object' && typeof raw.markdown === 'string'
+          ? raw.markdown
+          : '';
+    res.status(200).json({ ok: true, markdown: String(markdown || '') });
+  }));
+
+  router.put('/content/ai-support-knowledge', requireSuperAdmin(), asyncRoute(async (req, res) => {
+    const markdown = String(req.body?.markdown ?? '').slice(0, 80_000);
+    await adminService.setConfig({
+      key: 'ai.supportKnowledgeMd',
+      value: markdown,
+      actorUserId: req.circleUserId,
+    });
+    await logAdminAction({
+      actorUserId: req.circleUserId,
+      action: 'content.update_ai_support_knowledge',
+      targetType: 'app_config',
+      targetId: 'ai.supportKnowledgeMd',
+      metadata: { length: markdown.length },
+      traceId: req.adminTraceId,
+    });
+    res.status(200).json({ ok: true, markdown });
+  }));
+
   router.get('/moderation/reports', asyncRoute(async (req, res) => {
     const items = await adminService.listModerationReports({
       status: req.query.status || '',

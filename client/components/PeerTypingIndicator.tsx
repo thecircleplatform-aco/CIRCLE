@@ -1,7 +1,6 @@
 import React, { useEffect } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import Animated, {
-  Easing,
   cancelAnimation,
   useAnimatedStyle,
   useSharedValue,
@@ -12,6 +11,7 @@ import Animated, {
 } from 'react-native-reanimated';
 
 import { CHAT_BUBBLE } from '../lib/chatBubbleTheme';
+import { motionEaseStandard } from '../lib/appMotion';
 
 const DOT = 4;
 const GAP = 3;
@@ -26,8 +26,8 @@ function BouncingDot({ delay, darkMode = false }: { delay: number; darkMode?: bo
       delay,
       withRepeat(
         withSequence(
-          withTiming(1, { duration: 340, easing: Easing.bezier(0.45, 0, 0.2, 1) }),
-          withTiming(0.28, { duration: 360, easing: Easing.bezier(0.45, 0, 0.2, 1) })
+          withTiming(1, { duration: 340, easing: motionEaseStandard }),
+          withTiming(0.28, { duration: 360, easing: motionEaseStandard })
         ),
         -1
       )

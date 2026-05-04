@@ -25,8 +25,7 @@ const THUMB = 52;
 const PREVIEW_TEXT_MAX_H = 168;
 
 const stripShadowWeb: ViewStyle = {
-  boxShadow:
-    '0px 2px 10px rgba(15, 23, 42, 0.07), 0px 0px 0px 1px rgba(15, 23, 42, 0.05) inset',
+  boxShadow: 'none',
 };
 
 const stripShadowNative: ViewStyle = {

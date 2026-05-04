@@ -1,6 +1,8 @@
-import { Camera, ChevronRight, ImagePlus, Moon, Sun, UserRound } from 'lucide-react-native';
-import React, { useMemo } from 'react';
-import { Image, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import * as Clipboard from 'expo-clipboard';
+import { Camera, Check, Copy, ImagePlus, Moon, Pencil, Sun } from 'lucide-react-native';
+import React, { useCallback, useMemo, useState } from 'react';
+import { Alert, Image, Platform, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { useAppUiLocale } from '../contexts/AppUiLocaleContext';
 import { useShellTheme } from '../contexts/ShellThemeContext';
 import { avatarStyleForGender } from '../lib/userGender';
 
@@ -13,6 +15,14 @@ type Props = {
   displayName: string;
   circleId?: string | null;
   email?: string | null;
+  /** People you follow (Circling). */
+  circlingCount?: number;
+  /** People who follow you (Circled by). */
+  circledByCount?: number;
+  /** Opens Circling list (e.g. connections screen). */
+  onPressCircling?: () => void;
+  /** Opens Circled by list. */
+  onPressCircledBy?: () => void;
   bio?: string;
   avatarUrl?: string | null;
   /** Wide cover behind the name row; set from Edit profile. */
@@ -37,10 +47,38 @@ function coverPlaceholderColor(accent: string | null | undefined, dark: boolean)
   return dark ? '#1e293b' : '#e2e8f0';
 }
 
+/** Frosted circular controls on the banner (edit + theme). */
+const coverRoundIconOverlay = {
+  position: 'absolute' as const,
+  zIndex: 4,
+  width: 40,
+  height: 40,
+  borderRadius: 20,
+  alignItems: 'center' as const,
+  justifyContent: 'center' as const,
+  backgroundColor: 'rgba(15, 23, 42, 0.58)',
+  borderWidth: StyleSheet.hairlineWidth,
+  borderColor: 'rgba(255, 255, 255, 0.28)',
+  ...Platform.select({
+    web: { boxShadow: '0 2px 10px rgba(2, 6, 23, 0.28)' },
+    default: {
+      shadowColor: '#000',
+      shadowOffset: { width: 0, height: 1 },
+      shadowOpacity: 0.24,
+      shadowRadius: 4,
+      elevation: 2,
+    },
+  }),
+};
+
 export default function ProfileHeader({
   displayName,
   circleId,
   email,
+  circlingCount = 0,
+  circledByCount = 0,
+  onPressCircling,
+  onPressCircledBy,
   bio,
   avatarUrl,
   profileBannerUrl,
@@ -53,7 +91,27 @@ export default function ProfileHeader({
   themeToggleAccessibilityLabel = 'Toggle theme',
 }: Props) {
   const { theme, mode, toggleTheme } = useShellTheme();
+  const { t } = useAppUiLocale();
+  const { width: windowWidth } = useWindowDimensions();
   const dark = mode === 'dark';
+  const [circleIdCopied, setCircleIdCopied] = useState(false);
+
+  const copyCircleId = useCallback(async () => {
+    const id = circleId?.trim();
+    if (!id) return;
+    try {
+      await Clipboard.setStringAsync(id);
+      setCircleIdCopied(true);
+      setTimeout(() => setCircleIdCopied(false), 2200);
+      if (Platform.OS !== 'web') {
+        Alert.alert(t('settings.copiedTitle'), t('settings.copiedBody'));
+      }
+    } catch {
+      Alert.alert(t('settings.copyFailTitle'), t('settings.copyFailBody'));
+    }
+  }, [circleId, t]);
+  /** Keeps long name/email from stretching the whole row; short text stays tight. */
+  const metaMaxWidth = Math.max(112, Math.floor(windowWidth * 0.36));
   const fallbackAvatar = avatarStyleForGender(gender);
   const coverTint = useMemo(
     () => coverPlaceholderColor(profileAccent, dark),
@@ -84,13 +142,22 @@ export default function ProfileHeader({
           <ImagePlus size={14} color="#f8fafc" strokeWidth={2.2} />
           <Text style={styles.coverEditText}>{banner ? 'Change cover' : 'Add cover'}</Text>
         </Pressable>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Edit profile"
+          onPress={onEditProfile}
+          hitSlop={8}
+          style={({ pressed }) => [coverRoundIconOverlay, styles.coverEditProfileIcon, pressed && { opacity: 0.86 }]}
+        >
+          <Pencil size={17} color="#f8fafc" strokeWidth={2.25} />
+        </Pressable>
         {showThemeOnCover ? (
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={themeToggleAccessibilityLabel}
             onPress={toggleTheme}
-            style={({ pressed }) => [styles.coverThemeBtn, pressed && { opacity: 0.86 }]}
             hitSlop={8}
+            style={({ pressed }) => [coverRoundIconOverlay, styles.coverThemeIcon, pressed && { opacity: 0.86 }]}
           >
             {mode === 'dark' ? (
               <Moon size={18} color="#f8fafc" strokeWidth={2} />
@@ -102,72 +169,133 @@ export default function ProfileHeader({
       </View>
 
       <View style={styles.body}>
-        <View style={styles.avatarMetaRow}>
-          <Pressable
-            style={[styles.avatarPress, { marginTop: -AVATAR_OVERLAP }]}
-            onPress={onChangeAvatar}
-            accessibilityLabel="Change profile photo"
-            accessibilityRole="button"
-          >
-            {avatarUrl ? (
-              <Image
-                source={{ uri: avatarUrl }}
-                style={[
-                  styles.avatarImg,
-                  { borderColor: theme.profileHeaderCardBg },
-                ]}
-              />
-            ) : (
-              <View
-                style={[
-                  styles.avatarImg,
-                  styles.avatarFallback,
-                  { borderColor: theme.profileHeaderCardBg, backgroundColor: fallbackAvatar.bg || theme.profileHeaderAvatarFallback },
-                ]}
-              >
-                <Text style={[styles.avatarFallbackText, { color: fallbackAvatar.fg || theme.profileHeaderAvatarText }]}>
-                  {fallbackAvatar.glyph}
-                </Text>
+        <View style={styles.profileMainRow}>
+          <View style={styles.leftCluster}>
+            <Pressable
+              style={[styles.avatarPress, { marginTop: -AVATAR_OVERLAP }]}
+              onPress={onChangeAvatar}
+              accessibilityLabel="Change profile photo"
+              accessibilityRole="button"
+            >
+              {avatarUrl ? (
+                <Image
+                  source={{ uri: avatarUrl }}
+                  style={[
+                    styles.avatarImg,
+                    { borderColor: theme.profileHeaderCardBg },
+                  ]}
+                />
+              ) : (
+                <View
+                  style={[
+                    styles.avatarImg,
+                    styles.avatarFallback,
+                    { borderColor: theme.profileHeaderCardBg, backgroundColor: fallbackAvatar.bg || theme.profileHeaderAvatarFallback },
+                  ]}
+                >
+                  <Text style={[styles.avatarFallbackText, { color: fallbackAvatar.fg || theme.profileHeaderAvatarText }]}>
+                    {fallbackAvatar.glyph}
+                  </Text>
+                </View>
+              )}
+              <View style={[styles.cameraBadge, { backgroundColor: theme.accent, borderColor: theme.profileHeaderCardBorder }]}>
+                <Camera size={12} color={theme.accentFg} />
               </View>
-            )}
-            <View style={[styles.cameraBadge, { backgroundColor: theme.accent, borderColor: theme.profileHeaderCardBorder }]}>
-              <Camera size={12} color={theme.accentFg} />
+            </Pressable>
+            <View style={[styles.meta, { maxWidth: metaMaxWidth }]}>
+              <Text
+                style={[styles.name, { color: theme.profileHeaderName }]}
+                numberOfLines={2}
+                ellipsizeMode="tail"
+              >
+                {displayName || 'Circle user'}
+              </Text>
+              {circleId?.trim() ? (
+                <Pressable
+                  onPress={() => void copyCircleId()}
+                  accessibilityRole="button"
+                  accessibilityLabel={`${t('settings.circleId')}, copy`}
+                  hitSlop={4}
+                  style={({ pressed }) => [styles.circleIdRow, pressed && styles.circleIdRowPressed]}
+                >
+                  <Text
+                    style={[styles.circleId, { color: theme.profileHeaderMeta }]}
+                    numberOfLines={1}
+                    ellipsizeMode="tail"
+                  >
+                    {circleId}
+                  </Text>
+                  {circleIdCopied ? (
+                    <Check size={14} color={theme.accent} strokeWidth={2.5} />
+                  ) : (
+                    <Copy size={14} color={theme.profileHeaderMeta} strokeWidth={2} opacity={0.85} />
+                  )}
+                </Pressable>
+              ) : (
+                <Text style={[styles.circleId, { color: theme.profileHeaderMeta }]} numberOfLines={1}>
+                  Circle ID unavailable
+                </Text>
+              )}
+              {email ? (
+                <Text style={[styles.email, { color: theme.profileHeaderEmail }]} numberOfLines={1} ellipsizeMode="tail">
+                  {email}
+                </Text>
+              ) : null}
+              {bio ? (
+                <Text style={[styles.bio, { color: theme.profileHeaderBio }]} numberOfLines={2}>
+                  {bio}
+                </Text>
+              ) : null}
             </View>
-          </Pressable>
-          <View style={styles.meta}>
-            <Text style={[styles.name, { color: theme.profileHeaderName }]} numberOfLines={2}>
-              {displayName || 'Circle user'}
-            </Text>
-            <Text style={[styles.circleId, { color: theme.profileHeaderMeta }]} numberOfLines={1}>
-              {circleId || 'Circle ID unavailable'}
-            </Text>
-            {email ? (
-              <Text style={[styles.email, { color: theme.profileHeaderEmail }]} numberOfLines={1}>
-                {email}
-              </Text>
-            ) : null}
-            {bio ? (
-              <Text style={[styles.bio, { color: theme.profileHeaderBio }]} numberOfLines={2}>
-                {bio}
-              </Text>
-            ) : null}
+          </View>
+
+          <View style={styles.profileMainSpacer} />
+
+          <View style={[styles.rightRail, { borderLeftColor: theme.profileHeaderCardBorder }]}>
+            <View style={styles.statsCluster}>
+              <View style={styles.statsRow}>
+                {onPressCircling ? (
+                  <Pressable
+                    onPress={onPressCircling}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Circling, ${Math.max(0, circlingCount)} people. Opens list.`}
+                    hitSlop={6}
+                    style={({ pressed }) => [styles.statHit, pressed && { opacity: 0.85 }]}
+                  >
+                    <View style={styles.statCol}>
+                      <Text style={[styles.statLabel, { color: theme.profileHeaderMeta }]}>Circling</Text>
+                      <Text style={[styles.statNum, { color: theme.profileHeaderName }]}>{Math.max(0, circlingCount)}</Text>
+                    </View>
+                  </Pressable>
+                ) : (
+                  <View style={styles.statCol}>
+                    <Text style={[styles.statLabel, { color: theme.profileHeaderMeta }]}>Circling</Text>
+                    <Text style={[styles.statNum, { color: theme.profileHeaderName }]}>{Math.max(0, circlingCount)}</Text>
+                  </View>
+                )}
+                {onPressCircledBy ? (
+                  <Pressable
+                    onPress={onPressCircledBy}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Circled by, ${Math.max(0, circledByCount)} people. Opens list.`}
+                    hitSlop={6}
+                    style={({ pressed }) => [styles.statHit, pressed && { opacity: 0.85 }]}
+                  >
+                    <View style={styles.statCol}>
+                      <Text style={[styles.statLabel, { color: theme.profileHeaderMeta }]}>Circled by</Text>
+                      <Text style={[styles.statNum, { color: theme.profileHeaderName }]}>{Math.max(0, circledByCount)}</Text>
+                    </View>
+                  </Pressable>
+                ) : (
+                  <View style={styles.statCol}>
+                    <Text style={[styles.statLabel, { color: theme.profileHeaderMeta }]}>Circled by</Text>
+                    <Text style={[styles.statNum, { color: theme.profileHeaderName }]}>{Math.max(0, circledByCount)}</Text>
+                  </View>
+                )}
+              </View>
+            </View>
           </View>
         </View>
-        <Pressable
-          style={({ pressed }) => [
-            styles.editBtn,
-            {
-              backgroundColor: theme.profileHeaderEditBg,
-              borderColor: theme.profileHeaderEditBorder,
-            },
-            pressed && { opacity: 0.85 },
-          ]}
-          onPress={onEditProfile}
-        >
-          <UserRound size={15} color={theme.profileHeaderEditIcon} />
-          <Text style={[styles.editText, { color: theme.profileHeaderEditText }]}>Edit profile</Text>
-          <ChevronRight size={16} color={theme.profileHeaderChevron} />
-        </Pressable>
       </View>
     </View>
   );
@@ -198,7 +326,7 @@ const styles = StyleSheet.create({
   },
   coverEditBtn: {
     position: 'absolute',
-    left: 10,
+    right: 10,
     bottom: 8,
     zIndex: 4,
     height: 28,
@@ -218,29 +346,13 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     letterSpacing: 0.2,
   },
-  coverThemeBtn: {
-    position: 'absolute',
+  coverEditProfileIcon: {
+    top: 8,
+    left: 8,
+  },
+  coverThemeIcon: {
     top: 8,
     right: 8,
-    zIndex: 4,
-    width: 40,
-    height: 40,
-    borderRadius: 8,
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: 'rgba(15, 23, 42, 0.58)',
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: 'rgba(255, 255, 255, 0.28)',
-    ...Platform.select({
-      web: { boxShadow: '0 2px 10px rgba(2, 6, 23, 0.28)' },
-      default: {
-        shadowColor: '#000',
-        shadowOffset: { width: 0, height: 1 },
-        shadowOpacity: 0.24,
-        shadowRadius: 4,
-        elevation: 2,
-      },
-    }),
   },
   coverImage: {
     width: '100%',
@@ -254,16 +366,73 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingTop: 0,
     paddingBottom: 12,
-    gap: 8,
   },
-  avatarMetaRow: {
-    flexDirection: 'column',
+  profileMainRow: {
+    width: '100%',
+    flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
+    paddingTop: 4,
+    paddingBottom: 2,
+  },
+  /** Takes the “awkward” gap and turns it into intentional flexible space between identity and actions. */
+  profileMainSpacer: {
+    flexGrow: 1,
+    flexShrink: 1,
+    minWidth: 8,
+  },
+  leftCluster: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    alignSelf: 'flex-start',
+    flexShrink: 1,
+    minWidth: 0,
+    maxWidth: '58%',
+    gap: 14,
+  },
+  rightRail: {
+    flexShrink: 0,
+    flexDirection: 'column',
+    alignItems: 'stretch',
+    minWidth: 108,
+    paddingLeft: 12,
+    borderLeftWidth: StyleSheet.hairlineWidth,
+  },
+  statsCluster: {
+    alignSelf: 'center',
+  },
+  statsRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-end',
+    justifyContent: 'center',
+    gap: 10,
+  },
+  statHit: {
+    borderRadius: 10,
+  },
+  statCol: {
+    minWidth: 52,
+    alignItems: 'center',
+  },
+  statLabel: {
+    fontSize: 10,
+    fontWeight: '700',
+    letterSpacing: 0.35,
+    textTransform: 'uppercase',
+    textAlign: 'center',
+    opacity: 0.92,
+  },
+  statNum: {
+    fontSize: 18,
+    fontWeight: '800',
+    letterSpacing: -0.4,
+    marginTop: 2,
+    textAlign: 'center',
   },
   avatarPress: {
     width: AVATAR_D,
     height: AVATAR_D,
+    flexShrink: 0,
+    alignSelf: 'flex-start',
     zIndex: 2,
   },
   avatarImg: {
@@ -295,19 +464,30 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     borderWidth: StyleSheet.hairlineWidth,
   },
-  meta: { width: '100%', minWidth: 0, gap: 3, paddingBottom: 1, alignItems: 'center' },
-  name: { fontSize: 20, fontWeight: '700', letterSpacing: -0.25, textAlign: 'center' },
-  circleId: { fontSize: 12, fontWeight: '600', textAlign: 'center' },
-  email: { fontSize: 12, fontWeight: '500', textAlign: 'center' },
-  bio: { fontSize: 13, lineHeight: 18, marginTop: 2, textAlign: 'center' },
-  editBtn: {
+  meta: {
+    flexShrink: 1,
+    minWidth: 0,
+    paddingTop: 2,
+    paddingBottom: 1,
+    gap: 4,
+    alignItems: 'flex-start',
+    alignSelf: 'flex-start',
+  },
+  name: { fontSize: 18, fontWeight: '700', letterSpacing: -0.3, textAlign: 'left' },
+  circleIdRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    borderRadius: 8,
-    borderWidth: StyleSheet.hairlineWidth,
-    paddingVertical: 9,
-    paddingHorizontal: 11,
-    gap: 8,
+    gap: 6,
+    maxWidth: '100%',
+    alignSelf: 'flex-start',
+    borderRadius: 6,
+    marginLeft: -4,
+    paddingLeft: 4,
+    paddingRight: 2,
+    paddingVertical: 2,
   },
-  editText: { fontWeight: '600', fontSize: 14, flex: 1 },
+  circleIdRowPressed: { opacity: 0.88 },
+  circleId: { fontSize: 12, fontWeight: '600', textAlign: 'left', flexShrink: 1, minWidth: 0 },
+  email: { fontSize: 12, fontWeight: '500', textAlign: 'left' },
+  bio: { fontSize: 13, lineHeight: 18, marginTop: 2, textAlign: 'left' },
 });

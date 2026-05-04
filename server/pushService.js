@@ -64,7 +64,7 @@ async function listPushTokensForUserIds(userIds) {
   if (!ids.length) return [];
   const placeholders = ids.map(() => '?').join(', ');
   return many(
-    `SELECT expo_push_token, user_id FROM push_device_tokens WHERE user_id IN (${placeholders})`,
+    `SELECT expo_push_token, user_id, platform FROM push_device_tokens WHERE user_id IN (${placeholders})`,
     ids
   );
 }
@@ -266,11 +266,12 @@ async function notifyNewChatMessage(io, chatId, messageId) {
   for (const tr of rowsWithTokens) {
     const expoToken = String(tr.expo_push_token || '').trim();
     const ownerId = tr.user_id ? String(tr.user_id) : null;
+    const plat = String(tr.platform || '').toLowerCase();
     const bodyBase = pollQ ? `Poll: ${pollQ}` : bodyPreviewFromRow(row, { forUserId: ownerId });
     const bodyLine =
       senderKind === 'support' && supportAdminName ? `[${supportAdminName}] ${bodyBase}` : bodyBase;
     const nav = ownerId ? await chatNavHintsForRecipient(chatId, ownerId) : { chatMode: 'circle', targetId: 'main' };
-    messages.push({
+    const msg = {
       to: expoToken,
       sound: 'default',
       title: `${senderName}`,
@@ -283,7 +284,13 @@ async function notifyNewChatMessage(io, chatId, messageId) {
         chatMode: nav.chatMode,
         targetId: nav.targetId,
       },
-    });
+    };
+    // Must match `setNotificationChannelAsync('messages', …)` in client `circlePush.ts`.
+    if (plat === 'android') {
+      msg.channelId = 'messages';
+      msg.priority = 'high';
+    }
+    messages.push(msg);
   }
 
   const chunk = 90;

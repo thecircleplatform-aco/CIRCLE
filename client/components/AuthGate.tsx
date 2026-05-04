@@ -5,13 +5,14 @@ import LoginScreen from '../screens/LoginScreen';
 import RegisterScreen from '../screens/RegisterScreen';
 import CompleteLegacyAccountScreen from '../screens/CompleteLegacyAccountScreen';
 import WelcomeOnboardingScreen from '../screens/WelcomeOnboardingScreen';
+import ForgotPasswordScreen from '../screens/ForgotPasswordScreen';
 import type { AuthSuccess } from '../lib/authApi';
 import { resolveAbsoluteCircleMediaUrl } from '../lib/circleApiEnv';
 import { loadStoredAuth, setMemoryAccessToken } from '../lib/circleSession';
 import { setAuthSession } from '../hooks/useAuthStore';
 import { shellPathForTab } from '../lib/chatRoute';
 
-type AuthPhase = 'login' | 'register' | 'legacy' | 'onboarding' | 'ready';
+type AuthPhase = 'login' | 'register' | 'forgotPassword' | 'legacy' | 'onboarding' | 'ready';
 
 type Props = {
   onAuthenticated: () => void;
@@ -31,6 +32,8 @@ export default function AuthGate({ onAuthenticated }: Props) {
     if (Platform.OS !== 'web' || typeof window === 'undefined') return 'login';
     const p = (window.location.pathname || '/').replace(/\/$/, '').toLowerCase();
     if (p === '/signup' || p === '/register') return 'register';
+    if (p === '/forgot-password') return 'forgotPassword';
+    if (p === '/reset-password') return 'forgotPassword';
     return 'login';
   });
 
@@ -79,6 +82,11 @@ export default function AuthGate({ onAuthenticated }: Props) {
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
       if (phase === 'ready') return false;
       if (phase === 'register') {
+        pushWeb('/login');
+        setPhase('login');
+        return true;
+      }
+      if (phase === 'forgotPassword') {
         pushWeb('/login');
         setPhase('login');
         return true;
@@ -142,6 +150,22 @@ export default function AuthGate({ onAuthenticated }: Props) {
     );
   }
 
+  if (phase === 'forgotPassword') {
+    const initialToken =
+      Platform.OS === 'web' && typeof window !== 'undefined'
+        ? new URLSearchParams(window.location.search).get('token') || undefined
+        : undefined;
+    return (
+      <ForgotPasswordScreen
+        onBack={() => {
+          pushWeb('/login');
+          setPhase('login');
+        }}
+        initialToken={initialToken}
+      />
+    );
+  }
+
   return (
     <LoginScreen
       onBack={() => {
@@ -160,6 +184,10 @@ export default function AuthGate({ onAuthenticated }: Props) {
         setPhase('ready');
         pushWeb(shellPathForTab('chats'));
         onAuthenticatedRef.current();
+      }}
+      onForgotPassword={() => {
+        pushWeb('/forgot-password');
+        setPhase('forgotPassword');
       }}
     />
   );

@@ -1,4 +1,4 @@
-const CACHE_NAME = "circle-web-v1";
+const CACHE_NAME = "circle-web-v3";
 const APP_SHELL = ["/", "/index.html", "/manifest.webmanifest", "/circle-icon.svg"];
 
 self.addEventListener("install", (event) => {
