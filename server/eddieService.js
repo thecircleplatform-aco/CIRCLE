@@ -533,7 +533,7 @@ async function buildAndCreateReply({ chatId, requesterUserId, commandText, reply
       text,
       clientUploadId: `${isGhost ? 'ghost' : 'eddie'}-${crypto.randomUUID()}`,
       ...(replyToMessageId ? { replyToMessageId } : {}),
-      ...(isGhost ? { ghostRequesterId: requesterUserId } : {}),
+      ghostRequesterId: requesterUserId,
     },
   });
 }

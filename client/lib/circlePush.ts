@@ -54,15 +54,33 @@ export function startCirclePushListeners(): () => void {
   };
 }
 
+function readProjectId(obj: unknown): string | undefined {
+  if (!obj || typeof obj !== 'object') return undefined;
+  const eas = (obj as { eas?: { projectId?: unknown } }).eas;
+  const id = eas?.projectId;
+  if (typeof id === 'string' && id.trim()) return id.trim();
+  return undefined;
+}
+
 function resolveExpoProjectId(): string | undefined {
-  const extra = Constants.expoConfig?.extra as { eas?: { projectId?: string } } | undefined;
-  const fromExtra = extra?.eas?.projectId;
-  if (typeof fromExtra === 'string' && fromExtra.trim()) return fromExtra.trim();
+  const fromExtra = readProjectId(Constants.expoConfig?.extra);
+  if (fromExtra) return fromExtra;
   const eas = (Constants as { easConfig?: { projectId?: string } }).easConfig;
   if (typeof eas?.projectId === 'string' && eas.projectId.trim()) return eas.projectId.trim();
-  const manifestExtra = (Constants as { manifest?: { extra?: { eas?: { projectId?: string } } } }).manifest?.extra;
-  const fromManifest = manifestExtra?.eas?.projectId;
-  if (typeof fromManifest === 'string' && fromManifest.trim()) return fromManifest.trim();
+  const manifestExtra = (Constants as { manifest?: { extra?: unknown } }).manifest?.extra;
+  const fromManifest = readProjectId(manifestExtra);
+  if (fromManifest) return fromManifest;
+  const m2extra = (Constants as { manifest2?: { extra?: Record<string, unknown> } }).manifest2?.extra;
+  if (m2extra && typeof m2extra === 'object') {
+    const topEas = m2extra.eas;
+    if (topEas && typeof topEas === 'object' && 'projectId' in topEas) {
+      const id = (topEas as { projectId?: unknown }).projectId;
+      if (typeof id === 'string' && id.trim()) return id.trim();
+    }
+    const client = m2extra.expoClient as { extra?: unknown } | undefined;
+    const fromM2client = readProjectId(client?.extra);
+    if (fromM2client) return fromM2client;
+  }
   return undefined;
 }
 
@@ -96,7 +114,7 @@ export async function syncExpoPushTokenWithServer(accessToken: string): Promise<
   const projectId = resolveExpoProjectId();
   if (!projectId) {
     console.warn(
-      '[push] No EAS projectId in app config; add `expo.extra.eas.projectId` in app.json (Expo project UUID) or set EAS_PROJECT_ID for dev builds.'
+      '[push] Missing Expo projectId — push tokens cannot be created. Add `expo.extra.eas.projectId` in app.json (Expo dashboard → Project settings → Project ID), or set EAS_PROJECT_ID / EXPO_PUBLIC_EAS_PROJECT_ID in client/.env, then rebuild the dev client / store app.'
     );
     return;
   }
@@ -108,7 +126,9 @@ export async function syncExpoPushTokenWithServer(accessToken: string): Promise<
     await registerExpoPushToken(accessToken, expoPushToken, Platform.OS);
     lastRegisteredExpoToken = expoPushToken;
   } catch (e) {
-    console.warn('[push] register', e instanceof Error ? e.message : e);
+    const code = e && typeof e === 'object' && 'code' in e ? String((e as { code?: string }).code) : '';
+    const msg = e instanceof Error ? e.message : String(e);
+    console.warn('[push] register failed', code ? `${code} ` : '', msg);
   }
 }
 

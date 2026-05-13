@@ -49,7 +49,7 @@ export default function NavTabItem({
       return { transform: [{ translateY: 0 }, { scale: 1 }] };
     }
     return {
-      transform: [{ translateY: -2 * lift.value }, { scale: 0.95 + 0.12 * lift.value }],
+      transform: [{ translateY: -2 - 2.5 * lift.value }, { scale: 1 + 0.08 * lift.value }],
     };
   });
 
@@ -62,8 +62,9 @@ export default function NavTabItem({
       return { opacity: 0, transform: [{ scale: 0.82 }] };
     }
     return {
-      opacity: interpolate(lift.value, [0, 1], [0, 1], Extrapolation.CLAMP),
-      transform: [{ scale: interpolate(lift.value, [0, 1], [0.82, 1], Extrapolation.CLAMP) }],
+      // Keep a visible base highlight for Chats even when inactive.
+      opacity: interpolate(lift.value, [0, 1], [0.24, 1], Extrapolation.CLAMP),
+      transform: [{ scale: interpolate(lift.value, [0, 1], [0.92, 1], Extrapolation.CLAMP) }],
     };
   });
 
@@ -73,7 +74,7 @@ export default function NavTabItem({
     }
     // Subtle ring when Chats is inactive so other tabs (e.g. Rooms) do not look “selected” on Chats.
     return {
-      opacity: interpolate(lift.value, [0, 1], [0.28, 0], Extrapolation.CLAMP),
+      opacity: interpolate(lift.value, [0, 1], [0.55, 0.06], Extrapolation.CLAMP),
     };
   });
 
@@ -128,6 +129,7 @@ export default function NavTabItem({
           styles.label,
           isHub && styles.labelHub,
           { color: theme.navIconMuted },
+          isHub && !isActive && { color: theme.accent },
           isActive && { color: theme.accent },
           labelAnim,
         ]}
@@ -143,21 +145,21 @@ const styles = StyleSheet.create({
     flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
-    minHeight: 52,
-    gap: 4,
+    minHeight: 44,
+    gap: 1,
   },
   hitHub: {
-    minWidth: 72,
+    minWidth: 74,
   },
   iconCluster: {
-    width: 48,
-    height: 34,
+    width: 46,
+    height: 28,
     alignItems: 'center',
     justifyContent: 'center',
   },
   iconClusterHub: {
-    width: 56,
-    height: 40,
+    width: 60,
+    height: 44,
   },
   hubIdleWell: {
     position: 'absolute',
@@ -168,15 +170,15 @@ const styles = StyleSheet.create({
   },
   activeWell: {
     position: 'absolute',
-    width: 44,
-    height: 44,
-    borderRadius: 22,
+    width: 40,
+    height: 40,
+    borderRadius: 20,
     borderWidth: StyleSheet.hairlineWidth,
   },
   activeWellHub: {
-    width: 50,
-    height: 50,
-    borderRadius: 25,
+    width: 52,
+    height: 52,
+    borderRadius: 26,
     borderWidth: 0,
   },
   iconWrap: {
@@ -193,10 +195,12 @@ const styles = StyleSheet.create({
   label: {
     fontSize: 11,
     fontWeight: '700',
+    letterSpacing: 0.12,
   },
   labelHub: {
-    fontSize: 12,
+    fontSize: 10,
     fontWeight: '800',
+    letterSpacing: 0.1,
   },
   badge: {
     position: 'absolute',

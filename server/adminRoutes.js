@@ -1,6 +1,7 @@
 const crypto = require('crypto');
 const express = require('express');
 const adminService = require('./adminService');
+const creatorStudioService = require('./creatorStudioService');
 const cmsAiService = require('./cmsAiService');
 const licenseService = require('./licenseService');
 const { logAdminAction } = require('./adminAuditService');
@@ -955,6 +956,50 @@ function createAdminRouter() {
   router.get('/users/:userId/storage-usage', asyncRoute(async (req, res) => {
     const stats = await adminService.getUserStorageUsageStats(req.params.userId);
     res.status(200).json({ ok: true, stats });
+  }));
+
+  router.get('/creator-studio/applications', requireSuperAdmin(), asyncRoute(async (req, res) => {
+    const items = await creatorStudioService.listApplications({
+      status: typeof req.query.status === 'string' ? req.query.status : '',
+      limit: Number(req.query.limit) || 120,
+    });
+    res.status(200).json({ ok: true, items });
+  }));
+
+  router.post('/creator-studio/applications/:id/approve', requireSuperAdmin(), asyncRoute(async (req, res) => {
+    const application = await creatorStudioService.reviewApplication({
+      applicationId: req.params.id,
+      actorUserId: req.circleUserId,
+      status: 'approved',
+      reviewNote: req.body?.reviewNote,
+    });
+    await logAdminAction({
+      actorUserId: req.circleUserId,
+      action: 'creator_studio.approve',
+      targetType: 'creator_studio_application',
+      targetId: req.params.id,
+      metadata: { userId: application?.userId || null },
+      traceId: req.adminTraceId,
+    });
+    res.status(200).json({ ok: true, application });
+  }));
+
+  router.post('/creator-studio/applications/:id/reject', requireSuperAdmin(), asyncRoute(async (req, res) => {
+    const application = await creatorStudioService.reviewApplication({
+      applicationId: req.params.id,
+      actorUserId: req.circleUserId,
+      status: 'rejected',
+      reviewNote: req.body?.reviewNote,
+    });
+    await logAdminAction({
+      actorUserId: req.circleUserId,
+      action: 'creator_studio.reject',
+      targetType: 'creator_studio_application',
+      targetId: req.params.id,
+      metadata: { userId: application?.userId || null },
+      traceId: req.adminTraceId,
+    });
+    res.status(200).json({ ok: true, application });
   }));
 
   router.get('/drops/analytics', asyncRoute(async (_req, res) => {

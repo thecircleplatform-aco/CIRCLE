@@ -16,6 +16,11 @@ dist-web*
 web-build
 coverage
 
+# Local env — must not ship into Fly web builds: `app.config.js` loadEnvFile() would override Dockerfile
+# ARG/ENV and bake localhost (or FORCE_LOCAL_API) into the exported bundle.
+.env
+.env.local
+
 # VCS and editor files
 .git
 .gitignore

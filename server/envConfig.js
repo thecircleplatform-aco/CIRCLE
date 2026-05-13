@@ -38,6 +38,13 @@ function intEnv(name, fallback) {
   return Number.isFinite(n) && n > 0 ? n : fallback;
 }
 
+/** Public HTTPS origin; strip trailing slashes (voice worker root). */
+function normalizePublicOriginUrl(raw) {
+  const s = trim(raw);
+  if (!s) return '';
+  return s.replace(/\/+$/, '');
+}
+
 function loadServerEnv() {
   const nodeEnv = trim(process.env.NODE_ENV) || 'development';
   const isProd = nodeEnv === 'production';
@@ -76,6 +83,10 @@ function loadServerEnv() {
       model: trim(process.env.GEMINI_MODEL) || 'gemini-2.0-flash',
       timeoutMs: intEnv('GEMINI_TIMEOUT_MS', 60000),
     },
+    /** Same value as Expo `EXPO_PUBLIC_REALTIME_VOICE_WORKER_URL` — set via Fly secrets for one source of truth. */
+    realtimeVoiceWorkerUrl: normalizePublicOriginUrl(
+      firstEnv('REALTIME_VOICE_WORKER_URL', 'EXPO_PUBLIC_REALTIME_VOICE_WORKER_URL')
+    ),
     smtp: {
       host: trim(process.env.SMTP_HOST),
       port: intEnv('SMTP_PORT', 587),
@@ -153,6 +164,12 @@ function assertServerEnv() {
   if (!e.gemini.apiKey) {
     console.warn(
       '[env] GEMINI_API_KEY (or GOOGLE_API_KEY / GOOGLE_GEMINI_API_KEY) is not set — Circle AI + photo support need it.'
+    );
+  }
+
+  if (!e.realtimeVoiceWorkerUrl) {
+    console.warn(
+      '[env] REALTIME_VOICE_WORKER_URL (or EXPO_PUBLIC_REALTIME_VOICE_WORKER_URL) is not set — voice rooms need the Worker URL on clients; API exposes it via GET /api/public/client-features when set.'
     );
   }
 

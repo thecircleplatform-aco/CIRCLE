@@ -5,7 +5,7 @@ import { AppScreenHeader } from './AppScreenHeader';
 import { useShellTheme } from '../contexts/ShellThemeContext';
 
 type Props = {
-  title: string;
+  title: React.ReactNode;
   /** One line under the title (e.g. value prop). */
   subtitle?: string;
   /** Rendered after the title row and before the search field. */

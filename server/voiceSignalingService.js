@@ -24,6 +24,7 @@ function sanitizeChatText(raw) {
 
 function setupVoiceSignaling(io) {
   const voiceNsp = io.of('/voice');
+  setupVoiceSignaling.voiceNsp = voiceNsp;
 
   voiceNsp.use((socket, next) => {
     try {
@@ -207,4 +208,73 @@ function setupVoiceSignaling(io) {
   });
 }
 
-module.exports = { setupVoiceSignaling };
+function emitVoiceHostModeration(payload) {
+  const nsp = setupVoiceSignaling.voiceNsp;
+  if (!nsp) return;
+  const roomId = safeString(payload?.roomId, 128);
+  const action = safeString(payload?.action, 24);
+  const actorUserId = safeString(payload?.actorUserId, 64);
+  const targetUserId = safeString(payload?.targetUserId, 64);
+  if (!roomId || !action) return;
+  const participantsForRoom = () => {
+    const room = nsp.adapter.rooms.get(roomId);
+    if (!room) return [];
+    const out = [];
+    for (const sid of room) {
+      const peer = nsp.sockets.get(sid);
+      if (!peer) continue;
+      out.push({
+        socketId: sid,
+        userId: String(peer.data.userId || ''),
+        muted: Boolean(peer.data.mutedByRoom?.get(roomId)),
+      });
+    }
+    return out;
+  };
+  if (action === 'end') {
+    nsp.to(roomId).emit('voice:room_ended', { roomId, actorUserId });
+    const room = nsp.adapter.rooms.get(roomId);
+    if (room) {
+      for (const sid of room) {
+        const peer = nsp.sockets.get(sid);
+        if (!peer) continue;
+        try {
+          peer.leave(roomId);
+          if (peer.data?.mutedByRoom?.delete) peer.data.mutedByRoom.delete(roomId);
+        } catch {
+          /* */
+        }
+      }
+    }
+    nsp.to(roomId).emit('voice:presence', { roomId, participants: [], leftUserId: actorUserId || undefined });
+    return;
+  }
+  if (!targetUserId) return;
+  const room = nsp.adapter.rooms.get(roomId);
+  if (!room) return;
+  for (const sid of room) {
+    const peer = nsp.sockets.get(sid);
+    if (!peer) continue;
+    if (String(peer.data.userId || '') !== targetUserId) continue;
+    if (action === 'mute') {
+      peer.emit('voice:host_muted', { roomId, actorUserId, targetUserId, muted: true });
+    } else if (action === 'remove') {
+      peer.emit('voice:kicked', { roomId, actorUserId, targetUserId });
+      try {
+        peer.leave(roomId);
+        if (peer.data?.mutedByRoom?.delete) peer.data.mutedByRoom.delete(roomId);
+      } catch {
+        /* */
+      }
+    }
+  }
+  if (action === 'remove') {
+    nsp.to(roomId).emit('voice:presence', {
+      roomId,
+      participants: participantsForRoom(),
+      leftUserId: targetUserId,
+    });
+  }
+}
+
+module.exports = { setupVoiceSignaling, emitVoiceHostModeration };

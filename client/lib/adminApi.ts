@@ -207,6 +207,55 @@ export type AdminUserStorageUsage = {
   };
 };
 
+export type CreatorStudioAdminApplication = {
+  id: string;
+  userId: string;
+  status: 'pending' | 'approved' | 'rejected';
+  fullName: string;
+  email: string;
+  portfolioUrl: string | null;
+  motivation: string;
+  experience: string | null;
+  reviewNote: string | null;
+  reviewedBy: string | null;
+  reviewedAt: number | null;
+  onboardingStep?: number;
+  submittedAt?: number | null;
+  payload?: {
+    identity?: { fullName?: string; email?: string; creatorTagline?: string };
+    portfolio?: { portfolioUrl?: string; motivation?: string; experience?: string };
+    branding?: { logoUrl?: string; bannerUrl?: string; pitchDeckUrl?: string };
+    circlePlan?: { plannedCircleName?: string; plannedCircleNiche?: string; plannedMemberRange?: string };
+    teamPlan?: { expectedAdminCount?: number; rolesExpectation?: string };
+    monetization?: { revenueModels?: string[]; adRevenuePreference?: string; notes?: string };
+    purpose?: { useType?: 'personal' | 'business' | '' };
+    classification?: { circleType?: string; operatingRegion?: string; primaryLanguage?: string };
+    intent?: { purposeStatement?: string; primaryOutcomes?: string[]; targetAudience?: string };
+    organizationProfile?: { orgName?: string; websiteUrl?: string; linkedinUrl?: string; orgStage?: string };
+    programPlan?: { cadence?: string; launchPlan30d?: string };
+    governance?: { moderationStyle?: string; adminStructure?: string };
+    verification?: { proofLinks?: string[]; approvalJustification?: string };
+  };
+  reviewSummary?: {
+    useType?: 'personal' | 'business' | null;
+    circleType?: string | null;
+    orgStage?: string | null;
+    moderationStyle?: string | null;
+    expectedAdminCount?: number;
+    monetizationIntent?: string[];
+    verificationProvided?: boolean;
+  };
+  scorecard?: { clarity?: number; readiness?: number; safety?: number; evidence?: number };
+  timeline?: Array<{ at: number; status: string; action: string }>;
+  createdAt: number;
+  updatedAt: number;
+  user?: {
+    displayName: string;
+    circleId: string | null;
+    avatarUrl: string | null;
+  };
+};
+
 export type AdminDownloadAction = {
   label: string;
   href: string;
@@ -385,6 +434,48 @@ export async function fetchAdminSupportQueue(
     'admin_support_queue'
   );
   return Array.isArray(data.items) ? (data.items as AdminSupportQueueItem[]) : [];
+}
+
+export async function fetchCreatorStudioApplicationsAdmin(
+  sessionUserId: string,
+  opts?: { status?: 'pending' | 'approved' | 'rejected' | ''; limit?: number }
+): Promise<CreatorStudioAdminApplication[]> {
+  const q = new URLSearchParams();
+  if (opts?.status) q.set('status', opts.status);
+  if (opts?.limit != null) q.set('limit', String(opts.limit));
+  const data = await adminFetch(
+    sessionUserId,
+    `/api/admin/creator-studio/applications${q.toString() ? `?${q}` : ''}`,
+    undefined,
+    'admin_creator_studio_applications'
+  );
+  return Array.isArray(data.items) ? (data.items as CreatorStudioAdminApplication[]) : [];
+}
+
+export async function approveCreatorStudioApplicationAdmin(
+  sessionUserId: string,
+  applicationId: string,
+  reviewNote?: string
+): Promise<void> {
+  await adminFetch(
+    sessionUserId,
+    `/api/admin/creator-studio/applications/${encodeURIComponent(applicationId)}/approve`,
+    { method: 'POST', body: JSON.stringify({ reviewNote: reviewNote || '' }) },
+    'admin_creator_studio_approve'
+  );
+}
+
+export async function rejectCreatorStudioApplicationAdmin(
+  sessionUserId: string,
+  applicationId: string,
+  reviewNote?: string
+): Promise<void> {
+  await adminFetch(
+    sessionUserId,
+    `/api/admin/creator-studio/applications/${encodeURIComponent(applicationId)}/reject`,
+    { method: 'POST', body: JSON.stringify({ reviewNote: reviewNote || '' }) },
+    'admin_creator_studio_reject'
+  );
 }
 
 export async function postAdminUserFlag(sessionUserId: string, userId: string, reason: string): Promise<void> {

@@ -3,7 +3,7 @@ import { StyleSheet, Text, View, type StyleProp, type ViewStyle } from 'react-na
 import { useShellTheme } from '../contexts/ShellThemeContext';
 
 export type AppScreenHeaderProps = {
-  title: string;
+  title: React.ReactNode;
   subtitle?: string;
   /** When set, passed to `Text` `numberOfLines` for the subtitle. Omit for no limit (e.g. Rooms explainer). */
   subtitleNumberOfLines?: number;

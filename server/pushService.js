@@ -3,6 +3,7 @@ const { one, many, q } = require('./db');
 
 const EXPO_PUSH_URL = 'https://exp.host/--/api/v2/push/send';
 const GHOST_AGENT_ID = 'ghost-agent';
+const EDDIE_AGENT_ID = 'eddie-agent';
 
 function newId() {
   return crypto.randomUUID();
@@ -137,22 +138,25 @@ async function notificationTitleForChat(chatId) {
 function bodyPreviewFromRow(row, { forUserId } = {}) {
   const r = row || {};
   const type = String(r.type || '');
-  const senderGhost = String(r.sender_id || '') === GHOST_AGENT_ID;
+  const sid = String(r.sender_id || '');
+  const senderPrivateAgent =
+    (sid === GHOST_AGENT_ID || sid === EDDIE_AGENT_ID) &&
+    typeof r.ghost_requester_id === 'string' &&
+    r.ghost_requester_id.trim().length >= 8;
   const ghostReq =
     typeof r.ghost_requester_id === 'string' && r.ghost_requester_id.trim().length >= 8
       ? r.ghost_requester_id.trim()
       : null;
   const ghostPublic = Number(r.ghost_public || 0) === 1;
-  if (senderGhost && ghostReq && !ghostPublic && forUserId && forUserId !== ghostReq) {
-    return 'New secured Ghost reply';
+  if (senderPrivateAgent && ghostReq && !ghostPublic && forUserId && forUserId !== ghostReq) {
+    return sid === EDDIE_AGENT_ID ? 'New secured Eddie reply' : 'New secured Ghost reply';
   }
-  const userGhostCmd =
-    !senderGhost &&
+  const userAgentCmd =
     ghostReq &&
     String(r.sender_id || '') === ghostReq &&
-    /^\s*\/(?:ghost|ghist)\b/i.test(String(r.text || ''));
-  if (userGhostCmd && !ghostPublic && forUserId && forUserId !== String(r.sender_id || '')) {
-    return 'Secured /ghost command';
+    /^\s*\/(?:ghost|ghist|eddie)\b/i.test(String(r.text || ''));
+  if (userAgentCmd && !ghostPublic && forUserId && forUserId !== String(r.sender_id || '')) {
+    return 'Secured agent command';
   }
   if (type === 'text') {
     const text = String(r.text || '')
@@ -175,14 +179,25 @@ async function pollQuestionForMessage(messageId) {
 }
 
 async function recipientUserIdsForPush(chatId, senderId, row) {
-  const senderGhost = String(row.sender_id || '') === GHOST_AGENT_ID;
+  const sid = String(row.sender_id || '');
   const ghostReq =
     typeof row.ghost_requester_id === 'string' && row.ghost_requester_id.trim().length >= 8
       ? row.ghost_requester_id.trim()
       : null;
   const ghostPublic = Number(row.ghost_public || 0) === 1;
 
-  if (senderGhost && !ghostPublic && ghostReq) {
+  const userPrivateAgentCmd =
+    ghostReq &&
+    !ghostPublic &&
+    sid === ghostReq &&
+    /^\s*\/(?:ghost|ghist|eddie)\b/i.test(String(row.text || ''));
+  if (userPrivateAgentCmd) {
+    return [];
+  }
+
+  const senderPrivateAgent =
+    (sid === GHOST_AGENT_ID || sid === EDDIE_AGENT_ID) && !ghostPublic && ghostReq;
+  if (senderPrivateAgent) {
     const m = await one(
       `SELECT cm.user_id
          FROM chat_members cm
@@ -217,9 +232,24 @@ async function sendExpoPushChunk(messages) {
     },
     body: JSON.stringify(messages),
   });
+  const txt = await res.text().catch(() => '');
   if (!res.ok) {
-    const txt = await res.text().catch(() => '');
-    console.warn('[push] expo api', res.status, txt.slice(0, 200));
+    console.warn('[push] expo api', res.status, txt.slice(0, 400));
+    return;
+  }
+  try {
+    const parsed = JSON.parse(txt);
+    const data = Array.isArray(parsed?.data) ? parsed.data : [];
+    for (let i = 0; i < data.length; i += 1) {
+      const ticket = data[i];
+      if (ticket?.status === 'error') {
+        const msg = ticket.message || ticket.details?.error || 'unknown';
+        const to = messages[i]?.to ? String(messages[i].to).slice(0, 48) : '';
+        console.warn('[push] expo ticket error', msg, to ? `to=${to}` : '');
+      }
+    }
+  } catch {
+    /* non-JSON body */
   }
 }
 

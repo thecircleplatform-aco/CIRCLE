@@ -11,7 +11,7 @@ export type SentMediaItem = {
   width?: number | null;
   height?: number | null;
   sentAt: number;
-  kind: 'image' | 'video' | 'voice';
+  kind: 'image' | 'video' | 'voice' | 'sticker';
 };
 
 const LOCAL_CACHE_KEYS = ['circle_chat_list_prefs_v1', 'circle_chat_list_prefs_v2'];
@@ -34,7 +34,7 @@ export async function clearAppCacheData(): Promise<void> {
 
 export async function fetchSentMedia(
   userId: string,
-  kind: 'image' | 'video' | 'voice' = 'image'
+  kind: 'image' | 'video' | 'voice' | 'sticker' = 'image'
 ): Promise<SentMediaItem[]> {
   const api = circleApiBaseUrl();
   const res = await fetch(`${api}/api/storage/media?kind=${encodeURIComponent(kind)}&limit=100`, {

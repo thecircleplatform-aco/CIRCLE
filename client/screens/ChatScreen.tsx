@@ -58,7 +58,7 @@ import { resolveShadow } from '../lib/platformShadow';
 import { ChatMediaAttachModal } from '../components/chats/ChatMediaAttachModal';
 import { queueDmP2pOutgoing } from '../calls/dmP2pCallStore';
 import { requestDmDirectVoiceCall } from '../hooks/useNavigationStore';
-import { hasRealtimeVoiceWorkerUrl } from '../lib/realtimeVoiceApi';
+import { hasRealtimeVoiceWorkerUrl, prefetchRealtimeVoiceWorkerUrl } from '../lib/realtimeVoiceApi';
 import DmIncomingVoiceCallOverlay from '../components/DmIncomingVoiceCallOverlay';
 import { type ChatComposerRef } from '../components/ChatComposer';
 import {
@@ -94,11 +94,13 @@ import { MessageInlineReply } from '../components/quickReply/MessageInlineReply'
 import { SwipeableMessageBubble } from '../components/quickReply/SwipeableMessageBubble';
 import { TranslationLanguagePicker } from '../components/TranslationLanguagePicker';
 import { VoiceBubble } from '../components/chat/VoiceBubble';
+import { ChatAttachSheet } from '../components/chat/ChatAttachSheet';
 import { ComposerBar } from '../components/chat/ComposerBar';
 import { ChatCircleQuickMenuModal } from '../components/chat/ChatCircleQuickMenuModal';
 import ChatAvatarQuickActionsModal, {
   type ChatAvatarQuickActionsAnchorRect,
 } from '../components/chats/ChatAvatarQuickActionsModal';
+import GroupInfoModal from '../components/chats/GroupInfoModal';
 import SettingsScreen from './SettingsScreen';
 import CircleInfoScreen from './CircleInfoScreen';
 import { useMessageActions } from '../hooks/useMessageActions';
@@ -340,6 +342,8 @@ const FLOATING_COMPOSER_SPACE = 128;
 const PEER_TYPING_LIST_PAD = 36;
 /** Extra list padding when the Telegram-style emoji/sticker panel is open (footer grows). */
 const ACCESSORY_LIST_PAD = 352;
+/** List tail room when the inline + attach strip is open (matches footer height growth). */
+const ATTACH_SHEET_LIST_PAD = 124;
 /** Same as shell dark `bg` / safe area — avoids a second blue-gray plane behind messages. */
 const CHAT_TILE_DARK_BASE_COLOR = '#000000';
 const CHAT_DOODLE_DARK_ASSET = require('../assets/screen-backgrounds/chatdoodle-dark.svg');
@@ -476,6 +480,8 @@ export default function ChatScreen({
   const [showScrollToBottom, setShowScrollToBottom] = useState(false);
   /** In-app emoji / GIF / sticker strip; keeps the typing area “up” like Telegram’s sticker keyboard. */
   const [composerAccessory, setComposerAccessory] = useState<null | { tab: AccessoryTabId }>(null);
+  /** Inline + menu (same column as composer / emoji keyboard — not a centered modal). */
+  const [attachSheetOpen, setAttachSheetOpen] = useState(false);
   const [mediaAttachOpen, setMediaAttachOpen] = useState(false);
   const [stickerWorkshopOpen, setStickerWorkshopOpen] = useState(false);
   const [customStickerPacks, setCustomStickerPacks] = useState<CustomStickerPack[]>([]);
@@ -540,21 +546,25 @@ export default function ChatScreen({
   const [translations, setTranslations] = useState<Record<string, { text: string; lang: string }>>(
     () => ({})
   );
+  const translationsRef = useRef(translations);
+  translationsRef.current = translations;
   const [messageSearchOpen, setMessageSearchOpen] = useState(false);
   const [messageSearchQuery, setMessageSearchQuery] = useState('');
   const [messageSearchMatchIndex, setMessageSearchMatchIndex] = useState(0);
   const messageSearchInputRef = useRef<TextInput>(null);
   const [preferredLangCode, setPreferredLangCode] = useState('en');
-  /** Default off until prefs load; header toggles chat translation (triple-tap to translate when on). */
+  /** Default off until prefs load; when on, incoming/outgoing text is translated into the chosen language. */
   const [autoTranslateEnabled, setAutoTranslateEnabled] = useState(false);
   const [powerSavingEnabled, setPowerSavingEnabled] = useState(false);
   const joinSessionAtRef = useRef<number>(Date.now());
   const autoTranslateInflightRef = useRef<Set<string>>(new Set());
+  const autoTranslateSweepTokenRef = useRef(0);
   const composerRef = useRef<ChatComposerRef>(null);
   const { replyTarget, setReplyTarget, clearReplyTarget } = useReplyStore();
   const [settingsVisible, setSettingsVisible] = useState(false);
   const [circleQuickMenuVisible, setCircleQuickMenuVisible] = useState(false);
   const [circleInfoOpen, setCircleInfoOpen] = useState(false);
+  const [groupInfoOpen, setGroupInfoOpen] = useState(false);
   const [roomTitle, setRoomTitle] = useState('Circle');
   const [dmUiSecret, setDmUiSecret] = useState(false);
 
@@ -588,6 +598,10 @@ export default function ChatScreen({
     [chatMode, routeTarget]
   );
 
+  useEffect(() => {
+    setGroupInfoOpen(false);
+  }, [chatMode, routeTarget]);
+
   /**
    * Canonical peer user id for the open DM (from `openDmApi`); prefer over `routeTarget` so calls work
    * if the URL uses an alias and for short ids that must not fall back to legacy P2P.
@@ -606,6 +620,7 @@ export default function ChatScreen({
           setMemoryAccessToken(s.accessToken ?? null);
           const peer = peerEarly || String(dmPeerUserId ?? routeTarget ?? '').trim();
 
+          await prefetchRealtimeVoiceWorkerUrl();
           const useRealtimeKitDm =
             hasRealtimeVoiceWorkerUrl() && chatMode === 'dm' && peer.length > 0 && !isSupportDmChat;
 
@@ -783,6 +798,26 @@ export default function ChatScreen({
       setDmHeaderAvatarMenuOpen(true);
     });
   }, [chatMode, onOpenUserProfile, isSupportDmChat]);
+
+  const handleGroupMembersCountUpdated = useCallback((n: number) => {
+    setRoomMemberCount(n);
+  }, []);
+
+  const handleGroupTitleRenamed = useCallback((ttl: string) => {
+    setRoomTitle(ttl);
+  }, []);
+
+  const handleGroupProfileOpenFromInfo = useCallback(
+    (profileUserId: string) => {
+      setGroupInfoOpen(false);
+      onOpenUserProfile?.(profileUserId);
+    },
+    [onOpenUserProfile]
+  );
+
+  const handleGroupLeftFromInfo = useCallback(() => {
+    onGoHome?.();
+  }, [onGoHome]);
 
   const onDmHeaderQuickMenuMessage = useCallback(() => {
     closeDmHeaderAvatarMenu();
@@ -1053,7 +1088,7 @@ export default function ChatScreen({
       const targetCode = (opts?.langCode || preferredLangCode || 'en').trim();
       const targetLabel = opts?.langLabel || preferredLangLabel;
       if (!targetCode) return;
-      if (!opts?.force && translations[row.id]) return;
+      if (!opts?.force && translationsRef.current[row.id]) return;
       if (autoTranslateInflightRef.current.has(row.id)) return;
       autoTranslateInflightRef.current.add(row.id);
       try {
@@ -1076,8 +1111,41 @@ export default function ChatScreen({
         autoTranslateInflightRef.current.delete(row.id);
       }
     },
-    [preferredLangCode, preferredLangLabel, translations, userId]
+    [preferredLangCode, preferredLangLabel, userId]
   );
+
+  /** While chat translation is on, translate eligible messages (text / voice transcript) in batches. */
+  useEffect(() => {
+    if (!userId || !autoTranslateEnabled || powerSavingEnabled) return;
+
+    const sweepToken = ++autoTranslateSweepTokenRef.current;
+    let cancelled = false;
+    const START_DELAY_MS = 90;
+    const BETWEEN_MS = 85;
+
+    const timer = setTimeout(() => {
+      void (async () => {
+        const list = messagesRef.current;
+        const pending = list.filter((m) => {
+          if (!messagePlainTextForTranslate(m)) return false;
+          if (translationsRef.current[m.id]) return false;
+          if (autoTranslateInflightRef.current.has(m.id)) return false;
+          return true;
+        });
+        for (const m of pending) {
+          if (cancelled || autoTranslateSweepTokenRef.current !== sweepToken) return;
+          await translateMessageIntoPreferredLang(m);
+          if (cancelled || autoTranslateSweepTokenRef.current !== sweepToken) return;
+          await new Promise<void>((resolve) => setTimeout(resolve, BETWEEN_MS));
+        }
+      })();
+    }, START_DELAY_MS);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [messages, userId, autoTranslateEnabled, powerSavingEnabled, translateMessageIntoPreferredLang]);
 
   useEffect(() => {
     if (!userId || !chatId) return;
@@ -1830,6 +1898,10 @@ export default function ChatScreen({
         setMediaAttachOpen(false);
         return true;
       }
+      if (attachSheetOpen) {
+        setAttachSheetOpen(false);
+        return true;
+      }
       if (composerAccessory) {
         setComposerAccessory(null);
         return true;
@@ -1865,6 +1937,7 @@ export default function ChatScreen({
     translatePickerMode,
     contextMenu,
     mediaAttachOpen,
+    attachSheetOpen,
     composerAccessory,
     voiceChromeOpen,
     messageSearchOpen,
@@ -2519,16 +2592,16 @@ export default function ChatScreen({
         const agentTitle = isGhostAgent ? 'Ghost Security' : 'Eddie Companion';
         const chartPayload = parseAgentChartPayload(item.text || '');
         const ghostMeta =
-          isGhostAgent && item.kind === 'text'
+          (isGhostAgent || isEddieAgent) && item.kind === 'text'
             ? (item as {
                 ghostContentHidden?: boolean;
                 ghostCanTogglePublic?: boolean;
                 ghostPublic?: boolean;
               })
             : {};
-        const ghostContentHidden = Boolean(isGhostAgent && ghostMeta.ghostContentHidden);
-        const ghostCanToggle = Boolean(isGhostAgent && ghostMeta.ghostCanTogglePublic && userId);
-        const ghostIsPublic = Boolean(isGhostAgent && ghostMeta.ghostPublic);
+        const ghostContentHidden = Boolean((isGhostAgent || isEddieAgent) && ghostMeta.ghostContentHidden);
+        const ghostCanToggle = Boolean((isGhostAgent || isEddieAgent) && ghostMeta.ghostCanTogglePublic && userId);
+        const ghostIsPublic = Boolean((isGhostAgent || isEddieAgent) && ghostMeta.ghostPublic);
         const ghostToggleColor = darkMode ? '#fecaca' : '#991b1b';
         const compactAgentChart = windowWidth <= 420;
         const resolvedChartSize =
@@ -2543,6 +2616,14 @@ export default function ChatScreen({
                 void translateMessageIntoPreferredLang(item, { force: true });
               }
             : undefined;
+        const parsedPlain =
+          typeof chartPayload.plainText === 'string' ? chartPayload.plainText.trim() : '';
+        const agentVisibleBody =
+          parsedPlain.length > 0
+            ? String(chartPayload.plainText ?? '')
+            : typeof item.text === 'string'
+              ? item.text
+              : '';
         return (
           <Animated.View
             entering={FadeInDown.duration(160)}
@@ -2566,7 +2647,7 @@ export default function ChatScreen({
                 {...webContextMenuProps}
               >
                 <View style={styles.agentCardLeadRow}>
-                  {isGhostAgent && ghostCanToggle ? (
+                  {(isGhostAgent || isEddieAgent) && ghostCanToggle ? (
                     <Pressable
                       hitSlop={8}
                       onPress={() => void toggleGhostPublicForMessage(item.id, !ghostIsPublic)}
@@ -2574,8 +2655,12 @@ export default function ChatScreen({
                       accessibilityRole="button"
                       accessibilityLabel={
                         ghostIsPublic
-                          ? 'Hide Ghost Security reply from others in this chat'
-                          : 'Show Ghost Security reply to everyone in this chat'
+                          ? isGhostAgent
+                            ? 'Hide Ghost Security reply from others in this chat'
+                            : 'Hide Eddie Companion reply from others in this chat'
+                          : isGhostAgent
+                            ? 'Show Ghost Security reply to everyone in this chat'
+                            : 'Show Eddie Companion reply to everyone in this chat'
                       }
                     >
                       {ghostIsPublic ? (
@@ -2596,7 +2681,6 @@ export default function ChatScreen({
                           ? styles.agentGhostCardLight
                           : styles.agentEddieCardLight,
                       ghostContentHidden ? { opacity: 0.9 } : null,
-                      isGhostAgent && ghostCanToggle && styles.agentMessageCardWithLead,
                     ]}
                   >
                   {quoted ? (
@@ -2656,8 +2740,9 @@ export default function ChatScreen({
                       </Text>
                     </View>
                   </View>
-                  {!!chartPayload.plainText ? (
+                  {agentVisibleBody.trim().length > 0 ? (
                     <Text
+                      selectable={Platform.OS !== 'web'}
                       style={[
                         styles.agentMessageBody,
                         isGhostAgent && styles.agentMessageBodyGhost,
@@ -2666,8 +2751,14 @@ export default function ChatScreen({
                       ]}
                     >
                       <MentionTextParts
-                        text={chartPayload.plainText}
+                        text={agentVisibleBody.trim()}
                         isOutgoing={false}
+                        plainStyle={[
+                          styles.agentMessageBody,
+                          isGhostAgent && styles.agentMessageBodyGhost,
+                          !darkMode && styles.agentMessageBodyLight,
+                          !darkMode && isGhostAgent && styles.agentMessageBodyGhostLight,
+                        ]}
                         onMentionPress={openProfileFromMention}
                         highlightQuery={messageSearchActiveHighlight}
                       />
@@ -3459,7 +3550,7 @@ export default function ChatScreen({
   const listPadding = useMemo(
     () => ({
       paddingTop: 12,
-      paddingHorizontal: 10,
+      paddingHorizontal: 4,
       flexGrow: 1,
       paddingBottom:
         90 +
@@ -3467,12 +3558,14 @@ export default function ChatScreen({
         FLOATING_COMPOSER_SPACE +
         composerBottomInset +
         (composerAccessory ? ACCESSORY_LIST_PAD : 0) +
+        (attachSheetOpen ? ATTACH_SHEET_LIST_PAD : 0) +
         (peerIsTyping ? PEER_TYPING_LIST_PAD : 0),
     }),
-    [composerBottomInset, composerAccessory, peerIsTyping]
+    [composerBottomInset, composerAccessory, attachSheetOpen, peerIsTyping]
   );
 
   const accessoryOpen = composerAccessory != null;
+  const attachOrAccessoryOpen = accessoryOpen || attachSheetOpen;
 
   const openSmileyPanel = useCallback(() => {
     setComposerAccessory({ tab: 'emoji' });
@@ -3492,9 +3585,32 @@ export default function ChatScreen({
     setComposerAccessory(null);
   }, []);
 
+  const openSmileyFromAttachSheet = useCallback(() => {
+    setAttachSheetOpen(false);
+    openSmileyPanel();
+  }, [openSmileyPanel]);
+
+  const openMediaFromAttachSheet = useCallback(() => {
+    if (!connected || !chatContextReady) return;
+    setAttachSheetOpen(false);
+    setComposerAccessory(null);
+    Keyboard.dismiss();
+    setMediaAttachOpen(true);
+  }, [connected, chatContextReady]);
+
   const onAccessoryTabChange = useCallback((tab: AccessoryTabId) => {
     setComposerAccessory((prev) => (prev ? { tab } : { tab }));
   }, []);
+
+  useEffect(() => {
+    if (composerAccessory) setAttachSheetOpen(false);
+  }, [composerAccessory]);
+
+  /** Hide OS keyboard when the inline attach strip opens (keyboard-style panel above the composer). */
+  useEffect(() => {
+    if (!attachSheetOpen) return;
+    Keyboard.dismiss();
+  }, [attachSheetOpen]);
 
   const askEddieCoach = useCallback(
     async (query: string) => {
@@ -3515,7 +3631,7 @@ export default function ChatScreen({
 
   if (sessionError) {
     return (
-      <SafeAreaView style={styles.safe} edges={['top', 'left', 'right']}>
+      <SafeAreaView style={styles.safe} edges={['top']}>
         <StatusBar style="dark" />
         <View style={styles.sessionErr}>
           <Text style={styles.sessionErrTitle}>Could not start session</Text>
@@ -3570,7 +3686,7 @@ export default function ChatScreen({
   }
 
   return (
-    <SafeAreaView style={[styles.safe, darkMode && styles.safeDark]} edges={['top', 'left', 'right']}>
+    <SafeAreaView style={[styles.safe, darkMode && styles.safeDark]} edges={['top']}>
       <StatusBar style={darkMode ? 'light' : 'dark'} />
       <ScreenProfiler id="Chat">
       <View style={styles.flex}>
@@ -3666,13 +3782,19 @@ export default function ChatScreen({
                     openDmPeerProfile();
                     return;
                   }
+                  if (chatMode === 'group') {
+                    setGroupInfoOpen(true);
+                    return;
+                  }
                   setSettingsVisible(true);
                 }}
                 accessibilityRole="button"
                 accessibilityLabel={
                   chatMode === 'dm' && onOpenUserProfile && !isSupportDmChat
                     ? 'View profile'
-                    : `Open ${roomTitle} settings`
+                    : chatMode === 'group'
+                      ? 'Group info'
+                      : `Open ${roomTitle} settings`
                 }
               >
                 <Text style={[styles.title, darkMode && styles.titleDark]} numberOfLines={1}>
@@ -3768,7 +3890,7 @@ export default function ChatScreen({
                 accessibilityRole="button"
                 accessibilityLabel={
                   autoTranslateEnabled
-                    ? 'Chat translation on. Triple-tap a message to translate. Long press to change target language.'
+                    ? 'Chat translation on. Messages are translated automatically. Long press to change target language.'
                     : 'Chat translation off. Tap to turn on, long press to choose target language.'
                 }
                 onPress={toggleChatTranslation}
@@ -3983,7 +4105,7 @@ export default function ChatScreen({
                   removeClippedSubviews
                   onContentSizeChange={onListContentSizeChange}
                   keyboardShouldPersistTaps="handled"
-                  keyboardDismissMode={accessoryOpen ? 'none' : 'on-drag'}
+                  keyboardDismissMode={attachOrAccessoryOpen ? 'none' : 'on-drag'}
                   ListEmptyComponent={
                     <View style={styles.empty}>
                       <AppListStateBlock
@@ -4016,7 +4138,7 @@ export default function ChatScreen({
                   onContentSizeChange={onListContentSizeChange}
                   keyboardShouldPersistTaps="handled"
                   keyboardDismissMode={
-                    accessoryOpen ? 'none' : Platform.OS === 'ios' ? 'interactive' : 'on-drag'
+                    attachOrAccessoryOpen ? 'none' : Platform.OS === 'ios' ? 'interactive' : 'on-drag'
                   }
                   ListEmptyComponent={
                     <View style={styles.empty}>
@@ -4041,7 +4163,7 @@ export default function ChatScreen({
               ) : null}
             </View>
 
-            {accessoryOpen ? (
+            {attachOrAccessoryOpen ? (
               <Animated.View
                 entering={FadeIn.duration(220)}
                 exiting={FadeOut.duration(160)}
@@ -4049,8 +4171,17 @@ export default function ChatScreen({
               >
                 <Pressable
                   accessibilityRole="button"
-                  accessibilityLabel="Dismiss emoji and Eddie panel"
-                  onPress={onAccessoryCloseOnly}
+                  accessibilityLabel={
+                    accessoryOpen && attachSheetOpen
+                      ? 'Dismiss panels'
+                      : accessoryOpen
+                        ? 'Dismiss emoji and Eddie panel'
+                        : 'Dismiss attachment options'
+                  }
+                  onPress={() => {
+                    if (accessoryOpen) onAccessoryCloseOnly();
+                    if (attachSheetOpen) setAttachSheetOpen(false);
+                  }}
                   style={StyleSheet.absoluteFillObject}
                 />
               </Animated.View>
@@ -4070,6 +4201,19 @@ export default function ChatScreen({
                 setFooterColumnHeight(e.nativeEvent.layout.height);
               }}
             >
+              {attachSheetOpen ? (
+                <Animated.View
+                  entering={SlideInDown.springify().damping(17).stiffness(220)}
+                  exiting={SlideOutDown.duration(200).springify().damping(18)}
+                  style={styles.accessoryPanelWrap}
+                >
+                  <ChatAttachSheet
+                    darkMode={darkMode}
+                    onOpenSmiley={openSmileyFromAttachSheet}
+                    onOpenMedia={openMediaFromAttachSheet}
+                  />
+                </Animated.View>
+              ) : null}
               <ComposerBar
                 ref={composerRef}
                 value={draft}
@@ -4081,6 +4225,8 @@ export default function ChatScreen({
                 replyTarget={replyTarget}
                 onClearReply={clearReplyTarget}
                 accessoryOpen={accessoryOpen}
+                attachSheetOpen={attachSheetOpen}
+                onAttachSheetOpenChange={setAttachSheetOpen}
                 onOpenSmileyPanel={openSmileyPanel}
                 onOpenMediaPicker={() => {
                   if (!connected || !chatContextReady) return;
@@ -4344,6 +4490,19 @@ export default function ChatScreen({
           presentation="modal"
         />
       ) : null}
+      {chatMode === 'group' ? (
+        <GroupInfoModal
+          visible={groupInfoOpen}
+          onClose={() => setGroupInfoOpen(false)}
+          userId={userId}
+          groupChatId={chatId ?? routeTarget}
+          initialTitle={roomTitle}
+          onLeftGroup={handleGroupLeftFromInfo}
+          onTitleChanged={handleGroupTitleRenamed}
+          onMembersCountChanged={handleGroupMembersCountUpdated}
+          onOpenUserProfile={handleGroupProfileOpenFromInfo}
+        />
+      ) : null}
       <ChatAvatarQuickActionsModal
         visible={dmHeaderAvatarMenuOpen}
         anchorRect={dmHeaderAvatarAnchor}
@@ -4401,7 +4560,7 @@ const styles = StyleSheet.create({
     right: 0,
     width: '100%',
     zIndex: 8,
-    paddingHorizontal: 8,
+    paddingHorizontal: 4,
     backgroundColor: 'transparent',
     borderTopWidth: 0,
   },
@@ -4462,8 +4621,9 @@ const styles = StyleSheet.create({
     position: 'relative',
     backgroundColor: CHAT_TILE_BASE_COLOR,
   },
+  /** Same ink as doodle SVG base rect — avoids thin side strips if SVG size lags layout by 1px. */
   listShellDark: {
-    backgroundColor: 'transparent',
+    backgroundColor: CHAT_TILE_DARK_BASE_COLOR,
   },
   list: {
     flex: 1,
@@ -5166,7 +5326,7 @@ const styles = StyleSheet.create({
   },
   agentCardLeadRow: {
     width: '100%',
-    maxWidth: 760,
+    maxWidth: 2000,
     flexDirection: 'row',
     alignItems: 'flex-start',
     gap: 8,
@@ -5177,13 +5337,12 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     alignItems: 'center',
   },
-  agentMessageCardWithLead: {
-    flex: 1,
-    minWidth: 0,
-  },
   agentMessageCard: {
+    flexGrow: 1,
+    flexShrink: 1,
+    minWidth: 0,
     width: '100%',
-    maxWidth: 760,
+    maxWidth: 2000,
     borderRadius: 8,
     borderWidth: StyleSheet.hairlineWidth,
     paddingHorizontal: 12,

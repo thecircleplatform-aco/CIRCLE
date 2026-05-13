@@ -122,7 +122,7 @@ async function getUserGroupContext(viewerUserId, chatId) {
   const cid = String(chatId || '').trim();
   if (uid.length < 8 || !cid) return null;
   const row = await one(
-    `SELECT g.id AS group_id, g.chat_id, g.title,
+    `SELECT g.id AS group_id, g.chat_id, g.title, g.creator_user_id,
             (SELECT COUNT(*)::bigint FROM chat_members cm WHERE cm.chat_id = g.chat_id) AS member_count
        FROM user_groups g
        JOIN chat_members me ON me.chat_id = g.chat_id AND me.user_id = ?
@@ -131,13 +131,79 @@ async function getUserGroupContext(viewerUserId, chatId) {
     [uid, cid]
   );
   if (!row) return null;
+  const creatorId = row.creator_user_id != null ? String(row.creator_user_id).trim() : '';
   return {
     groupId: String(row.group_id),
     chatId: String(row.chat_id),
     title: String(row.title || 'Group'),
     memberCount: Number(row.member_count || 0),
     isMember: true,
+    isCreator: Boolean(creatorId && creatorId === uid),
+    creatorUserId: creatorId || null,
   };
+}
+
+/**
+ * Members with display info; null if viewer is not in the group chat.
+ */
+async function listUserGroupMembers(viewerUserId, chatId) {
+  const uid = String(viewerUserId || '').trim();
+  const chat = String(chatId || '').trim();
+  if (uid.length < 8 || !chat) return null;
+  const ok = await one('SELECT 1 AS x FROM chat_members WHERE chat_id = ? AND user_id = ? LIMIT 1', [
+    chat,
+    uid,
+  ]);
+  if (!ok) return null;
+  const rows = await many(
+    `SELECT u.id AS user_id,
+            COALESCE(NULLIF(TRIM(u.display_name), ''), 'Member') AS display_name,
+            NULLIF(TRIM(u.circle_id), '') AS circle_id,
+            u.avatar_url AS avatar_url,
+            COALESCE(NULLIF(TRIM(u.gender), ''), 'other') AS gender
+       FROM chat_members cm
+       JOIN users u ON u.id = cm.user_id
+      WHERE cm.chat_id = ?
+      ORDER BY LOWER(COALESCE(NULLIF(TRIM(u.display_name), ''), u.circle_id, u.id)) ASC`,
+    [chat]
+  );
+  return rows.map((r) => ({
+    userId: String(r.user_id),
+    displayName: String(r.display_name || 'Member'),
+    circleId: r.circle_id ? String(r.circle_id).trim() : null,
+    avatarUrl: r.avatar_url ? String(r.avatar_url) : null,
+    gender: String(r.gender || 'other').trim().toLowerCase(),
+  }));
+}
+
+async function renameUserGroup(actorUserId, chatId, rawTitle) {
+  const actor = String(actorUserId || '').trim();
+  const chat = String(chatId || '').trim();
+  if (actor.length < 8 || !chat) {
+    const e = new Error('bad_request');
+    e.code = 'bad_request';
+    throw e;
+  }
+  const g = await one(
+    'SELECT id, creator_user_id FROM user_groups WHERE chat_id = ? LIMIT 1',
+    [chat]
+  );
+  if (!g) {
+    const e = new Error('not_found');
+    e.code = 'not_found';
+    throw e;
+  }
+  const creatorId = g.creator_user_id != null ? String(g.creator_user_id).trim() : '';
+  if (!creatorId || creatorId !== actor) {
+    const e = new Error('not_creator');
+    e.code = 'not_creator';
+    throw e;
+  }
+  const ttl = normalizeTitle(rawTitle);
+  const gid = String(g.id);
+  await q('UPDATE user_groups SET title = ? WHERE id = ?', [ttl, gid]);
+  await q('UPDATE chats SET title = ? WHERE id = ?', [ttl, chat]);
+  return { title: ttl };
 }
 
 async function addMemberToUserGroup(actorUserId, chatId, peerCircleIdRaw) {
@@ -212,6 +278,8 @@ module.exports = {
   createUserGroup,
   listUserGroupsForUser,
   getUserGroupContext,
+  listUserGroupMembers,
+  renameUserGroup,
   addMemberToUserGroup,
   leaveUserGroup,
 };

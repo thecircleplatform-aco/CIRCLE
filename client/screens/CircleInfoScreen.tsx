@@ -1,7 +1,7 @@
 import { Image } from 'expo-image';
 import * as Clipboard from 'expo-clipboard';
 import { StatusBar } from 'expo-status-bar';
-import { ChevronLeft, Copy, Users } from 'lucide-react-native';
+import { ChevronLeft, Copy, Star, Users } from 'lucide-react-native';
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   ActivityIndicator,
@@ -12,13 +12,22 @@ import {
   ScrollView,
   StyleSheet,
   Text,
+  TextInput,
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import QRCode from 'react-native-qrcode-svg';
 import { useShellTheme } from '../contexts/ShellThemeContext';
 import type { ShellTheme } from '../lib/shellTheme';
-import { fetchCircleContext } from '../lib/circleSpacesApi';
+import {
+  fetchCircleCommentsApi,
+  fetchCircleContext,
+  fetchCircleReviewsApi,
+  submitCircleCommentApi,
+  submitCircleReviewApi,
+  type CircleComment,
+  type CircleReview,
+} from '../lib/circleSpacesApi';
 import { fetchMyStorageSummaryInChat, type CircleChatStorageSummary } from '../lib/circleChatStorageApi';
 import { resolveCircleAvatarUrl } from '../lib/circleAvatarUrl';
 import { circleInviteLink } from '../lib/circleShareLink';
@@ -29,7 +38,9 @@ type BodyProps = {
   onClose: () => void;
 };
 
-export type CircleInfoPresentation = 'modal' | 'inline';
+export type CircleInfoPresentation = 'modal' | 'inline' | 'page';
+
+type CircleInfoTab = 'about' | 'reviews' | 'comments' | 'media';
 
 type Props = BodyProps & {
   presentation?: CircleInfoPresentation;
@@ -78,8 +89,22 @@ function CircleInfoBody({ circleSlug, onClose }: BodyProps) {
   const [iconUrl, setIconUrl] = useState<string | null>(null);
   const [isMember, setIsMember] = useState(false);
   const [slug, setSlug] = useState(circleSlug);
+  const [rulesText, setRulesText] = useState<string | null>(null);
+  const [bannerUrl, setBannerUrl] = useState<string | null>(null);
   const [storage, setStorage] = useState<CircleChatStorageSummary | null>(null);
   const [storageErr, setStorageErr] = useState<string | null>(null);
+  const [tab, setTab] = useState<CircleInfoTab>('about');
+  const [reviews, setReviews] = useState<CircleReview[]>([]);
+  const [comments, setComments] = useState<CircleComment[]>([]);
+  const [reviewsLoading, setReviewsLoading] = useState(false);
+  const [commentsLoading, setCommentsLoading] = useState(false);
+  const [reviewsErr, setReviewsErr] = useState<string | null>(null);
+  const [commentsErr, setCommentsErr] = useState<string | null>(null);
+  const [reviewBody, setReviewBody] = useState('');
+  const [reviewRating, setReviewRating] = useState(5);
+  const [commentBody, setCommentBody] = useState('');
+  const [postingReview, setPostingReview] = useState(false);
+  const [postingComment, setPostingComment] = useState(false);
 
   const inviteLink = circleInviteLink(slug || circleSlug);
 
@@ -103,6 +128,8 @@ function CircleInfoBody({ circleSlug, onClose }: BodyProps) {
       );
       setIsMember(ctx.isMember);
       setSlug(ctx.slug || circleSlug);
+      setRulesText(ctx.rulesText || null);
+      setBannerUrl(ctx.bannerUrl || null);
       if (ctx.isMember && ctx.chatId) {
         try {
           const sum = await fetchMyStorageSummaryInChat(s.userId, ctx.chatId);
@@ -150,6 +177,94 @@ function CircleInfoBody({ circleSlug, onClose }: BodyProps) {
     .slice(0, 2)
     .map((w) => w[0]?.toUpperCase() || '')
     .join('');
+
+  const loadReviews = useCallback(async () => {
+    setReviewsLoading(true);
+    setReviewsErr(null);
+    try {
+      const s = await ensureSession();
+      const rows = await fetchCircleReviewsApi(s.userId, circleSlug, { limit: 40 });
+      setReviews(rows);
+    } catch (e) {
+      setReviewsErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setReviewsLoading(false);
+    }
+  }, [circleSlug]);
+
+  const loadComments = useCallback(async () => {
+    setCommentsLoading(true);
+    setCommentsErr(null);
+    try {
+      const s = await ensureSession();
+      const rows = await fetchCircleCommentsApi(s.userId, circleSlug, { limit: 80 });
+      setComments(rows);
+    } catch (e) {
+      setCommentsErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setCommentsLoading(false);
+    }
+  }, [circleSlug]);
+
+  useEffect(() => {
+    if (tab === 'reviews') void loadReviews();
+    if (tab === 'comments') void loadComments();
+  }, [tab, loadReviews, loadComments]);
+
+  const submitReview = useCallback(async () => {
+    const body = reviewBody.trim();
+    if (!body || postingReview) return;
+    setPostingReview(true);
+    try {
+      const s = await ensureSession();
+      await submitCircleReviewApi(s.userId, circleSlug, { rating: reviewRating, body });
+      setReviewBody('');
+      await loadReviews();
+    } catch (e) {
+      Alert.alert('Could not post review', e instanceof Error ? e.message : String(e));
+    } finally {
+      setPostingReview(false);
+    }
+  }, [circleSlug, loadReviews, postingReview, reviewBody, reviewRating]);
+
+  const submitComment = useCallback(async () => {
+    const body = commentBody.trim();
+    if (!body || postingComment) return;
+    setPostingComment(true);
+    try {
+      const s = await ensureSession();
+      await submitCircleCommentApi(s.userId, circleSlug, { body });
+      setCommentBody('');
+      await loadComments();
+    } catch (e) {
+      Alert.alert('Could not post comment', e instanceof Error ? e.message : String(e));
+    } finally {
+      setPostingComment(false);
+    }
+  }, [circleSlug, commentBody, loadComments, postingComment]);
+
+  const ratingCount = reviews.length;
+  const ratingAvg =
+    ratingCount > 0 ? reviews.reduce((sum, r) => sum + Math.max(1, Math.min(5, r.rating || 0)), 0) / ratingCount : 0;
+
+  const tabButton = (id: CircleInfoTab, label: string) => {
+    const active = tab === id;
+    return (
+      <Pressable
+        key={id}
+        onPress={() => setTab(id)}
+        style={[
+          styles.tabBtn,
+          {
+            borderColor: active ? theme.accent : theme.borderSubtle,
+            backgroundColor: active ? theme.accentSoft : theme.inputBg,
+          },
+        ]}
+      >
+        <Text style={[styles.tabBtnText, { color: active ? theme.accent : theme.textMuted }]}>{label}</Text>
+      </Pressable>
+    );
+  };
 
   return (
     <SafeAreaView style={[styles.safe, { backgroundColor: theme.bg }]} edges={['top', 'left', 'right']}>
@@ -202,7 +317,7 @@ function CircleInfoBody({ circleSlug, onClose }: BodyProps) {
             </View>
             {!isMember ? (
               <Text style={[styles.hint, { color: theme.textMuted }]}>
-                You are not a member yet — open the circle from Explore to join.
+                You are not a member yet — open the circle from Circles to join.
               </Text>
             ) : null}
           </View>
@@ -234,42 +349,174 @@ function CircleInfoBody({ circleSlug, onClose }: BodyProps) {
             <Text style={[styles.qrHint, { color: theme.textMuted }]}>Scan to open this circle</Text>
           </View>
 
-          <Text style={[styles.sectionTitle, { color: theme.textSecondary }]}>Your storage in this circle</Text>
-          <View style={[styles.card, { backgroundColor: theme.surface, borderColor: theme.borderSubtle }]}>
-            {storageErr ? (
-              <Text style={[styles.storageHint, { color: theme.textMuted }]}>{storageErr}</Text>
-            ) : null}
-            {storage ? (
-              <>
-                <StorageRow
-                  label="Media"
-                  value={storage.mediaTotal}
-                  sub={
-                    storage.mediaImages || storage.mediaVideos
-                      ? `${storage.mediaImages} photos · ${storage.mediaVideos} videos`
-                      : undefined
-                  }
-                  theme={theme}
-                />
-                <StorageRow
-                  label="Files"
-                  value={storage.files}
-                  sub="Links to docs, archives, cloud files"
-                  theme={theme}
-                />
-                <StorageRow label="Music" value={storage.music} sub="Spotify, Apple Music, SoundCloud…" theme={theme} />
-                <StorageRow label="Voice" value={storage.voice} sub="Voice messages you sent" theme={theme} />
-                <StorageRow
-                  label="Links"
-                  value={storage.links}
-                  sub="Other messages containing a URL"
-                  theme={theme}
-                />
-              </>
-            ) : !storageErr ? (
-              <Text style={[styles.storageHint, { color: theme.textMuted }]}>No data yet.</Text>
-            ) : null}
+          <View style={styles.tabsRow}>
+            {tabButton('about', 'About')}
+            {tabButton('reviews', 'Reviews')}
+            {tabButton('comments', 'Comments')}
+            {tabButton('media', 'Media')}
           </View>
+
+          {tab === 'about' ? (
+            <View style={[styles.card, { backgroundColor: theme.surface, borderColor: theme.borderSubtle }]}>
+              <Text style={[styles.sectionTitle, { color: theme.textSecondary }]}>About this circle</Text>
+              <Text style={[styles.storageHint, { color: theme.text }]}>
+                {rulesText?.trim() || 'No description added yet.'}
+              </Text>
+              {bannerUrl ? (
+                <>
+                  <Text style={[styles.sectionTitle, { color: theme.textSecondary, marginTop: 12 }]}>Cover</Text>
+                  <Image source={{ uri: bannerUrl }} style={styles.aboutBanner} contentFit="cover" />
+                </>
+              ) : null}
+            </View>
+          ) : null}
+
+          {tab === 'reviews' ? (
+            <View style={[styles.card, { backgroundColor: theme.surface, borderColor: theme.borderSubtle }]}>
+              <Text style={[styles.sectionTitle, { color: theme.textSecondary }]}>Community reviews</Text>
+              <View
+                style={[
+                  styles.reviewSummary,
+                  { backgroundColor: theme.inputBg, borderColor: theme.inputBorder },
+                ]}
+              >
+                <Star size={15} color={theme.accent} />
+                <Text style={[styles.reviewSummaryText, { color: theme.text }]}>
+                  {ratingCount ? `${ratingAvg.toFixed(1)} / 5 · ${ratingCount} review${ratingCount === 1 ? '' : 's'}` : 'No ratings yet'}
+                </Text>
+              </View>
+              <View style={styles.composeWrap}>
+                <View style={styles.ratingRow}>
+                  {[1, 2, 3, 4, 5].map((n) => (
+                    <Pressable key={n} onPress={() => setReviewRating(n)} style={styles.ratingBtn}>
+                      <Star size={16} color={n <= reviewRating ? theme.accent : theme.textMuted} />
+                    </Pressable>
+                  ))}
+                </View>
+                <TextInput
+                  value={reviewBody}
+                  onChangeText={setReviewBody}
+                  placeholder="Write your review..."
+                  placeholderTextColor={theme.textMuted}
+                  style={[
+                    styles.input,
+                    { backgroundColor: theme.inputBg, borderColor: theme.inputBorder, color: theme.text },
+                  ]}
+                  multiline
+                />
+                <Pressable
+                  onPress={() => void submitReview()}
+                  disabled={!reviewBody.trim() || postingReview}
+                  style={[
+                    styles.submitBtn,
+                    { backgroundColor: !reviewBody.trim() || postingReview ? theme.segmentTrack : theme.accent },
+                  ]}
+                >
+                  <Text style={[styles.submitBtnText, { color: theme.accentFg }]}>
+                    {postingReview ? 'Posting…' : 'Post review'}
+                  </Text>
+                </Pressable>
+              </View>
+              {reviewsLoading ? <ActivityIndicator color={theme.textMuted} style={{ marginVertical: 8 }} /> : null}
+              {reviewsErr ? <Text style={[styles.storageHint, { color: theme.errorText }]}>{reviewsErr}</Text> : null}
+              {reviews.map((r) => (
+                <View key={r.id} style={[styles.reviewRow, { borderBottomColor: theme.listRowBorder }]}>
+                  <Text style={[styles.reviewAuthor, { color: theme.text }]}>{r.author}</Text>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+                    <Star size={14} color={theme.accent} />
+                    <Text style={{ color: theme.textMuted, fontWeight: '700' }}>{r.rating}/5</Text>
+                  </View>
+                  <Text style={[styles.storageHint, { color: theme.textMuted }]}>{r.body}</Text>
+                </View>
+              ))}
+              {!reviewsLoading && !reviews.length && !reviewsErr ? (
+                <Text style={[styles.storageHint, { color: theme.textMuted }]}>No reviews yet.</Text>
+              ) : null}
+            </View>
+          ) : null}
+
+          {tab === 'comments' ? (
+            <View style={[styles.card, { backgroundColor: theme.surface, borderColor: theme.borderSubtle }]}>
+              <Text style={[styles.sectionTitle, { color: theme.textSecondary }]}>Recent comments</Text>
+              <View style={styles.composeWrap}>
+                <TextInput
+                  value={commentBody}
+                  onChangeText={setCommentBody}
+                  placeholder="Share a comment..."
+                  placeholderTextColor={theme.textMuted}
+                  style={[
+                    styles.input,
+                    { backgroundColor: theme.inputBg, borderColor: theme.inputBorder, color: theme.text },
+                  ]}
+                  multiline
+                />
+                <Pressable
+                  onPress={() => void submitComment()}
+                  disabled={!commentBody.trim() || postingComment}
+                  style={[
+                    styles.submitBtn,
+                    { backgroundColor: !commentBody.trim() || postingComment ? theme.segmentTrack : theme.accent },
+                  ]}
+                >
+                  <Text style={[styles.submitBtnText, { color: theme.accentFg }]}>
+                    {postingComment ? 'Posting…' : 'Post comment'}
+                  </Text>
+                </Pressable>
+              </View>
+              {commentsLoading ? <ActivityIndicator color={theme.textMuted} style={{ marginVertical: 8 }} /> : null}
+              {commentsErr ? <Text style={[styles.storageHint, { color: theme.errorText }]}>{commentsErr}</Text> : null}
+              {comments.map((c) => (
+                <View key={c.id} style={[styles.reviewRow, { borderBottomColor: theme.listRowBorder }]}>
+                  <Text style={[styles.reviewAuthor, { color: theme.text }]}>{c.author}</Text>
+                  <Text style={[styles.storageHint, { color: theme.textMuted }]}>{c.body}</Text>
+                </View>
+              ))}
+              {!commentsLoading && !comments.length && !commentsErr ? (
+                <Text style={[styles.storageHint, { color: theme.textMuted }]}>No comments yet.</Text>
+              ) : null}
+            </View>
+          ) : null}
+
+          {tab === 'media' ? (
+            <>
+              <Text style={[styles.sectionTitle, { color: theme.textSecondary }]}>Your storage in this circle</Text>
+              <View style={[styles.card, { backgroundColor: theme.surface, borderColor: theme.borderSubtle }]}>
+                {storageErr ? (
+                  <Text style={[styles.storageHint, { color: theme.textMuted }]}>{storageErr}</Text>
+                ) : null}
+                {storage ? (
+                  <>
+                    <StorageRow
+                      label="Media"
+                      value={storage.mediaTotal}
+                      sub={
+                        storage.mediaImages || storage.mediaVideos
+                          ? `${storage.mediaImages} photos · ${storage.mediaVideos} videos`
+                          : undefined
+                      }
+                      theme={theme}
+                    />
+                    <StorageRow
+                      label="Files"
+                      value={storage.files}
+                      sub="Links to docs, archives, cloud files"
+                      theme={theme}
+                    />
+                    <StorageRow label="Music" value={storage.music} sub="Spotify, Apple Music, SoundCloud…" theme={theme} />
+                    <StorageRow label="Voice" value={storage.voice} sub="Voice messages you sent" theme={theme} />
+                    <StorageRow
+                      label="Links"
+                      value={storage.links}
+                      sub="Other messages containing a URL"
+                      theme={theme}
+                    />
+                  </>
+                ) : !storageErr ? (
+                  <Text style={[styles.storageHint, { color: theme.textMuted }]}>No data yet.</Text>
+                ) : null}
+              </View>
+            </>
+          ) : null}
         </ScrollView>
       )}
     </SafeAreaView>
@@ -286,6 +533,9 @@ export default function CircleInfoScreen({ circleSlug, onClose, presentation = '
         </View>
       </Modal>
     );
+  }
+  if (presentation === 'page') {
+    return <CircleInfoBody circleSlug={circleSlug} onClose={onClose} />;
   }
   return (
     <View style={styles.overlayRoot}>
@@ -380,6 +630,52 @@ const styles = StyleSheet.create({
   copyLabel: { fontSize: 15, fontWeight: '700' },
   qrWrap: { alignItems: 'center', marginTop: 20 },
   qrHint: { textAlign: 'center', marginTop: 12, fontSize: 13, fontWeight: '500' },
+  tabsRow: { flexDirection: 'row', gap: 8, marginTop: 8, marginBottom: 10 },
+  tabBtn: {
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    borderRadius: 999,
+    borderWidth: 1,
+  },
+  tabBtnText: { fontSize: 12, fontWeight: '800' },
+  reviewRow: {
+    paddingVertical: 10,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    gap: 4,
+  },
+  reviewAuthor: { fontSize: 13, fontWeight: '800' },
+  aboutBanner: { width: '100%', height: 120, borderRadius: 10, marginTop: 6 },
+  composeWrap: { gap: 8, marginBottom: 8 },
+  input: {
+    borderWidth: 1,
+    borderRadius: 10,
+    minHeight: 46,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    fontSize: 14,
+    fontWeight: '500',
+  },
+  submitBtn: {
+    borderRadius: 10,
+    minHeight: 40,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 14,
+  },
+  submitBtnText: { fontSize: 13, fontWeight: '800' },
+  ratingRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  ratingBtn: { padding: 4 },
+  reviewSummary: {
+    borderWidth: 1,
+    borderRadius: 10,
+    minHeight: 36,
+    paddingHorizontal: 10,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginBottom: 8,
+  },
+  reviewSummaryText: { fontSize: 13, fontWeight: '700' },
   storageRow: {
     flexDirection: 'row',
     alignItems: 'center',

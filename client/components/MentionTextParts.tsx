@@ -22,6 +22,7 @@ type Props = {
 
 /**
  * Nested `<Text>` fragments for use **inside** a parent `<Text>` so @tokens render like tappable links (blue).
+ * Android requires only `Text` nodes (no `Fragment`) as descendants of a parent `Text`.
  */
 export function MentionTextParts({
   text,
@@ -53,58 +54,56 @@ export function MentionTextParts({
   );
   const hl = highlightMatchStyle ?? defaultHl;
 
-  return segments.map((seg, i) => {
+  const nodes = segments.flatMap((seg, i) => {
     const isMention = seg.type === 'mention';
     const base = isMention ? ([plainStyle, mentionStyle] as StyleProp<TextStyle>) : plainStyle;
     if (!q) {
-      return (
+      return [
         <Text
-          key={i}
+          key={`seg-${i}`}
           style={base}
           accessibilityRole={isMention && onMentionPress ? 'link' : undefined}
           onPress={isMention && onMentionPress ? () => onMentionPress(seg.value) : undefined}
         >
           {seg.value}
-        </Text>
-      );
+        </Text>,
+      ];
     }
     const chunks = splitTextForSearchHighlight(seg.value, q);
     if (chunks.length === 1 && !chunks[0]!.match) {
-      return (
+      return [
         <Text
-          key={i}
+          key={`seg-${i}`}
           style={base}
           accessibilityRole={isMention && onMentionPress ? 'link' : undefined}
           onPress={isMention && onMentionPress ? () => onMentionPress(seg.value) : undefined}
         >
           {seg.value}
-        </Text>
-      );
+        </Text>,
+      ];
     }
     if (isMention) {
-      return (
+      return [
         <Text
-          key={i}
+          key={`seg-${i}`}
           style={base}
           accessibilityRole={onMentionPress ? 'link' : undefined}
           onPress={onMentionPress ? () => onMentionPress(seg.value) : undefined}
         >
           {chunks.map((c, j) => (
-            <Text key={j} style={c.match ? [base, hl] : base}>
+            <Text key={`m-${j}`} style={c.match ? [base, hl] : base}>
               {c.text}
             </Text>
           ))}
-        </Text>
-      );
+        </Text>,
+      ];
     }
-    return (
-      <React.Fragment key={i}>
-        {chunks.map((c, j) => (
-          <Text key={`${i}-${j}`} style={c.match ? [plainStyle, hl] : plainStyle}>
-            {c.text}
-          </Text>
-        ))}
-      </React.Fragment>
-    );
+    return chunks.map((c, j) => (
+      <Text key={`h-${i}-${j}`} style={c.match ? [plainStyle, hl] : plainStyle}>
+        {c.text}
+      </Text>
+    ));
   });
+
+  return nodes.length === 1 ? nodes[0]! : nodes;
 }

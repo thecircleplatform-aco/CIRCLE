@@ -57,6 +57,7 @@ export default function AppShell({
   const [keyboardVisible, setKeyboardVisible] = useState(false);
   const [circleInfoSlug, setCircleInfoSlug] = useState<string | null>(null);
   const [e2eeInfoOpen, setE2eeInfoOpen] = useState(false);
+  const [openCreatorStudioSeq, setOpenCreatorStudioSeq] = useState(0);
   const { width } = useWindowDimensions();
   const desktopSidebar = Platform.OS === 'web' && width >= 1024;
   const [webPathname, setWebPathname] = useState(() =>
@@ -147,7 +148,21 @@ export default function AppShell({
         case 'drops':
           return <DropsScreen />;
         case 'explore':
-          return <ExploreScreen onOpenCircle={onOpenCircle} onOpenCircleInfo={setCircleInfoSlug} />;
+          return (
+            <ExploreScreen
+              webPathname={Platform.OS === 'web' ? webPathname : undefined}
+              onOpenCircle={onOpenCircle}
+              onOpenCircleInfo={setCircleInfoSlug}
+              onOpenCreatorStudio={() => {
+                setActiveTab('you');
+                setOpenCreatorStudioSeq((n) => n + 1);
+                if (Platform.OS === 'web' && typeof window !== 'undefined') {
+                  const path = shellPathForTab('you');
+                  if (window.location.pathname !== path) window.history.pushState({}, '', path);
+                }
+              }}
+            />
+          );
         case 'chats':
           return (
             <ChatsScreen
@@ -168,6 +183,7 @@ export default function AppShell({
               onOpenAdminLiveChat={() => onOpenCircle('dm:support:me')}
               onOpenAiSupportFullScreen={onOpenAiSupportFullScreen}
               onOpenUserProfile={onOpenUserProfile}
+              openCreatorStudioTrigger={openCreatorStudioSeq}
             />
           );
         default:
@@ -178,6 +194,9 @@ export default function AppShell({
   );
 
   const dropsNewMode = Platform.OS === 'web' && activeTab === 'drops' && isDropsNewPath(webPathname);
+  const showCircleInfoPage = circleInfoSlug != null;
+  const showBottomNav =
+    !desktopSidebar && !keyboardVisible && !dropsNewMode && !hideTabChromeForVoiceCall && !showCircleInfoPage;
 
   return (
     <SafeAreaView
@@ -203,7 +222,15 @@ export default function AppShell({
         ) : null}
 
         <View style={styles.stage}>
-          {Platform.OS === 'web' ? (
+          {showCircleInfoPage && circleInfoSlug ? (
+            <Animated.View entering={FadeIn.duration(220)} style={styles.webActiveTab} key={`circle-info-${circleInfoSlug}`}>
+              <CircleInfoScreen
+                circleSlug={circleInfoSlug}
+                onClose={() => setCircleInfoSlug(null)}
+                presentation="page"
+              />
+            </Animated.View>
+          ) : Platform.OS === 'web' ? (
             <Animated.View entering={FadeIn.duration(220)} style={styles.webActiveTab} key={activeTab}>
               {renderTab(activeTab)}
             </Animated.View>
@@ -218,14 +245,13 @@ export default function AppShell({
           )}
         </View>
 
-        {!desktopSidebar && !keyboardVisible && !dropsNewMode && !hideTabChromeForVoiceCall ? (
-          <BottomNavBar activeTab={activeTab} badges={badges} onSelectTab={onSelectTab} />
+        {showBottomNav ? (
+          <View style={styles.floatingBottomNavWrap} pointerEvents="box-none">
+            <BottomNavBar activeTab={activeTab} badges={badges} onSelectTab={onSelectTab} />
+          </View>
         ) : null}
       </View>
 
-      {circleInfoSlug ? (
-        <CircleInfoScreen circleSlug={circleInfoSlug} onClose={() => setCircleInfoSlug(null)} />
-      ) : null}
       {e2eeInfoOpen ? <E2eeInfoScreen onClose={() => setE2eeInfoOpen(false)} /> : null}
       <DmIncomingVoiceCallOverlay />
     </SafeAreaView>
@@ -263,6 +289,14 @@ const styles = StyleSheet.create({
     flex: 1,
     position: 'relative',
     ...(Platform.OS === 'web' ? { minHeight: 0 } : {}),
+  },
+  floatingBottomNavWrap: {
+    position: 'absolute',
+    left: 12,
+    right: 12,
+    bottom: 10,
+    zIndex: 80,
+    pointerEvents: 'box-none',
   },
   pane: {
     ...StyleSheet.absoluteFillObject,

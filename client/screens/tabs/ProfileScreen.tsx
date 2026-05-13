@@ -28,6 +28,7 @@ import {
   View,
 } from 'react-native';
 import type { ShellTheme } from '../../lib/shellTheme';
+import Constants from 'expo-constants';
 import * as ImagePicker from 'expo-image-picker';
 import AppUiLanguagePickerModal from '../../components/AppUiLanguagePickerModal';
 import { AppPreferenceSections } from '../../components/AppPreferenceSections';
@@ -67,8 +68,10 @@ import WhatsNewScreen from '../settings/WhatsNewScreen';
 import AdminContactScreen from '../settings/AdminContactScreen';
 import FaqScreen from '../settings/FaqScreen';
 import AdminModerationReportsScreen from '../AdminModerationReportsScreen';
+import CreatorStudioAdminReviewScreen from '../CreatorStudioAdminReviewScreen';
 import PrivacyPolicyScreen from '../PrivacyPolicyScreen';
 import StorageManagementScreen from '../settings/StorageManagementScreen';
+import CreatorStudioScreen from '../settings/CreatorStudioScreen';
 import { fetchAdminMe } from '../../lib/adminApi';
 import { humanizeCircleFetchError } from '../../lib/circleNetworkError';
 import { CIRCLE_PUBLIC_PRIVACY_POLICY_URL } from '../../lib/circlePublicLinks';
@@ -84,6 +87,8 @@ type Props = {
   onOpenAiSupportFullScreen: () => void;
   /** Open another member’s full profile (stack / web route). */
   onOpenUserProfile?: (userId: string) => void;
+  /** Increment to force-open Creator Studio from elsewhere (e.g. Explore header icon). */
+  openCreatorStudioTrigger?: number;
 };
 
 type Page =
@@ -98,9 +103,11 @@ type Page =
   | 'adminContact'
   | 'faq'
   | 'adminModeration'
+  | 'creatorStudioAdminReview'
   | 'privacyPolicy'
   | 'whatsNew'
-  | 'storage';
+  | 'storage'
+  | 'creatorStudio';
 
 const SQUIRCLE = 34;
 const S_RADIUS = 7;
@@ -163,6 +170,7 @@ export default function ProfileScreen({
   onOpenAdminLiveChat,
   onOpenAiSupportFullScreen,
   onOpenUserProfile,
+  openCreatorStudioTrigger = 0,
 }: Props) {
   const { mode, theme, toggleTheme } = useShellTheme();
   const { t, setLang } = useAppUiLocale();
@@ -188,11 +196,13 @@ export default function ProfileScreen({
   const [sentMediaError, setSentMediaError] = useState<string | null>(null);
   const [deletingMediaId, setDeletingMediaId] = useState<string | null>(null);
   const [isModerator, setIsModerator] = useState<boolean | null>(null);
+  const [isSuperAdmin, setIsSuperAdmin] = useState<boolean>(false);
   const [selfPublicProfile, setSelfPublicProfile] = useState<PublicUserProfile | null>(null);
   const [connectionsInitialSegment, setConnectionsInitialSegment] = useState<ProfileConnectionsSegment>('following');
   const [callPrefs, setCallPrefs] = useState<CircleCallPrefsApi | null>(null);
 
   const userId = session?.userId || null;
+  const appVersion = Constants.nativeAppVersion || Constants.expoConfig?.version || '1.0.0';
   const {
     supported: revenueCatSupported,
     loading: revenueCatLoading,
@@ -234,9 +244,15 @@ export default function ProfileScreen({
     (async () => {
       try {
         const me = await fetchAdminMe(userId);
-        if (!cancelled) setIsModerator(me != null);
+        if (!cancelled) {
+          setIsModerator(me != null);
+          setIsSuperAdmin(Boolean(me?.isSuperAdmin));
+        }
       } catch {
-        if (!cancelled) setIsModerator(false);
+        if (!cancelled) {
+          setIsModerator(false);
+          setIsSuperAdmin(false);
+        }
       }
     })();
     return () => {
@@ -267,6 +283,11 @@ export default function ProfileScreen({
       cancelled = true;
     };
   }, [userId, page]);
+
+  useEffect(() => {
+    if (!openCreatorStudioTrigger) return;
+    setPage('creatorStudio');
+  }, [openCreatorStudioTrigger]);
 
   const refreshAll = useCallback(async () => {
     if (!userId) {
@@ -995,6 +1016,15 @@ export default function ProfileScreen({
     );
   }
 
+  if (page === 'creatorStudioAdminReview') {
+    return (
+      <CreatorStudioAdminReviewScreen
+        darkMode={mode === 'dark'}
+        onBack={() => setPage('home')}
+      />
+    );
+  }
+
   if (page === 'storage' && userId) {
     return (
       <StorageManagementScreen
@@ -1003,6 +1033,10 @@ export default function ProfileScreen({
         onRemoteMediaDeleted={() => void reloadSentMedia()}
       />
     );
+  }
+
+  if (page === 'creatorStudio' && userId) {
+    return <CreatorStudioScreen userId={userId} theme={theme} onBack={() => setPage('home')} />;
   }
 
   return (
@@ -1307,6 +1341,23 @@ export default function ProfileScreen({
             { borderBottomColor: theme.borderSubtle },
             pressed && { opacity: 0.92 },
           ]}
+          onPress={() => setPage('creatorStudio')}
+        >
+          <Squircle backgroundColor={mode === 'dark' ? 'rgba(245,158,11,0.2)' : '#fef3c7'}>
+            <Sparkles size={18} color={mode === 'dark' ? '#fcd34d' : '#b45309'} strokeWidth={2} />
+          </Squircle>
+          <View style={styles.rowBody}>
+            <Text style={[styles.rowTitle, { color: theme.text }]}>Creator Studio</Text>
+            <Text style={[styles.rowSub, { color: theme.textMuted }]}>Apply or manage your creator circles</Text>
+          </View>
+          <ChevronRight size={18} color={theme.profileChevron} strokeWidth={2} />
+        </Pressable>
+        <Pressable
+          style={({ pressed }) => [
+            styles.menuRow,
+            { borderBottomColor: theme.borderSubtle },
+            pressed && { opacity: 0.92 },
+          ]}
           onPress={() => openConnections('following')}
         >
           <Squircle backgroundColor={mode === 'dark' ? 'rgba(14,116,144,0.22)' : '#e0f2fe'}>
@@ -1377,6 +1428,27 @@ export default function ProfileScreen({
         <>
           <Text style={[styles.sectionLabel, { color: theme.accent }]}>Circle team</Text>
           <View style={cardShell}>
+            {isSuperAdmin ? (
+              <Pressable
+                style={({ pressed }) => [
+                  styles.menuRow,
+                  { borderBottomColor: theme.borderSubtle },
+                  pressed && { opacity: 0.92 },
+                ]}
+                onPress={() => setPage('creatorStudioAdminReview')}
+              >
+                <Squircle backgroundColor={mode === 'dark' ? 'rgba(251,191,36,0.2)' : '#fef3c7'}>
+                  <Sparkles size={18} color={mode === 'dark' ? '#fcd34d' : '#b45309'} strokeWidth={2} />
+                </Squircle>
+                <View style={styles.rowBody}>
+                  <Text style={[styles.rowTitle, { color: theme.text }]}>Creator Studio approvals</Text>
+                  <Text style={[styles.rowSub, { color: theme.textMuted }]}>
+                    Review and approve creator applications
+                  </Text>
+                </View>
+                <ChevronRight size={18} color={theme.profileChevron} strokeWidth={2} />
+              </Pressable>
+            ) : null}
             <Pressable
               style={({ pressed }) => [
                 styles.menuRow,
@@ -1479,19 +1551,9 @@ export default function ProfileScreen({
         </View>
       </View>
 
-      <Pressable
-        style={({ pressed }) => [
-          styles.signOutBtn,
-          {
-            backgroundColor: theme.mode === 'dark' ? 'rgba(127,29,29,0.35)' : '#fef2f2',
-            borderColor: theme.mode === 'dark' ? 'rgba(248,113,113,0.4)' : '#fecaca',
-          },
-          pressed && { opacity: 0.9 },
-        ]}
-        onPress={() => void onSignOut()}
-      >
-        <Text style={styles.signOutText}>Sign out</Text>
-      </Pressable>
+      <View style={styles.appVersionFooter}>
+        <Text style={[styles.appVersionMeta, { color: theme.textMuted }]}>Circle {appVersion}</Text>
+      </View>
     </ScrollView>
     <AppUiLanguagePickerModal
       visible={appLangModalOpen}
@@ -1639,12 +1701,14 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     marginHorizontal: 4,
   },
-  signOutBtn: {
+  appVersionFooter: {
     marginTop: 8,
-    borderRadius: 10,
     alignItems: 'center',
-    paddingVertical: 15,
-    borderWidth: StyleSheet.hairlineWidth,
   },
-  signOutText: { color: '#b91c1c', fontWeight: '800', fontSize: 16 },
+  appVersionMeta: {
+    fontSize: 11,
+    lineHeight: 16,
+    textAlign: 'center',
+    paddingHorizontal: 4,
+  },
 });

@@ -18,6 +18,7 @@ export type UserProfileScreenProps = {
   onOpenAccountShare?: (userId: string) => void;
   onOpenReportUser?: (userId: string) => void;
   onOpenEditContact?: (userId: string) => void;
+  onOpenNoteComposer?: (userId: string) => void;
 };
 
 /**
@@ -33,6 +34,7 @@ export default function UserProfileScreen({
   onOpenAccountShare,
   onOpenReportUser,
   onOpenEditContact,
+  onOpenNoteComposer,
 }: UserProfileScreenProps) {
   const [sessionUserId, setSessionUserId] = useState<string | null>(null);
   const overflowMenuOpenRef = useRef<(() => void) | null>(null);
@@ -92,6 +94,7 @@ export default function UserProfileScreen({
         onOpenAccountShare={onOpenAccountShare}
         onOpenReportUser={onOpenReportUser}
         onOpenEditContact={onOpenEditContact}
+        onOpenNoteComposer={onOpenNoteComposer}
       />
     </SafeAreaView>
   );

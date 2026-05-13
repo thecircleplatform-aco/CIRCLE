@@ -15,6 +15,23 @@ export type CircleContext = {
   rulesText: string | null;
 };
 
+export type CircleReview = {
+  id: string;
+  userId: string;
+  author: string;
+  rating: number;
+  body: string;
+  createdAt: number;
+};
+
+export type CircleComment = {
+  id: string;
+  userId: string;
+  author: string;
+  body: string;
+  createdAt: number;
+};
+
 export async function fetchCircleContext(
   userId: string,
   circleId: string
@@ -69,6 +86,107 @@ export async function leaveCircleApi(userId: string, circleId: string): Promise<
   }
 }
 
+export async function fetchCircleReviewsApi(
+  userId: string,
+  circleId: string,
+  opts?: { limit?: number }
+): Promise<CircleReview[]> {
+  const api = circleApiBaseUrl();
+  const params = new URLSearchParams();
+  if (opts?.limit) params.set('limit', String(opts.limit));
+  const qs = params.toString();
+  const res = await fetch(`${api}/api/circles/${encodeURIComponent(circleId)}/reviews${qs ? `?${qs}` : ''}`, {
+    headers: sessionHeaders(userId),
+  });
+  const data = await readJsonObjectSafe(res, 'circle_reviews_list');
+  if (!res.ok) {
+    throw new Error(
+      apiErrorOrHttpFallback(typeof data.error === 'string' ? data.error : undefined, `reviews HTTP ${res.status}`)
+    );
+  }
+  const rows = Array.isArray(data.reviews) ? data.reviews : [];
+  return rows.map((row) => {
+    const r = row as Record<string, unknown>;
+    return {
+      id: String(r.id ?? ''),
+      userId: String(r.userId ?? ''),
+      author: String(r.author ?? 'Circle user'),
+      rating: Math.max(1, Math.min(5, Math.floor(Number(r.rating ?? 0)))),
+      body: String(r.body ?? ''),
+      createdAt: Number(r.createdAt ?? 0),
+    };
+  });
+}
+
+export async function submitCircleReviewApi(
+  userId: string,
+  circleId: string,
+  payload: { rating: number; body: string }
+): Promise<void> {
+  const api = circleApiBaseUrl();
+  const res = await fetch(`${api}/api/circles/${encodeURIComponent(circleId)}/reviews`, {
+    method: 'POST',
+    headers: sessionHeaders(userId),
+    body: JSON.stringify(payload),
+  });
+  const data = await readJsonObjectSafe(res, 'circle_review_create');
+  if (!res.ok) {
+    throw new Error(
+      apiErrorOrHttpFallback(typeof data.error === 'string' ? data.error : undefined, `review_create HTTP ${res.status}`)
+    );
+  }
+}
+
+export async function fetchCircleCommentsApi(
+  userId: string,
+  circleId: string,
+  opts?: { limit?: number }
+): Promise<CircleComment[]> {
+  const api = circleApiBaseUrl();
+  const params = new URLSearchParams();
+  if (opts?.limit) params.set('limit', String(opts.limit));
+  const qs = params.toString();
+  const res = await fetch(`${api}/api/circles/${encodeURIComponent(circleId)}/comments${qs ? `?${qs}` : ''}`, {
+    headers: sessionHeaders(userId),
+  });
+  const data = await readJsonObjectSafe(res, 'circle_comments_list');
+  if (!res.ok) {
+    throw new Error(
+      apiErrorOrHttpFallback(typeof data.error === 'string' ? data.error : undefined, `comments HTTP ${res.status}`)
+    );
+  }
+  const rows = Array.isArray(data.comments) ? data.comments : [];
+  return rows.map((row) => {
+    const r = row as Record<string, unknown>;
+    return {
+      id: String(r.id ?? ''),
+      userId: String(r.userId ?? ''),
+      author: String(r.author ?? 'Circle user'),
+      body: String(r.body ?? ''),
+      createdAt: Number(r.createdAt ?? 0),
+    };
+  });
+}
+
+export async function submitCircleCommentApi(
+  userId: string,
+  circleId: string,
+  payload: { body: string }
+): Promise<void> {
+  const api = circleApiBaseUrl();
+  const res = await fetch(`${api}/api/circles/${encodeURIComponent(circleId)}/comments`, {
+    method: 'POST',
+    headers: sessionHeaders(userId),
+    body: JSON.stringify(payload),
+  });
+  const data = await readJsonObjectSafe(res, 'circle_comment_create');
+  if (!res.ok) {
+    throw new Error(
+      apiErrorOrHttpFallback(typeof data.error === 'string' ? data.error : undefined, `comment_create HTTP ${res.status}`)
+    );
+  }
+}
+
 export type DmPrefsSummary = {
   effectiveAutoDeleteSec: number;
   effectiveDisableSharing: boolean;
@@ -91,12 +209,17 @@ export type OpenDmResult = {
   supportTargetUserId?: string;
 };
 
+/** Server allows at most this many members per user-created group (includes creator). */
+export const USER_GROUP_MEMBER_LIMIT = 32;
+
 export type PrivateDmChat = {
   chatId: string;
   peerUserId: string;
   peerDisplayName: string;
   peerAvatarUrl: string | null;
   peerGender?: string;
+  /** Peer’s Circle ID when set; use for group invites without re-typing. */
+  peerCircleId?: string | null;
   lastActivityAt: number;
   lastMessageText: string;
   /** Messages from others after your read cursor (server); absent on older responses → 0. */
@@ -109,6 +232,7 @@ export type VoiceRoomParticipantPreview = {
   userId: string;
   displayName: string;
   avatarUrl: string | null;
+  isHost?: boolean;
 };
 
 export type LiveVoiceRoom = {
@@ -294,6 +418,7 @@ export async function startVoiceRoomApi(
     );
   }
   const r = (data.room || {}) as Record<string, unknown>;
+  const pc = Number(r.participantCount ?? NaN);
   return {
     roomId: String(r.roomId ?? ''),
     circleId: String(r.circleId ?? ''),
@@ -303,7 +428,7 @@ export async function startVoiceRoomApi(
     chatId: String(r.chatId ?? ''),
     hostUserId: String(r.hostUserId ?? ''),
     startedAt: Number(r.startedAt ?? 0),
-    participantCount: 1,
+    participantCount: Number.isFinite(pc) && pc >= 0 ? pc : 1,
     joinedByMe: true,
   };
 }
@@ -356,6 +481,7 @@ export async function startVideoRoomApi(
     );
   }
   const r = (data.room || {}) as Record<string, unknown>;
+  const pcv = Number(r.participantCount ?? NaN);
   return {
     roomId: String(r.roomId ?? ''),
     circleId: String(r.circleId ?? ''),
@@ -365,7 +491,7 @@ export async function startVideoRoomApi(
     chatId: String(r.chatId ?? ''),
     hostUserId: String(r.hostUserId ?? ''),
     startedAt: Number(r.startedAt ?? 0),
-    participantCount: 1,
+    participantCount: Number.isFinite(pcv) && pcv >= 0 ? pcv : 1,
     joinedByMe: true,
     kind: 'video',
   };
@@ -397,6 +523,35 @@ export async function leaveVideoRoomApi(userId: string, roomId: string): Promise
   if (!res.ok) {
     throw new Error(
       apiErrorOrHttpFallback(typeof data.error === 'string' ? data.error : undefined, `video_room_leave HTTP ${res.status}`)
+    );
+  }
+}
+
+export type VoiceRoomHostAction = 'mute' | 'remove' | 'end';
+
+export async function hostVoiceRoomActionApi(
+  userId: string,
+  roomId: string,
+  action: VoiceRoomHostAction,
+  opts?: { kind?: 'voice' | 'video'; targetUserId?: string }
+): Promise<void> {
+  const api = circleApiBaseUrl();
+  const roomKind = opts?.kind === 'video' ? 'video' : 'voice';
+  const path =
+    roomKind === 'video'
+      ? `/api/video-rooms/${encodeURIComponent(roomId)}/host-actions`
+      : `/api/voice-rooms/${encodeURIComponent(roomId)}/host-actions`;
+  const payload: Record<string, unknown> = { action };
+  if (opts?.targetUserId) payload.targetUserId = String(opts.targetUserId).trim();
+  const res = await fetch(`${api}${path}`, {
+    method: 'POST',
+    headers: sessionHeaders(userId),
+    body: JSON.stringify(payload),
+  });
+  const data = await readJsonObjectSafe(res, 'voice_room_host_action');
+  if (!res.ok) {
+    throw new Error(
+      apiErrorOrHttpFallback(typeof data.error === 'string' ? data.error : undefined, `voice_room_host_action HTTP ${res.status}`)
     );
   }
 }
@@ -472,6 +627,42 @@ export type ProfileActivity = {
   weeklyBars: number[];
 };
 
+export type UserProfileReview = {
+  id: string;
+  reviewerUserId: string;
+  reviewerDisplayName: string;
+  rating: number;
+  body: string;
+  createdAt: number;
+};
+
+export type UserStatusInsights = {
+  activityGraph: {
+    bars7: Array<{ dayStart: number; posts: number; messages: number; voiceJoins: number }>;
+    bars30: Array<{ dayStart: number; posts: number; messages: number; voiceJoins: number }>;
+  };
+  persona: {
+    labels: string[];
+    confidence: number;
+  };
+  reputation: {
+    composite: number;
+    activityScore: number;
+    reviewScore: number;
+    consistencyScore: number;
+  };
+  reviewsSummary: {
+    avgRating: number;
+    totalReviews: number;
+    positive: number;
+    neutral: number;
+    negative: number;
+  };
+  aiSuggestions: string[];
+  recentReviews: UserProfileReview[];
+  lastActiveAt: number;
+};
+
 export type PublicUserProfile = {
   peerUserId: string;
   displayName: string;
@@ -493,6 +684,7 @@ export type PublicUserProfile = {
     hostedRecent: ProfileVoiceHosted[];
   };
   activity: ProfileActivity | null;
+  statusInsights: UserStatusInsights | null;
 };
 
 export type ProfileFollowUser = {
@@ -588,6 +780,109 @@ function mapPublicUserProfile(data: Record<string, unknown>): PublicUserProfile 
             : [0, 0, 0, 0, 0, 0, 0],
         }
       : null;
+  const insightsRaw = p.statusInsights as Record<string, unknown> | null | undefined;
+  const statusInsights: UserStatusInsights | null =
+    insightsRaw && typeof insightsRaw === 'object'
+      ? {
+          activityGraph: {
+            bars7: Array.isArray(insightsRaw.activityGraph && (insightsRaw.activityGraph as Record<string, unknown>).bars7)
+              ? (((insightsRaw.activityGraph as Record<string, unknown>).bars7 as unknown[]) || []).map((b) => {
+                  const row = (b || {}) as Record<string, unknown>;
+                  return {
+                    dayStart: Number(row.dayStart ?? 0),
+                    posts: Number(row.posts ?? 0),
+                    messages: Number(row.messages ?? 0),
+                    voiceJoins: Number(row.voiceJoins ?? 0),
+                  };
+                })
+              : [],
+            bars30: Array.isArray(insightsRaw.activityGraph && (insightsRaw.activityGraph as Record<string, unknown>).bars30)
+              ? (((insightsRaw.activityGraph as Record<string, unknown>).bars30 as unknown[]) || []).map((b) => {
+                  const row = (b || {}) as Record<string, unknown>;
+                  return {
+                    dayStart: Number(row.dayStart ?? 0),
+                    posts: Number(row.posts ?? 0),
+                    messages: Number(row.messages ?? 0),
+                    voiceJoins: Number(row.voiceJoins ?? 0),
+                  };
+                })
+              : [],
+          },
+          persona: {
+            labels: Array.isArray(insightsRaw.persona && (insightsRaw.persona as Record<string, unknown>).labels)
+              ? (((insightsRaw.persona as Record<string, unknown>).labels as unknown[]) || []).map((x) => String(x))
+              : [],
+            confidence: Number(
+              insightsRaw.persona && (insightsRaw.persona as Record<string, unknown>).confidence != null
+                ? (insightsRaw.persona as Record<string, unknown>).confidence
+                : 0
+            ),
+          },
+          reputation: {
+            composite: Number(
+              insightsRaw.reputation && (insightsRaw.reputation as Record<string, unknown>).composite != null
+                ? (insightsRaw.reputation as Record<string, unknown>).composite
+                : 0
+            ),
+            activityScore: Number(
+              insightsRaw.reputation && (insightsRaw.reputation as Record<string, unknown>).activityScore != null
+                ? (insightsRaw.reputation as Record<string, unknown>).activityScore
+                : 0
+            ),
+            reviewScore: Number(
+              insightsRaw.reputation && (insightsRaw.reputation as Record<string, unknown>).reviewScore != null
+                ? (insightsRaw.reputation as Record<string, unknown>).reviewScore
+                : 0
+            ),
+            consistencyScore: Number(
+              insightsRaw.reputation && (insightsRaw.reputation as Record<string, unknown>).consistencyScore != null
+                ? (insightsRaw.reputation as Record<string, unknown>).consistencyScore
+                : 0
+            ),
+          },
+          reviewsSummary: {
+            avgRating: Number(
+              insightsRaw.reviewsSummary && (insightsRaw.reviewsSummary as Record<string, unknown>).avgRating != null
+                ? (insightsRaw.reviewsSummary as Record<string, unknown>).avgRating
+                : 0
+            ),
+            totalReviews: Number(
+              insightsRaw.reviewsSummary && (insightsRaw.reviewsSummary as Record<string, unknown>).totalReviews != null
+                ? (insightsRaw.reviewsSummary as Record<string, unknown>).totalReviews
+                : 0
+            ),
+            positive: Number(
+              insightsRaw.reviewsSummary && (insightsRaw.reviewsSummary as Record<string, unknown>).positive != null
+                ? (insightsRaw.reviewsSummary as Record<string, unknown>).positive
+                : 0
+            ),
+            neutral: Number(
+              insightsRaw.reviewsSummary && (insightsRaw.reviewsSummary as Record<string, unknown>).neutral != null
+                ? (insightsRaw.reviewsSummary as Record<string, unknown>).neutral
+                : 0
+            ),
+            negative: Number(
+              insightsRaw.reviewsSummary && (insightsRaw.reviewsSummary as Record<string, unknown>).negative != null
+                ? (insightsRaw.reviewsSummary as Record<string, unknown>).negative
+                : 0
+            ),
+          },
+          aiSuggestions: Array.isArray(insightsRaw.aiSuggestions)
+            ? (insightsRaw.aiSuggestions as unknown[]).map((x) => String(x))
+            : [],
+          recentReviews: Array.isArray(insightsRaw.recentReviews)
+            ? (insightsRaw.recentReviews as Record<string, unknown>[]).map((r) => ({
+                id: String(r.id ?? ''),
+                reviewerUserId: String(r.reviewerUserId ?? ''),
+                reviewerDisplayName: String(r.reviewerDisplayName ?? 'Circle user'),
+                rating: Number(r.rating ?? 0),
+                body: String(r.body ?? ''),
+                createdAt: Number(r.createdAt ?? 0),
+              }))
+            : [],
+          lastActiveAt: Number(insightsRaw.lastActiveAt ?? 0),
+        }
+      : null;
 
   return {
     peerUserId: String(p.peerUserId ?? ''),
@@ -607,6 +902,7 @@ function mapPublicUserProfile(data: Record<string, unknown>): PublicUserProfile 
     circles,
     voice: { inRoom, hostedRecent },
     activity,
+    statusInsights,
   };
 }
 
@@ -880,6 +1176,64 @@ export async function fetchUserProfileFollowsApi(
   });
 }
 
+export async function fetchUserProfileReviewsApi(
+  sessionUserId: string,
+  targetUserId: string,
+  opts?: { limit?: number; offset?: number }
+): Promise<UserProfileReview[]> {
+  const limit = Math.min(100, Math.max(1, Number(opts?.limit) || 20));
+  const offset = Math.max(0, Number(opts?.offset) || 0);
+  const params = new URLSearchParams({ limit: String(limit), offset: String(offset) });
+  const api = circleApiBaseUrl();
+  const res = await fetch(
+    `${api}/api/users/${encodeURIComponent(targetUserId.trim())}/reviews?${params.toString()}`,
+    {
+      headers: sessionHeaders(sessionUserId),
+    }
+  );
+  const data = await readJsonObjectSafe(res, 'user_profile_reviews');
+  if (res.status === 404) return [];
+  if (!res.ok) {
+    throw new Error(
+      apiErrorOrHttpFallback(typeof data.error === 'string' ? data.error : undefined, `profile_reviews HTTP ${res.status}`)
+    );
+  }
+  const rows = Array.isArray(data.reviews) ? data.reviews : [];
+  return rows.map((row) => {
+    const r = row as Record<string, unknown>;
+    return {
+      id: String(r.id ?? ''),
+      reviewerUserId: String(r.reviewerUserId ?? ''),
+      reviewerDisplayName: String(r.reviewerDisplayName ?? 'Circle user'),
+      rating: Number(r.rating ?? 0),
+      body: String(r.body ?? ''),
+      createdAt: Number(r.createdAt ?? 0),
+    };
+  });
+}
+
+export async function postUserProfileReviewApi(
+  sessionUserId: string,
+  targetUserId: string,
+  input: { rating: number; body: string }
+): Promise<void> {
+  const api = circleApiBaseUrl();
+  const res = await fetch(`${api}/api/users/${encodeURIComponent(targetUserId.trim())}/reviews`, {
+    method: 'POST',
+    headers: sessionHeaders(sessionUserId),
+    body: JSON.stringify({
+      rating: Math.max(1, Math.min(5, Math.floor(Number(input.rating) || 0))),
+      body: String(input.body || '').slice(0, 400),
+    }),
+  });
+  const data = await readJsonObjectSafe(res, 'user_profile_review_upsert');
+  if (!res.ok) {
+    throw new Error(
+      apiErrorOrHttpFallback(typeof data.error === 'string' ? data.error : undefined, `profile_review_upsert HTTP ${res.status}`)
+    );
+  }
+}
+
 /** Blocked accounts for the signed-in user (same row shape as follows lists). */
 export async function fetchMyBlockedUsersApi(sessionUserId: string): Promise<ProfileFollowUser[]> {
   const api = circleApiBaseUrl();
@@ -1100,6 +1454,12 @@ export async function listPrivateDmChatsApi(
       peerDisplayName: String(r.peerDisplayName ?? 'Circle user'),
       peerAvatarUrl: r.peerAvatarUrl != null ? String(r.peerAvatarUrl) : null,
       peerGender: String(r.peerGender ?? 'other'),
+      peerCircleId:
+        r.peerCircleId != null && String(r.peerCircleId).trim()
+          ? String(r.peerCircleId).trim()
+          : r.peer_circle_id != null && String(r.peer_circle_id).trim()
+            ? String(r.peer_circle_id).trim()
+            : null,
       lastActivityAt: Number(r.lastActivityAt ?? 0),
       lastMessageText: String(r.lastMessageText ?? ''),
       unreadCount: Math.max(0, Math.floor(Number(r.unreadCount ?? r.unread_count ?? 0))),
@@ -1162,6 +1522,16 @@ export type UserGroupContext = {
   title: string;
   memberCount: number;
   isMember: boolean;
+  isCreator?: boolean;
+  creatorUserId?: string | null;
+};
+
+export type UserGroupMemberRow = {
+  userId: string;
+  displayName: string;
+  circleId: string | null;
+  avatarUrl: string | null;
+  gender: string;
 };
 
 export async function listUserGroupsApi(userId: string, opts?: { limit?: number }): Promise<UserGroupListItem[]> {
@@ -1213,7 +1583,65 @@ export async function fetchUserGroupContextApi(userId: string, chatId: string): 
     title: String(data.title ?? 'Group'),
     memberCount: Number(data.memberCount ?? 0),
     isMember: Boolean(data.isMember),
+    isCreator: Boolean(data.isCreator),
+    creatorUserId:
+      data.creatorUserId != null
+        ? String(data.creatorUserId).trim() || null
+        : data.creator_user_id != null
+          ? String(data.creator_user_id).trim() || null
+          : null,
   };
+}
+
+export async function listUserGroupMembersApi(
+  userId: string,
+  chatId: string
+): Promise<UserGroupMemberRow[]> {
+  const api = circleApiBaseUrl();
+  const res = await fetch(`${api}/api/user-groups/by-chat/${encodeURIComponent(chatId)}/members`, {
+    headers: sessionHeaders(userId),
+  });
+  const data = await readJsonObjectSafe(res, 'user_group_members');
+  if (!res.ok) {
+    throw new Error(
+      apiErrorOrHttpFallback(typeof data.error === 'string' ? data.error : undefined, `members HTTP ${res.status}`)
+    );
+  }
+  const rows = Array.isArray(data.members) ? data.members : [];
+  return rows.map((row) => {
+    const r = row as Record<string, unknown>;
+    return {
+      userId: String(r.userId ?? r.user_id ?? ''),
+      displayName: String(r.displayName ?? r.display_name ?? 'Member'),
+      circleId: (() => {
+        const id = r.circleId ?? r.circle_id;
+        const s = id != null ? String(id).trim() : '';
+        return s || null;
+      })(),
+      avatarUrl: (() => {
+        const u = r.avatarUrl ?? r.avatar_url;
+        const s = u != null ? String(u).trim() : '';
+        return s || null;
+      })(),
+      gender: String(r.gender ?? 'other').trim().toLowerCase(),
+    };
+  });
+}
+
+export async function renameUserGroupApi(userId: string, chatId: string, title: string): Promise<{ title: string }> {
+  const api = circleApiBaseUrl();
+  const res = await fetch(`${api}/api/user-groups/by-chat/${encodeURIComponent(chatId)}`, {
+    method: 'PATCH',
+    headers: { ...sessionHeaders(userId), 'Content-Type': 'application/json' },
+    body: JSON.stringify({ title: title.trim() }),
+  });
+  const data = await readJsonObjectSafe(res, 'user_groups_rename');
+  if (!res.ok) {
+    throw new Error(
+      apiErrorOrHttpFallback(typeof data.error === 'string' ? data.error : undefined, `rename group HTTP ${res.status}`)
+    );
+  }
+  return { title: String(data.title ?? 'Group') };
 }
 
 export async function createUserGroupApi(

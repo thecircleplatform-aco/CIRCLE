@@ -18,6 +18,17 @@ export const SAVED_DROPS_PATH = '/saveddrops';
 export const AI_SUPPORT_PATH = '/ai-support';
 export const AI_SUPPORT_SESSION_ID = 'circle-ai-support';
 
+/** Circles Explore hub (web); maps to the `explore` tab + full-screen hub UI. */
+export const MART_PATH = '/mart';
+
+export function isMartExplorePath(pathname: string): boolean {
+  const raw = String(pathname || '/').trim();
+  const path = raw.replace(/\/+$/, '') || '/';
+  const lower = path.toLowerCase();
+  if (lower === '/mart') return true;
+  return lower.startsWith('/mart/');
+}
+
 export function isAiSupportShellPath(pathname: string): boolean {
   const path = String(pathname || '/').replace(/\/+$/, '').toLowerCase() || '/';
   return path === AI_SUPPORT_PATH;
@@ -25,12 +36,15 @@ export function isAiSupportShellPath(pathname: string): boolean {
 
 /** Chats tab list views (web shell). */
 export const CHATS_LIST_PATH_CIRCLES = '/chats/circles';
+export const CHATS_LIST_PATH_PEOPLE = '/chats/people';
 export const CHATS_LIST_PATH_PERSONAL = '/chats/personal';
 
-export type ChatsListSegment = 'circles' | 'private';
+export type ChatsListSegment = 'circles' | 'people' | 'private';
 
 export function chatsListPath(segment: ChatsListSegment): string {
-  return segment === 'private' ? CHATS_LIST_PATH_PERSONAL : CHATS_LIST_PATH_CIRCLES;
+  if (segment === 'private') return CHATS_LIST_PATH_PERSONAL;
+  if (segment === 'people') return CHATS_LIST_PATH_PEOPLE;
+  return CHATS_LIST_PATH_CIRCLES;
 }
 
 /**
@@ -40,6 +54,7 @@ export function chatsListPath(segment: ChatsListSegment): string {
 export function parseChatsListPath(pathname: string): ChatsListSegment | null {
   const path = (pathname || '').replace(/\/$/, '') || '/';
   if (path === CHATS_LIST_PATH_PERSONAL) return 'private';
+  if (path === CHATS_LIST_PATH_PEOPLE) return 'people';
   if (path === CHATS_LIST_PATH_CIRCLES || path === '/chats') return 'circles';
   return null;
 }
@@ -56,7 +71,7 @@ export function isDropsNewPath(pathname: string): boolean {
  *   /chat/:userId           — DM (peer user UUID)
  *   /user/:userId, /u/:id   — member profile (handled by App; not a circle slug)
  *   /report/:userId         — report member (handled by App)
- *   /drops /explore /chats/circles /chats/personal /rooms /you — main shell tabs (handled by App)
+ *   /drops /explore /mart /chats/circles /chats/personal /rooms /you — main shell tabs (handled by App)
  *   /                       — Home shell (handled by App; may normalize to a tab path on web)
  *   /ai-support             — Full-screen Circle AI Support (handled by App; no tab bar)
  */
@@ -111,6 +126,7 @@ export function parseShellTabPath(pathname: string): NavTabId | null {
   if (isDropsNewPath(path)) return 'drops';
   if (path === SAVED_DROPS_PATH) return 'you';
   if (path === '/' || path === '') return null;
+  if (isMartExplorePath(path)) return 'explore';
   const m = path.match(/^\/([^/]+)$/);
   if (!m) return null;
   const seg = decodeURIComponent(m[1]).toLowerCase();
@@ -124,6 +140,7 @@ export function parseShellTabFromAnyPath(pathname: string): NavTabId | null {
   if (isDropsNewPath(path)) return 'drops';
   if (path === SAVED_DROPS_PATH) return 'you';
   if (path === '/' || path === '') return null;
+  if (isMartExplorePath(path)) return 'explore';
   const m = path.match(/^\/([^/]+)(?:\/.*)?$/);
   if (!m) return null;
   const seg = decodeURIComponent(m[1]).toLowerCase();
@@ -151,6 +168,7 @@ export function parseChatRoute(pathname: string): ParsedChatRoute | null {
     'ai-chat',
     'ai-support',
     'circle',
+    'mart',
   ]);
   /** `/chats/circles` etc. are shell list routes, not circle slugs. */
   if (parseChatsListPath(path) != null) return null;

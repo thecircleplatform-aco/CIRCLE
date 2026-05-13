@@ -139,6 +139,7 @@ async function runSQLiteMigrations() {
       notify_voice_reminders INTEGER NOT NULL DEFAULT 1,
       notify_mentions INTEGER NOT NULL DEFAULT 1,
       notify_email INTEGER NOT NULL DEFAULT 1,
+      creator_verified INTEGER NOT NULL DEFAULT 0,
       password_reset_token TEXT,
       password_reset_expires INTEGER
     )
@@ -168,6 +169,7 @@ async function runSQLiteMigrations() {
     ['notify_voice_reminders', 'INTEGER DEFAULT 1'],
     ['notify_mentions', 'INTEGER DEFAULT 1'],
     ['notify_email', 'INTEGER DEFAULT 1'],
+    ['creator_verified', 'INTEGER DEFAULT 0'],
     ['password_reset_token', 'TEXT'],
     ['password_reset_expires', 'INTEGER'],
   ];
@@ -178,6 +180,52 @@ async function runSQLiteMigrations() {
     }
   }
   
+  sqliteDb.exec(`
+    CREATE TABLE IF NOT EXISTS creator_studio_applications (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL UNIQUE,
+      status TEXT NOT NULL DEFAULT 'pending',
+      full_name TEXT NOT NULL,
+      email TEXT NOT NULL,
+      portfolio_url TEXT,
+      motivation TEXT NOT NULL,
+      experience TEXT,
+      review_note TEXT,
+      reviewed_by TEXT,
+      reviewed_at INTEGER,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    )
+  `);
+  const creatorStudioColumns = [
+    ['onboarding_step', 'INTEGER NOT NULL DEFAULT 1'],
+    ['application_payload_json', `TEXT NOT NULL DEFAULT '{}'`],
+    ['branding_logo_url', 'TEXT'],
+    ['branding_banner_url', 'TEXT'],
+    ['pitch_deck_url', 'TEXT'],
+    ['planned_circle_name', 'TEXT'],
+    ['planned_circle_niche', 'TEXT'],
+    ['planned_member_range', 'TEXT'],
+    ['expected_admin_count', 'INTEGER NOT NULL DEFAULT 1'],
+    ['revenue_models_json', `TEXT NOT NULL DEFAULT '[]'`],
+    ['ad_revenue_preference', 'TEXT'],
+    ['submitted_at', 'INTEGER'],
+    ['status_timeline_json', `TEXT NOT NULL DEFAULT '[]'`],
+    ['circle_type', 'TEXT'],
+    ['org_stage', 'TEXT'],
+    ['moderation_style', 'TEXT'],
+    ['target_member_range', 'TEXT'],
+    ['verification_score_hint', 'INTEGER NOT NULL DEFAULT 0'],
+  ];
+  for (const [col, type] of creatorStudioColumns) {
+    if (!sqliteColumnExists(sqliteDb, 'creator_studio_applications', col)) {
+      sqliteDb.exec(`ALTER TABLE creator_studio_applications ADD COLUMN ${col} ${type}`);
+    }
+  }
+  sqliteDb.exec(`CREATE INDEX IF NOT EXISTS idx_creator_studio_apps_status ON creator_studio_applications (status, created_at DESC)`);
+  sqliteDb.exec(`CREATE INDEX IF NOT EXISTS idx_creator_studio_apps_updated ON creator_studio_applications (updated_at DESC)`);
+
   // Create other tables needed for basic functionality
   sqliteDb.exec(`
     CREATE TABLE IF NOT EXISTS chats (
@@ -238,6 +286,73 @@ async function runSQLiteMigrations() {
       PRIMARY KEY (circle_id, user_id)
     )
   `);
+  sqliteDb.exec(`
+    CREATE TABLE IF NOT EXISTS circle_reviews (
+      id TEXT PRIMARY KEY,
+      circle_id TEXT NOT NULL REFERENCES circles(id) ON DELETE CASCADE,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      rating INTEGER NOT NULL,
+      body TEXT NOT NULL,
+      created_at INTEGER NOT NULL
+    )
+  `);
+  sqliteDb.exec(`CREATE INDEX IF NOT EXISTS idx_circle_reviews_circle_created ON circle_reviews (circle_id, created_at DESC)`);
+  sqliteDb.exec(`
+    CREATE TABLE IF NOT EXISTS user_profile_reviews (
+      id TEXT PRIMARY KEY,
+      target_user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      reviewer_user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      rating INTEGER NOT NULL,
+      body TEXT NOT NULL,
+      moderation_state TEXT NOT NULL DEFAULT 'visible',
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    )
+  `);
+  sqliteDb.exec(
+    `CREATE UNIQUE INDEX IF NOT EXISTS idx_user_profile_reviews_unique_pair ON user_profile_reviews (target_user_id, reviewer_user_id)`
+  );
+  sqliteDb.exec(
+    `CREATE INDEX IF NOT EXISTS idx_user_profile_reviews_target_created ON user_profile_reviews (target_user_id, created_at DESC)`
+  );
+  sqliteDb.exec(`
+    CREATE TABLE IF NOT EXISTS user_notes (
+      id TEXT PRIMARY KEY,
+      target_user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      author_user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      body TEXT NOT NULL,
+      image_urls TEXT NOT NULL DEFAULT '[]',
+      is_pinned INTEGER NOT NULL DEFAULT 0,
+      moderation_state TEXT NOT NULL DEFAULT 'visible',
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    )
+  `);
+  sqliteDb.exec(`CREATE INDEX IF NOT EXISTS idx_user_notes_target_created ON user_notes (target_user_id, created_at DESC)`);
+  sqliteDb.exec(`CREATE INDEX IF NOT EXISTS idx_user_notes_target_pinned ON user_notes (target_user_id, is_pinned DESC, created_at DESC)`);
+  sqliteDb.exec(`CREATE INDEX IF NOT EXISTS idx_user_notes_author ON user_notes (author_user_id, created_at DESC)`);
+  sqliteDb.exec(`
+    CREATE TABLE IF NOT EXISTS user_note_comments (
+      id TEXT PRIMARY KEY,
+      note_id TEXT NOT NULL REFERENCES user_notes(id) ON DELETE CASCADE,
+      author_user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      body TEXT NOT NULL,
+      moderation_state TEXT NOT NULL DEFAULT 'visible',
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    )
+  `);
+  sqliteDb.exec(`CREATE INDEX IF NOT EXISTS idx_user_note_comments_note_created ON user_note_comments (note_id, created_at DESC)`);
+  sqliteDb.exec(`
+    CREATE TABLE IF NOT EXISTS circle_comments (
+      id TEXT PRIMARY KEY,
+      circle_id TEXT NOT NULL REFERENCES circles(id) ON DELETE CASCADE,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      body TEXT NOT NULL,
+      created_at INTEGER NOT NULL
+    )
+  `);
+  sqliteDb.exec(`CREATE INDEX IF NOT EXISTS idx_circle_comments_circle_created ON circle_comments (circle_id, created_at DESC)`);
   
   sqliteDb.exec(`
     CREATE TABLE IF NOT EXISTS sessions (
@@ -488,6 +603,85 @@ async function runMigrations() {
   `);
   await q(`ALTER TABLE circles ADD COLUMN IF NOT EXISTS sort_order INTEGER NOT NULL DEFAULT 1000`);
   await q(`CREATE INDEX IF NOT EXISTS idx_circles_chat ON circles (chat_id)`);
+  await q(`
+    CREATE TABLE IF NOT EXISTS circle_reviews (
+      id TEXT PRIMARY KEY,
+      circle_id TEXT NOT NULL REFERENCES circles(id) ON DELETE CASCADE,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      rating INTEGER NOT NULL CHECK (rating >= 1 AND rating <= 5),
+      body TEXT NOT NULL,
+      created_at BIGINT NOT NULL
+    )
+  `);
+  await q(
+    `CREATE INDEX IF NOT EXISTS idx_circle_reviews_circle_created
+      ON circle_reviews (circle_id, created_at DESC)`
+  );
+  await q(`
+    CREATE TABLE IF NOT EXISTS user_profile_reviews (
+      id TEXT PRIMARY KEY,
+      target_user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      reviewer_user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      rating INTEGER NOT NULL CHECK (rating >= 1 AND rating <= 5),
+      body TEXT NOT NULL,
+      moderation_state TEXT NOT NULL DEFAULT 'visible'
+        CHECK (moderation_state IN ('visible','hidden','flagged')),
+      created_at BIGINT NOT NULL,
+      updated_at BIGINT NOT NULL,
+      CHECK (target_user_id <> reviewer_user_id)
+    )
+  `);
+  await q(
+    `CREATE UNIQUE INDEX IF NOT EXISTS idx_user_profile_reviews_unique_pair
+      ON user_profile_reviews (target_user_id, reviewer_user_id)`
+  );
+  await q(
+    `CREATE INDEX IF NOT EXISTS idx_user_profile_reviews_target_created
+      ON user_profile_reviews (target_user_id, created_at DESC)`
+  );
+  await q(`
+    CREATE TABLE IF NOT EXISTS user_notes (
+      id TEXT PRIMARY KEY,
+      target_user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      author_user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      body TEXT NOT NULL,
+      image_urls TEXT NOT NULL DEFAULT '[]',
+      is_pinned SMALLINT NOT NULL DEFAULT 0,
+      moderation_state TEXT NOT NULL DEFAULT 'visible'
+        CHECK (moderation_state IN ('visible','hidden','flagged')),
+      created_at BIGINT NOT NULL,
+      updated_at BIGINT NOT NULL
+    )
+  `);
+  await q(`CREATE INDEX IF NOT EXISTS idx_user_notes_target_created ON user_notes (target_user_id, created_at DESC)`);
+  await q(`CREATE INDEX IF NOT EXISTS idx_user_notes_target_pinned ON user_notes (target_user_id, is_pinned DESC, created_at DESC)`);
+  await q(`CREATE INDEX IF NOT EXISTS idx_user_notes_author ON user_notes (author_user_id, created_at DESC)`);
+  await q(`
+    CREATE TABLE IF NOT EXISTS user_note_comments (
+      id TEXT PRIMARY KEY,
+      note_id TEXT NOT NULL REFERENCES user_notes(id) ON DELETE CASCADE,
+      author_user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      body TEXT NOT NULL,
+      moderation_state TEXT NOT NULL DEFAULT 'visible'
+        CHECK (moderation_state IN ('visible','hidden','flagged')),
+      created_at BIGINT NOT NULL,
+      updated_at BIGINT NOT NULL
+    )
+  `);
+  await q(`CREATE INDEX IF NOT EXISTS idx_user_note_comments_note_created ON user_note_comments (note_id, created_at DESC)`);
+  await q(`
+    CREATE TABLE IF NOT EXISTS circle_comments (
+      id TEXT PRIMARY KEY,
+      circle_id TEXT NOT NULL REFERENCES circles(id) ON DELETE CASCADE,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      body TEXT NOT NULL,
+      created_at BIGINT NOT NULL
+    )
+  `);
+  await q(
+    `CREATE INDEX IF NOT EXISTS idx_circle_comments_circle_created
+      ON circle_comments (circle_id, created_at DESC)`
+  );
   await q(`
     CREATE TABLE IF NOT EXISTS circle_admin_bindings (
       circle_id TEXT NOT NULL REFERENCES circles(id) ON DELETE CASCADE,
@@ -768,6 +962,85 @@ async function runMigrations() {
   await q(`ALTER TABLE users ADD COLUMN IF NOT EXISTS profile_security_scan_at BIGINT NOT NULL DEFAULT 0`);
   await q(`ALTER TABLE users ADD COLUMN IF NOT EXISTS profile_security_scan_note TEXT NOT NULL DEFAULT ''`);
   await q(`ALTER TABLE moderation_reports ADD COLUMN IF NOT EXISTS reason_code TEXT`);
+  await q(`
+    CREATE TABLE IF NOT EXISTS creator_studio_applications (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE,
+      status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','approved','rejected')),
+      full_name TEXT NOT NULL,
+      email TEXT NOT NULL,
+      portfolio_url TEXT,
+      motivation TEXT NOT NULL,
+      experience TEXT,
+      review_note TEXT,
+      reviewed_by TEXT REFERENCES users(id) ON DELETE SET NULL,
+      reviewed_at BIGINT,
+      created_at BIGINT NOT NULL,
+      updated_at BIGINT NOT NULL
+    )
+  `);
+  await q(
+    `CREATE INDEX IF NOT EXISTS idx_creator_studio_applications_status_created
+      ON creator_studio_applications (status, created_at DESC)`
+  );
+  await q(
+    `CREATE INDEX IF NOT EXISTS idx_creator_studio_applications_updated
+      ON creator_studio_applications (updated_at DESC)`
+  );
+  await q(
+    `ALTER TABLE creator_studio_applications ADD COLUMN IF NOT EXISTS onboarding_step INTEGER NOT NULL DEFAULT 1`
+  );
+  await q(
+    `ALTER TABLE creator_studio_applications ADD COLUMN IF NOT EXISTS application_payload_json TEXT NOT NULL DEFAULT '{}'`
+  );
+  await q(
+    `ALTER TABLE creator_studio_applications ADD COLUMN IF NOT EXISTS branding_logo_url TEXT`
+  );
+  await q(
+    `ALTER TABLE creator_studio_applications ADD COLUMN IF NOT EXISTS branding_banner_url TEXT`
+  );
+  await q(
+    `ALTER TABLE creator_studio_applications ADD COLUMN IF NOT EXISTS pitch_deck_url TEXT`
+  );
+  await q(
+    `ALTER TABLE creator_studio_applications ADD COLUMN IF NOT EXISTS planned_circle_name TEXT`
+  );
+  await q(
+    `ALTER TABLE creator_studio_applications ADD COLUMN IF NOT EXISTS planned_circle_niche TEXT`
+  );
+  await q(
+    `ALTER TABLE creator_studio_applications ADD COLUMN IF NOT EXISTS planned_member_range TEXT`
+  );
+  await q(
+    `ALTER TABLE creator_studio_applications ADD COLUMN IF NOT EXISTS expected_admin_count INTEGER NOT NULL DEFAULT 1`
+  );
+  await q(
+    `ALTER TABLE creator_studio_applications ADD COLUMN IF NOT EXISTS revenue_models_json TEXT NOT NULL DEFAULT '[]'`
+  );
+  await q(
+    `ALTER TABLE creator_studio_applications ADD COLUMN IF NOT EXISTS ad_revenue_preference TEXT`
+  );
+  await q(
+    `ALTER TABLE creator_studio_applications ADD COLUMN IF NOT EXISTS submitted_at BIGINT`
+  );
+  await q(
+    `ALTER TABLE creator_studio_applications ADD COLUMN IF NOT EXISTS status_timeline_json TEXT NOT NULL DEFAULT '[]'`
+  );
+  await q(
+    `ALTER TABLE creator_studio_applications ADD COLUMN IF NOT EXISTS circle_type TEXT`
+  );
+  await q(
+    `ALTER TABLE creator_studio_applications ADD COLUMN IF NOT EXISTS org_stage TEXT`
+  );
+  await q(
+    `ALTER TABLE creator_studio_applications ADD COLUMN IF NOT EXISTS moderation_style TEXT`
+  );
+  await q(
+    `ALTER TABLE creator_studio_applications ADD COLUMN IF NOT EXISTS target_member_range TEXT`
+  );
+  await q(
+    `ALTER TABLE creator_studio_applications ADD COLUMN IF NOT EXISTS verification_score_hint INTEGER NOT NULL DEFAULT 0`
+  );
 
   await q(`
     CREATE TABLE IF NOT EXISTS dm_chat_member_prefs (

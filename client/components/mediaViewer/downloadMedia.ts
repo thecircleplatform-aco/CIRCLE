@@ -1,7 +1,8 @@
-import * as FileSystem from 'expo-file-system';
+import * as FileSystem from 'expo-file-system/legacy';
 import * as Sharing from 'expo-sharing';
 import { Alert, Platform, Share } from 'react-native';
 
+import { ensureNativeCircleMediaLayout, circleMediaSubdirForKind } from '../../lib/circleMediaFolders';
 import { sanitizePublicMediaUrl } from '../../lib/sanitizeMediaUrl';
 
 export async function downloadChatImage(
@@ -26,12 +27,15 @@ export async function downloadChatImage(
     return;
   }
 
-  const base = FileSystem.cacheDirectory;
+  const circleRoot = await ensureNativeCircleMediaLayout();
+  const base = circleRoot ?? FileSystem.cacheDirectory;
   if (!base) {
     await Share.share({ url: safe });
     return;
   }
-  const target = `${base}${suggestedName || `circle-${Date.now()}.jpg`}`;
+  const sub = circleMediaSubdirForKind('image');
+  const name = (suggestedName || `circle-${Date.now()}.jpg`).replace(/^[/\\]+/, '').replace(/\.\./g, '_');
+  const target = circleRoot ? `${base}${sub}/${name}` : `${base}${name}`;
   const dl = await FileSystem.downloadAsync(safe, target);
   const canShare = await Sharing.isAvailableAsync();
   if (canShare) {

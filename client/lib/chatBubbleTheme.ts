@@ -2,9 +2,11 @@
  * Chat bubble look: Telegram-like proportions; outgoing uses a light brand-blue tint.
  */
 export const CHAT_BUBBLE = {
-  maxWidthRatio: 0.78,
-  maxWidthCap: 320,
-  minGutter: 24,
+  /** Wider bubbles on phone; still leaves a thin edge for scroll and bubble tails. */
+  maxWidthRatio: 0.92,
+  maxWidthCap: 560,
+  /** Minimum space left for `maxWidth` vs full window (both sides combined in practice). */
+  minGutter: 16,
   /** Mobile-first premium spacing */
   padH: 12,
   padV: 8,
@@ -30,7 +32,7 @@ export const CHAT_BUBBLE = {
 } as const;
 
 export function bubbleMaxLayoutWidth(windowWidth: number): number {
-  const ratio = windowWidth <= 320 ? 0.84 : CHAT_BUBBLE.maxWidthRatio;
+  const ratio = windowWidth <= 320 ? 0.9 : CHAT_BUBBLE.maxWidthRatio;
   const byRatio = Math.floor(windowWidth * ratio);
   return Math.min(CHAT_BUBBLE.maxWidthCap, Math.max(220, byRatio), windowWidth - CHAT_BUBBLE.minGutter);
 }

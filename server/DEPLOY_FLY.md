@@ -103,6 +103,48 @@ fly secrets set \
 fly secrets set DEEPSEEK_API_KEY="sk-..."
 ```
 
+### Google Gemini (Circle AI companion + AI Support photo turns)
+
+The API reads **`GEMINI_API_KEY`** server-side — never expose it via `EXPO_PUBLIC_*`.
+
+```bash
+cd server
+fly secrets set GEMINI_API_KEY="your-google-ai-studio-key"
+```
+
+Optional overrides:
+
+```bash
+fly secrets set GEMINI_MODEL="gemini-2.0-flash" GEMINI_TIMEOUT_MS=60000
+```
+
+Aliases the server accepts: **`GOOGLE_API_KEY`** or **`GOOGLE_GEMINI_API_KEY`** (same as `GEMINI_API_KEY`; first non-empty wins).
+
+### Realtime voice Worker URL (public origin)
+
+Clients normally use **`EXPO_PUBLIC_REALTIME_VOICE_WORKER_URL`** at build time. You can store the **same HTTPS origin** on the Fly **API** app so it is centralized and exposed at **`GET /api/public/client-features`** (optional for apps that fetch overrides).
+
+Prefer this name:
+
+```bash
+cd server
+fly secrets set REALTIME_VOICE_WORKER_URL="https://your-worker.workers.dev"
+```
+
+Or copy-paste from your Expo env (accepted as an alias):
+
+```bash
+fly secrets set EXPO_PUBLIC_REALTIME_VOICE_WORKER_URL="https://your-worker.workers.dev"
+```
+
+No trailing slash. This value is **not** a Gemini secret; it is the public Worker root.
+
+To set **Gemini + voice** in one line (PowerShell / bash):
+
+```bash
+fly secrets set GEMINI_API_KEY="..." REALTIME_VOICE_WORKER_URL="https://....workers.dev"
+```
+
 ## 5) Database schema (migrations)
 
 Schema is defined in `db.js` (`runMigrations()`). It is **idempotent** (safe to run many times).

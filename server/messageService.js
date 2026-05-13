@@ -5,38 +5,61 @@ const dmPrefsService = require('./dmPrefsService');
 
 const DEFAULT_CHAT_ID = 'circle-main';
 const GHOST_AGENT_ID = 'ghost-agent';
+const EDDIE_AGENT_ID = 'eddie-agent';
 /** Stable sender for DM system lines (call history, etc.); not a chat member, rows use `sender_kind = system`. */
 const CIRCLE_SYSTEM_USER_ID = 'circle-system';
 
 const GHOST_MASK_PLACEHOLDER =
   'This Ghost Security reply is only fully visible to the member who used /ghost here. They can reveal it to everyone using the eye toggle on their view of this message.';
 
+const EDDIE_MASK_PLACEHOLDER =
+  'This Eddie reply is only fully visible to the member who used /eddie here. They can reveal it to everyone using the eye toggle on their view of this message.';
+
 const USER_GHOST_CMD_PLACEHOLDER =
   '/ghost · only you see the full command. Tap the eye next to your message to show it to everyone in this chat.';
 
-function isUserGhostCommandText(text) {
-  return /^\s*\/(?:ghost|ghist)\b/i.test(String(text || ''));
+const USER_EDDIE_CMD_PLACEHOLDER =
+  '/eddie · only you see the full command. Tap the eye next to your message to show it to everyone in this chat.';
+
+/** User-typed /ghost, /ghist, or /eddie — stored with ghost_requester_id = sender for private visibility. */
+function isUserAgentSlashCommandText(text) {
+  return /^\s*\/(?:ghost|ghist|eddie)\b/i.test(String(text || ''));
 }
 
-function isUserGhostCommandRow(r) {
+function isUserAgentPrivateCommandRow(r) {
   const sid = String(r.sender_id || '');
   const gr =
     typeof r.ghost_requester_id === 'string' && r.ghost_requester_id.trim().length >= 8
       ? r.ghost_requester_id.trim()
       : '';
-  return Boolean(sid && gr && sid === gr && isUserGhostCommandText(typeof r.text === 'string' ? r.text : ''));
+  return Boolean(sid && gr && sid === gr && isUserAgentSlashCommandText(typeof r.text === 'string' ? r.text : ''));
 }
 
-/** When false, a single broadcast payload is enough; when true, per-socket viewer masking. */
-function messageNeedsPersonalizedReceiveEmit(row) {
+/**
+ * Whether this chat member may list or receive realtime updates for this row.
+ * Private /ghost | /eddie commands and agent replies are omitted entirely for everyone else (no placeholders).
+ */
+function viewerMaySeeMessageRow(row, viewerUserId) {
   if (!row) return false;
+  const ghostPub = Number(row.ghost_public || 0) === 1;
+  const viewer =
+    typeof viewerUserId === 'string' && viewerUserId.trim().length >= 8 ? viewerUserId.trim() : null;
+
+  if (isUserAgentPrivateCommandRow(row)) {
+    if (ghostPub) return true;
+    return Boolean(viewer && viewer === String(row.sender_id || ''));
+  }
+
   const ghostReq =
     typeof row.ghost_requester_id === 'string' && row.ghost_requester_id.trim().length >= 8
       ? row.ghost_requester_id.trim()
       : null;
-  if (!ghostReq || Number(row.ghost_public || 0) === 1) return false;
-  if (row.sender_id === GHOST_AGENT_ID) return true;
-  return isUserGhostCommandRow(row);
+  const isAgentBot = row.sender_id === GHOST_AGENT_ID || row.sender_id === EDDIE_AGENT_ID;
+  if (isAgentBot && ghostReq && !ghostPub) {
+    return Boolean(viewer && viewer === ghostReq);
+  }
+
+  return true;
 }
 
 function now() {
@@ -326,10 +349,41 @@ function parseReplyFields(row) {
   return {};
 }
 
+/**
+ * Quoted reply snapshots are stored with the parent's full text. For /ghost and /eddie user commands,
+ * only the requester (or everyone after they toggle public on the parent) may see the real preview.
+ */
+async function applyReplySnapshotPrivacy(payload, viewerUserId) {
+  if (!payload || !payload.replyTo || typeof payload.replyTo.messageId !== 'string') {
+    return payload;
+  }
+  const parent = nRow(await one('SELECT * FROM messages WHERE id = ? LIMIT 1', [payload.replyTo.messageId]));
+  if (!parent || !isUserAgentPrivateCommandRow(parent)) {
+    return payload;
+  }
+  const gr = typeof parent.ghost_requester_id === 'string' ? parent.ghost_requester_id.trim() : '';
+  const pub = Number(parent.ghost_public || 0) === 1;
+  const viewer = typeof viewerUserId === 'string' && viewerUserId.trim().length >= 8 ? viewerUserId.trim() : null;
+  if (pub || (viewer && gr && viewer === gr)) {
+    return payload;
+  }
+  const raw = typeof parent.text === 'string' ? parent.text : '';
+  const safePreview = /^\s*\/eddie\b/i.test(raw)
+    ? '/eddie · visible only to the person who sent it'
+    : '/ghost · visible only to the person who sent it';
+  return {
+    ...payload,
+    replyTo: {
+      ...payload.replyTo,
+      previewText: safePreview,
+    },
+  };
+}
+
 const TWENTY_FOUR_H_MS = 24 * 60 * 60 * 1000;
 const MESSAGE_RETENTION_MS = 60 * 24 * 60 * 60 * 1000;
 
-async function tombstonePayload(row) {
+async function tombstonePayload(row, viewerUserId = null) {
   const r = nRow(row);
   const replyPart = parseReplyFields(r);
   const senderKind = String(r.sender_kind || 'member').toLowerCase();
@@ -337,7 +391,7 @@ async function tombstonePayload(row) {
     senderKind === 'support'
       ? { senderDisplayName: 'Support', senderAvatarUrl: undefined }
       : await senderProfileForUser(r.sender_id);
-  return {
+  const base = {
     id: r.id,
     sentAt: r.created_at,
     senderId: r.sender_id,
@@ -350,6 +404,7 @@ async function tombstonePayload(row) {
     ...(senderProfile?.senderAvatarUrl ? { senderAvatarUrl: senderProfile.senderAvatarUrl } : {}),
     ...replyPart,
   };
+  return await applyReplySnapshotPrivacy(base, viewerUserId);
 }
 
 /**
@@ -359,7 +414,7 @@ async function tombstonePayload(row) {
 async function rowToPayload(row, overlayNoForward = false, viewerUserId = null) {
   const r = nRow(row);
   if (r.deleted_at != null && r.deleted_at > 0) {
-    return tombstonePayload(r);
+    return tombstonePayload(r, viewerUserId);
   }
   const replyPart = parseReplyFields(r);
   const senderKind = String(r.sender_kind || 'member').toLowerCase();
@@ -399,7 +454,7 @@ async function rowToPayload(row, overlayNoForward = false, viewerUserId = null) 
   if (r.type === 'text') {
     const poll = await pollForMessageId(r.id);
     if (poll) {
-      return { ...base, kind: 'poll', poll };
+      return applyReplySnapshotPrivacy({ ...base, kind: 'poll', poll }, viewerUserId);
     }
     const rawText = typeof r.text === 'string' ? r.text : '';
     const ghostReq =
@@ -407,8 +462,8 @@ async function rowToPayload(row, overlayNoForward = false, viewerUserId = null) 
         ? r.ghost_requester_id.trim()
         : null;
     const ghostPub = Number(r.ghost_public || 0) === 1;
-    const isGhostSender = r.sender_id === GHOST_AGENT_ID;
-    const userGhostCmd = isUserGhostCommandRow(r);
+    const isPrivateAgentBot = r.sender_id === GHOST_AGENT_ID || r.sender_id === EDDIE_AGENT_ID;
+    const userAgentCmd = isUserAgentPrivateCommandRow(r);
     let textOut = rawText;
     /** @type {boolean|undefined} */
     let ghostContentHidden;
@@ -416,11 +471,15 @@ async function rowToPayload(row, overlayNoForward = false, viewerUserId = null) 
     let ghostCanTogglePublic;
     /** @type {boolean|undefined} */
     let ghostPublicOut;
-    if (ghostReq && (isGhostSender || userGhostCmd)) {
+    if (ghostReq && (isPrivateAgentBot || userAgentCmd)) {
       const viewer = typeof viewerUserId === 'string' && viewerUserId.trim().length >= 8 ? viewerUserId.trim() : null;
       const canSeeFull = Boolean(viewer && (viewer === ghostReq || ghostPub));
       if (!canSeeFull) {
-        textOut = userGhostCmd ? USER_GHOST_CMD_PLACEHOLDER : GHOST_MASK_PLACEHOLDER;
+        if (userAgentCmd) {
+          textOut = /^\s*\/eddie\b/i.test(rawText) ? USER_EDDIE_CMD_PLACEHOLDER : USER_GHOST_CMD_PLACEHOLDER;
+        } else {
+          textOut = r.sender_id === EDDIE_AGENT_ID ? EDDIE_MASK_PLACEHOLDER : GHOST_MASK_PLACEHOLDER;
+        }
         ghostContentHidden = true;
       } else {
         ghostPublicOut = ghostPub;
@@ -429,7 +488,7 @@ async function rowToPayload(row, overlayNoForward = false, viewerUserId = null) 
         }
       }
     }
-    return {
+    const textPayload = {
       ...base,
       kind: 'text',
       text: textOut,
@@ -437,6 +496,7 @@ async function rowToPayload(row, overlayNoForward = false, viewerUserId = null) 
       ...(ghostCanTogglePublic ? { ghostCanTogglePublic: true } : {}),
       ...(typeof ghostPublicOut === 'boolean' ? { ghostPublic: ghostPublicOut } : {}),
     };
+    return applyReplySnapshotPrivacy(textPayload, viewerUserId);
   }
   if (r.type === 'voice') {
     const out = {
@@ -451,7 +511,7 @@ async function rowToPayload(row, overlayNoForward = false, viewerUserId = null) 
     if (typeof r.voice_transcript === 'string' && r.voice_transcript.trim()) {
       out.voiceTranscript = r.voice_transcript.trim();
     }
-    return out;
+    return applyReplySnapshotPrivacy(out, viewerUserId);
   }
   if (r.type === 'image') {
     const album = parseStoredImageAlbum(r.text);
@@ -469,7 +529,7 @@ async function rowToPayload(row, overlayNoForward = false, viewerUserId = null) 
     if (album) {
       out.mediaUrls = album;
     }
-    return out;
+    return applyReplySnapshotPrivacy(out, viewerUserId);
   }
   if (r.type === 'video') {
     const out = {
@@ -483,7 +543,7 @@ async function rowToPayload(row, overlayNoForward = false, viewerUserId = null) 
     if (typeof r.duration_ms === 'number' && Number.isFinite(r.duration_ms)) {
       out.durationMs = r.duration_ms;
     }
-    return out;
+    return applyReplySnapshotPrivacy(out, viewerUserId);
   }
   return null;
 }
@@ -614,6 +674,8 @@ async function votePoll({ chatId, pollId, userId, optionId }) {
 
 async function listMessages(chatId, { limit = 80, before, viewerUserId = null } = {}) {
   const lim = Math.min(200, Math.max(1, Number(limit) || 80));
+  /** Fetch extra rows before filtering so hidden-for-viewer messages do not shrink pages too much. */
+  const fetchCap = Math.min(350, Math.max(lim * 8, lim));
   try {
     await dmPrefsService.purgeExpiredForDmChat(chatId);
   } catch (e) {
@@ -630,19 +692,21 @@ async function listMessages(chatId, { limit = 80, before, viewerUserId = null } 
     const rows = await many(
       `SELECT * FROM messages WHERE chat_id = ? AND created_at < ?
        ORDER BY created_at DESC LIMIT ?`,
-      [chatId, beforeRow.created_at, lim]
+      [chatId, beforeRow.created_at, fetchCap]
     );
-    const ordered = rows.reverse().map(nRow);
-    const payloads = await Promise.all(ordered.map((r) => rowToPayload(r, overlayNoForward, viewer)));
+    const ordered = rows.reverse().map(nRow).filter((r) => viewerMaySeeMessageRow(r, viewer));
+    const trimmed = ordered.length > lim ? ordered.slice(-lim) : ordered;
+    const payloads = await Promise.all(trimmed.map((r) => rowToPayload(r, overlayNoForward, viewer)));
     return payloads.filter(Boolean);
   }
   const rows = await many(
     `SELECT * FROM messages WHERE chat_id = ?
      ORDER BY created_at DESC LIMIT ?`,
-    [chatId, lim]
+    [chatId, fetchCap]
   );
-  const ordered = rows.reverse().map(nRow);
-  const payloads = await Promise.all(ordered.map((r) => rowToPayload(r, overlayNoForward, viewer)));
+  const ordered = rows.reverse().map(nRow).filter((r) => viewerMaySeeMessageRow(r, viewer));
+  const trimmed = ordered.length > lim ? ordered.slice(-lim) : ordered;
+  const payloads = await Promise.all(trimmed.map((r) => rowToPayload(r, overlayNoForward, viewer)));
   return payloads.filter(Boolean);
 }
 
@@ -655,7 +719,7 @@ async function createMessage({ chatId, senderId, body }) {
   await assertPrivateDmNotBlocked(senderId, chatId);
 
   const viewerForPayload =
-    senderId === GHOST_AGENT_ID &&
+    (senderId === GHOST_AGENT_ID || senderId === EDDIE_AGENT_ID) &&
     typeof body.ghostRequesterId === 'string' &&
     body.ghostRequesterId.trim().length >= 8
       ? body.ghostRequesterId.trim()
@@ -701,14 +765,16 @@ async function createMessage({ chatId, senderId, body }) {
       err.code = 'BAD_REQUEST';
       throw err;
     }
-    const userGhostRequester =
-      senderId !== GHOST_AGENT_ID && isUserGhostCommandText(text) ? senderId : null;
+    const userAgentRequester =
+      senderId !== GHOST_AGENT_ID && senderId !== EDDIE_AGENT_ID && isUserAgentSlashCommandText(text)
+        ? senderId
+        : null;
     const ghostRequesterIdForInsert =
-      senderId === GHOST_AGENT_ID &&
+      (senderId === GHOST_AGENT_ID || senderId === EDDIE_AGENT_ID) &&
       typeof body.ghostRequesterId === 'string' &&
       body.ghostRequesterId.trim().length >= 8
         ? body.ghostRequesterId.trim()
-        : userGhostRequester;
+        : userAgentRequester;
     await q(
       `INSERT INTO messages (
         id, chat_id, sender_id, type, text, media_url, thumbnail_url,
@@ -1031,9 +1097,31 @@ async function summarizeUserStorageInChat({ userId, chatId }) {
   };
 }
 
+/** Matches `text` written for sticker sends (`JSON.stringify({ sticker: true })`). */
+const STICKER_ROW_TEXT = '{"sticker":true}';
+
 async function listUserSentMedia({ userId, kind = 'image', limit = 100 }) {
   const k = String(kind || '').toLowerCase();
-  const mediaType = k === 'video' ? 'video' : k === 'voice' ? 'voice' : 'image';
+  let mediaType;
+  let extraWhere = '';
+  let responseKind;
+
+  if (k === 'video') {
+    mediaType = 'video';
+    responseKind = 'video';
+  } else if (k === 'voice') {
+    mediaType = 'voice';
+    responseKind = 'voice';
+  } else if (k === 'sticker') {
+    mediaType = 'image';
+    responseKind = 'sticker';
+    extraWhere = ` AND TRIM(COALESCE(text, '')) = '${STICKER_ROW_TEXT.replace(/'/g, "''")}'`;
+  } else {
+    mediaType = 'image';
+    responseKind = 'image';
+    extraWhere = ` AND TRIM(COALESCE(text, '')) <> '${STICKER_ROW_TEXT.replace(/'/g, "''")}'`;
+  }
+
   const lim = Math.min(200, Math.max(1, Number(limit) || 100));
   const rows = await many(
     `SELECT id, chat_id, media_url, thumbnail_url, width, height, created_at
@@ -1042,6 +1130,7 @@ async function listUserSentMedia({ userId, kind = 'image', limit = 100 }) {
         AND type = ?
         AND deleted_at IS NULL
         AND media_url IS NOT NULL
+        ${extraWhere}
       ORDER BY created_at DESC
       LIMIT ?`,
     [userId, mediaType, lim]
@@ -1056,7 +1145,7 @@ async function listUserSentMedia({ userId, kind = 'image', limit = 100 }) {
       width: typeof r.width === 'number' ? r.width : null,
       height: typeof r.height === 'number' ? r.height : null,
       sentAt: Number(r.created_at || 0),
-      kind: mediaType,
+      kind: responseKind,
     };
   });
 }
@@ -1218,8 +1307,10 @@ async function setGhostMessagePublic({ chatId, messageId, userId, ghostPublic })
       : null;
   const textRow = typeof row.text === 'string' ? row.text : '';
   const isAgentGhost = row.sender_id === GHOST_AGENT_ID;
-  const isUserGhostCmd = row.sender_id === userId && ghostReq === userId && isUserGhostCommandText(textRow);
-  if (!isAgentGhost && !isUserGhostCmd) {
+  const isAgentEddie = row.sender_id === EDDIE_AGENT_ID;
+  const isUserAgentRevealCmd =
+    row.sender_id === userId && ghostReq === userId && isUserAgentSlashCommandText(textRow);
+  if (!isAgentGhost && !isAgentEddie && !isUserAgentRevealCmd) {
     const err = new Error('NOT_FOUND');
     err.code = 'NOT_FOUND';
     throw err;
@@ -1276,23 +1367,18 @@ async function insertDmSystemNotice(chatId, text) {
 }
 
 /**
- * Emit `receive_message` with per-viewer payloads when a Ghost reply is scoped to one requester.
+ * Emit `receive_message` only to members who may see this row (private /ghost|/eddie traffic is invisible to others).
  */
 async function emitReceiveMessageToChatSockets(io, chatId, messageId) {
   if (!io || !chatId || !messageId) return;
   const row = nRow(await one('SELECT * FROM messages WHERE id = ? AND chat_id = ?', [messageId, chatId]));
   if (!row) return;
   const overlay = await dmPrefsService.effectiveDisableSharing(chatId);
-  const needsPersonal = messageNeedsPersonalizedReceiveEmit(row);
-  if (!needsPersonal) {
-    const payload = await rowToPayload(row, overlay, null);
-    if (payload) io.to(`chat:${chatId}`).emit('receive_message', payload);
-    return;
-  }
   try {
     const sockets = await io.in(`chat:${chatId}`).fetchSockets();
     for (const s of sockets) {
-      const viewer = typeof s.data?.userId === 'string' ? s.data.userId : null;
+      const viewer = typeof s.data?.userId === 'string' ? s.data.userId.trim() : '';
+      if (!viewerMaySeeMessageRow(row, viewer)) continue;
       const payload = await rowToPayload(row, overlay, viewer);
       if (payload) s.emit('receive_message', payload);
     }
@@ -1344,6 +1430,7 @@ module.exports = {
   createPollMessage,
   votePoll,
   rowToPayload,
+  viewerMaySeeMessageRow,
   deleteMessageForEveryone,
   setGhostMessagePublic,
   updateVoiceMessageTranscript,

@@ -1,10 +1,12 @@
-import * as FileSystem from 'expo-file-system';
+import * as FileSystem from 'expo-file-system/legacy';
 import { Platform } from 'react-native';
 
+import { circleMediaSubdirForKind, ensureNativeCircleMediaLayout, type SaveRemoteMediaKind } from './circleMediaFolders';
+import { getWritableWebCircleRoot, writeBlobToWebCircleFolder } from './circleWebMediaSaveRoot';
 import { circleApiBaseUrl, resolveAbsoluteCircleMediaUrl } from './circleApiEnv';
 import { sessionHeaders } from './circleSession';
 
-export type SaveRemoteMediaKind = 'image' | 'video' | 'voice';
+export type { SaveRemoteMediaKind };
 
 function extForUrl(url: string, kind: SaveRemoteMediaKind): string {
   try {
@@ -55,8 +57,10 @@ function sameOriginAsCircleApi(url: string): boolean {
 }
 
 /**
- * Saves remote media into the device gallery (native) or downloads files (web).
- * Best-effort: continues on per-item failure.
+ * Saves remote media under `circle/{audio|video|images}/` on device (native app sandbox),
+ * and optionally mirrors into the photo library when permission allows.
+ * Web/PWA: uses File System Access (`circle/` under a folder you pick) when supported;
+ * otherwise downloads like before.
  *
  * `authUserId`: when set, same-origin fetches to the Circle API include session headers
  * (needed on web when media URLs are served from the API host with auth).
@@ -69,6 +73,8 @@ export async function saveRemoteMediaItemsToDevice(
   let failed = 0;
 
   if (Platform.OS === 'web') {
+    const circleRoot = await getWritableWebCircleRoot().catch(() => null);
+
     for (const it of items) {
       const raw = typeof it.url === 'string' ? it.url.trim() : '';
       const url = resolveAbsoluteCircleMediaUrl(raw) ?? raw;
@@ -87,8 +93,15 @@ export async function saveRemoteMediaItemsToDevice(
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const blob = await res.blob();
         const ext = extForUrl(url, it.kind);
-        triggerWebDownload(blob, `circle-${it.messageId}.${ext}`);
-        saved += 1;
+        const filename = `circle-${it.messageId}.${ext}`;
+        if (circleRoot) {
+          await writeBlobToWebCircleFolder(circleRoot, it.kind, filename, blob);
+          saved += 1;
+        } else {
+          const sub = circleMediaSubdirForKind(it.kind);
+          triggerWebDownload(blob, `Circle-${sub}-${it.messageId}.${ext}`);
+          saved += 1;
+        }
       } catch {
         try {
           if (typeof window !== 'undefined') {
@@ -105,24 +118,23 @@ export async function saveRemoteMediaItemsToDevice(
     return { saved, failed };
   }
 
-  let MediaLibrary: typeof import('expo-media-library');
+  const layoutRoot = await ensureNativeCircleMediaLayout();
+  if (!layoutRoot) {
+    failed = items.length;
+    return { saved, failed };
+  }
+
+  let MediaLibrary: typeof import('expo-media-library') | null = null;
   try {
     MediaLibrary = await import('expo-media-library');
   } catch {
-    failed = items.length;
-    return { saved, failed };
+    MediaLibrary = null;
   }
 
-  const perm = await MediaLibrary.requestPermissionsAsync();
-  if (perm.status !== 'granted') {
-    failed = items.length;
-    return { saved, failed };
-  }
-
-  const cacheDir = FileSystem.cacheDirectory;
-  if (!cacheDir) {
-    failed = items.length;
-    return { saved, failed };
+  let galleryAllowed = false;
+  if (MediaLibrary) {
+    const perm = await MediaLibrary.requestPermissionsAsync();
+    galleryAllowed = perm.status === 'granted';
   }
 
   for (const it of items) {
@@ -131,9 +143,16 @@ export async function saveRemoteMediaItemsToDevice(
       const url = resolveAbsoluteCircleMediaUrl(raw) ?? raw;
       if (!url) throw new Error('empty');
       const ext = extForUrl(url, it.kind);
-      const dest = `${cacheDir}circle-save-${it.messageId}.${ext}`;
+      const sub = circleMediaSubdirForKind(it.kind);
+      const dest = `${layoutRoot}${sub}/circle-${it.messageId}.${ext}`;
       const dl = await FileSystem.downloadAsync(url, dest);
-      await MediaLibrary.createAssetAsync(dl.uri);
+      if (galleryAllowed && MediaLibrary) {
+        try {
+          await MediaLibrary.createAssetAsync(dl.uri);
+        } catch {
+          /* still saved under circle/ */
+        }
+      }
       saved += 1;
     } catch {
       failed += 1;

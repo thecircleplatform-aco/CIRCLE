@@ -2,11 +2,14 @@ import * as Clipboard from 'expo-clipboard';
 import {
   Bell,
   BellOff,
+  CircleDashed,
+  CircleHelp,
   ChevronDown,
   ChevronUp,
   MessageCircle,
   MoreHorizontal,
   Phone,
+  StickyNote,
   UserPlus,
   Video,
 } from 'lucide-react-native';
@@ -22,6 +25,7 @@ import {
   ScrollView,
   StyleSheet,
   Text,
+  TextInput,
   View,
   type ViewToken,
 } from 'react-native';
@@ -31,6 +35,7 @@ import DropCard from './drops/DropCard';
 import DropEditTextModal from './drops/DropEditTextModal';
 import { TranslationPanel } from './TranslationPanel';
 import { UserProfileOverflowMenu } from './UserProfileOverflowMenu';
+import { BlurChrome } from './ui/BlurChrome';
 
 /** Lazy break require cycle: UserProfileModal → UserProfileBody → (was) UserProfileModal. */
 const UserProfileModalLazy = React.lazy(() =>
@@ -42,8 +47,10 @@ import {
   fetchUserProfileFollowsApi,
   fetchDmPrefsApi,
   fetchUserProfileDropsApi,
+  fetchUserProfileReviewsApi,
   fetchUserPublicProfileApi,
   openDmApi,
+  postUserProfileReviewApi,
   postDmGiftApi,
   postDmPrefsApi,
   postDmSecretChatApi,
@@ -62,6 +69,7 @@ import {
   type DropPost,
 } from '../lib/dropsApi';
 import {
+  getContactNote,
   getDmAutoDeletePref,
   getDisableSharingPref,
   setDmAutoDeletePref,
@@ -77,6 +85,8 @@ import { translateText } from '../lib/translateApi';
 import { useAppUiLocale } from '../contexts/AppUiLocaleContext';
 import { useShellTheme } from '../contexts/ShellThemeContext';
 import RepliesScreen from '../screens/RepliesScreen';
+import ProfileNotesTab from './profile/ProfileNotesTab';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 export type UserProfileBodyProps = {
   sessionUserId: string | null;
@@ -94,6 +104,8 @@ export type UserProfileBodyProps = {
   onOpenReportUser?: (userId: string) => void;
   /** Edit local private contact note (full screen). */
   onOpenEditContact?: (userId: string) => void;
+  /** Open note composer for a target profile (full screen). */
+  onOpenNoteComposer?: (targetUserId: string) => void;
 };
 
 function asDropRow(raw: unknown): Record<string, unknown> {
@@ -121,7 +133,9 @@ export function UserProfileBody({
   onOpenAccountShare,
   onOpenReportUser,
   onOpenEditContact,
+  onOpenNoteComposer,
 }: UserProfileBodyProps) {
+  type ProfileBottomTab = 'drops' | 'info' | 'notes' | 'status';
   const [profile, setProfile] = useState<PublicUserProfile | null>(null);
   const [loading, setLoading] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -150,9 +164,20 @@ export function UserProfileBody({
   } | null>(null);
   const [webDropEdit, setWebDropEdit] = useState<{ postId: string; text: string } | null>(null);
   const [nestedProfileUserId, setNestedProfileUserId] = useState<string | null>(null);
+  const [activeProfileTab, setActiveProfileTab] = useState<ProfileBottomTab>('drops');
+  const [contactNote, setContactNote] = useState('');
+  const [contactNoteLoading, setContactNoteLoading] = useState(false);
+  const [statusReviews, setStatusReviews] = useState<
+    Array<{ id: string; reviewerDisplayName: string; rating: number; body: string; createdAt: number }>
+  >([]);
+  const [statusReviewsLoading, setStatusReviewsLoading] = useState(false);
+  const [reviewRating, setReviewRating] = useState(4);
+  const [reviewBody, setReviewBody] = useState('');
+  const [reviewSubmitting, setReviewSubmitting] = useState(false);
 
   const { theme } = useShellTheme();
   const { lang } = useAppUiLocale();
+  const insets = useSafeAreaInsets();
   const isUiZh = lang === 'zh';
   const viewabilityConfig = useRef({ itemVisiblePercentThreshold: 55 }).current;
   const onProfileDropViewableItemsChanged = useCallback(
@@ -193,6 +218,8 @@ export function UserProfileBody({
   const iconStroke = darkMode ? '#e2e8f0' : '#0f172a';
   const accentSoft = darkMode ? 'rgba(56, 189, 248, 0.22)' : '#e0f2fe';
   const accentText = darkMode ? '#7dd3fc' : '#0369a1';
+  const bottomNavGap = Math.max(6, insets.bottom);
+  const contentBottomPad = 58 + bottomNavGap + 30;
 
   useEffect(() => {
     if (!sessionUserId || !targetUserId) {
@@ -223,6 +250,59 @@ export function UserProfileBody({
       cancelled = true;
     };
   }, [sessionUserId, targetUserId]);
+
+  useEffect(() => {
+    setActiveProfileTab('drops');
+  }, [targetUserId]);
+
+  useEffect(() => {
+    const peer = targetUserId?.trim();
+    if (!peer) {
+      setContactNote('');
+      setContactNoteLoading(false);
+      return;
+    }
+    let cancelled = false;
+    setContactNoteLoading(true);
+    void (async () => {
+      try {
+        const note = await getContactNote(peer);
+        if (!cancelled) setContactNote(note);
+      } catch {
+        if (!cancelled) setContactNote('');
+      } finally {
+        if (!cancelled) setContactNoteLoading(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [targetUserId]);
+
+  useEffect(() => {
+    if (!sessionUserId || !targetUserId || activeProfileTab !== 'status') {
+      return;
+    }
+    let cancelled = false;
+    setStatusReviewsLoading(true);
+    void (async () => {
+      try {
+        const rows = await fetchUserProfileReviewsApi(sessionUserId, targetUserId, { limit: 12, offset: 0 });
+        if (!cancelled) {
+          setStatusReviews(rows);
+        }
+      } catch {
+        if (!cancelled) {
+          setStatusReviews([]);
+        }
+      } finally {
+        if (!cancelled) setStatusReviewsLoading(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [sessionUserId, targetUserId, activeProfileTab]);
 
   useEffect(() => {
     setPeerActionsOpen(false);
@@ -952,13 +1032,202 @@ export function UserProfileBody({
             </View>
           ) : null}
 
-          <View style={[styles.sharedSection, { borderBottomColor: theme.borderSubtle }]}>
-            <View style={[styles.sharedPill, { backgroundColor: accentSoft }]}>
-              <Text style={[styles.sharedPillText, { color: accentText }]}>Drops</Text>
-            </View>
-          </View>
         </View>
   ) : null;
+
+  const joinedText =
+    profile?.joinedAt && profile.joinedAt > 0 ? new Date(profile.joinedAt).toLocaleDateString() : isUiZh ? 'Unknown' : 'Unknown';
+
+  const renderInfoTab = () => (
+    <View style={[styles.tabPanelCard, { backgroundColor: surface, borderColor: border }]}>
+      <Text style={[styles.tabPanelTitle, { color: text }]}>Info</Text>
+      <Text style={[styles.tabPanelRowLabel, { color: muted }]}>Bio</Text>
+      <Text style={[styles.tabPanelRowValue, { color: text }]}>{profile?.bio?.trim() || 'No bio yet'}</Text>
+      <Text style={[styles.tabPanelRowLabel, { color: muted }]}>Location</Text>
+      <Text style={[styles.tabPanelRowValue, { color: text }]}>{profile?.about?.location || 'Not set'}</Text>
+      <Text style={[styles.tabPanelRowLabel, { color: muted }]}>Languages</Text>
+      <Text style={[styles.tabPanelRowValue, { color: text }]}>{profile?.about?.languages || 'Not set'}</Text>
+      <Text style={[styles.tabPanelRowLabel, { color: muted }]}>Joined</Text>
+      <Text style={[styles.tabPanelRowValue, { color: text }]}>{joinedText}</Text>
+      <Text style={[styles.tabPanelRowLabel, { color: muted }]}>Stats</Text>
+      <Text style={[styles.tabPanelRowValue, { color: text }]}>
+        {`Drops ${profile?.stats?.dropsPosted ?? 0} · Circles ${profile?.stats?.circlesJoined ?? 0} · Rooms ${profile?.stats?.roomsJoined ?? 0}`}
+      </Text>
+    </View>
+  );
+
+  const renderNotesTab = () => {
+    if (!sessionUserId || !targetUserId) return null;
+    return (
+      <ProfileNotesTab
+        sessionUserId={sessionUserId}
+        targetUserId={targetUserId}
+        profileIsSelf={Boolean(profile?.isSelf)}
+        darkMode={darkMode}
+        onOpenNoteComposer={onOpenNoteComposer}
+        onOpenProfile={(uid) => setNestedProfileUserId(uid)}
+      />
+    );
+  };
+
+  const statusInsights = profile?.statusInsights;
+  const activityBars = statusInsights?.activityGraph?.bars7 || [];
+  const activityBars30 = statusInsights?.activityGraph?.bars30 || [];
+  const reviewRows = statusReviews.length > 0 ? statusReviews : statusInsights?.recentReviews || [];
+  const onSubmitStatusReview = async () => {
+    if (!sessionUserId || !targetUserId) return;
+    if (!reviewBody.trim() || reviewBody.trim().length < 6) {
+      Alert.alert('Review', 'Please write at least 6 characters.');
+      return;
+    }
+    setReviewSubmitting(true);
+    try {
+      await postUserProfileReviewApi(sessionUserId, targetUserId, { rating: reviewRating, body: reviewBody.trim() });
+      const rows = await fetchUserProfileReviewsApi(sessionUserId, targetUserId, { limit: 12, offset: 0 });
+      setStatusReviews(rows);
+      setReviewBody('');
+      Alert.alert('Review posted', 'Thanks for sharing your review.');
+    } catch (e) {
+      Alert.alert('Review', e instanceof Error ? e.message : String(e));
+    } finally {
+      setReviewSubmitting(false);
+    }
+  };
+
+  const renderStatusTab = () => (
+    <View style={styles.statusTabWrap}>
+      <View style={[styles.tabPanelCard, { backgroundColor: surface, borderColor: border }]}>
+        <Text style={[styles.tabPanelTitle, { color: text }]}>Status</Text>
+        <Text style={[styles.tabPanelRowLabel, { color: muted }]}>Presence</Text>
+        <Text style={[styles.tabPanelRowValue, { color: presence.online ? (darkMode ? '#86efac' : '#15803d') : text }]}>
+          {presence.label || 'Offline'}
+        </Text>
+        <Text style={[styles.tabPanelRowLabel, { color: muted }]}>Activity this week</Text>
+        {activityBars.length > 0 ? (
+          <View style={styles.weekBars}>
+            {activityBars.map((row, idx) => {
+              const v = Number(row.posts || 0) + Number(row.messages || 0) + Number(row.voiceJoins || 0);
+              return (
+                <View
+                  key={`bar-${idx}`}
+                  style={[
+                    styles.weekBar,
+                    {
+                      height: Math.max(6, Math.min(28, v * 3 + 6)),
+                      backgroundColor: v > 0 ? theme.accent : theme.borderSubtle,
+                    },
+                  ]}
+                />
+              );
+            })}
+          </View>
+        ) : (
+          <Text style={[styles.tabPanelRowValue, { color: muted }]}>No activity data yet</Text>
+        )}
+        <Text style={[styles.tabPanelSubtle, { color: muted }]}>
+          30d totals: Posts {activityBars30.reduce((s, d) => s + Number(d.posts || 0), 0)} · Messages{' '}
+          {activityBars30.reduce((s, d) => s + Number(d.messages || 0), 0)} · Voice{' '}
+          {activityBars30.reduce((s, d) => s + Number(d.voiceJoins || 0), 0)}
+        </Text>
+      </View>
+
+      <View style={[styles.tabPanelCard, { backgroundColor: surface, borderColor: border }]}>
+        <Text style={[styles.tabPanelTitle, { color: text }]}>Personality & Reputation</Text>
+        <View style={styles.personaChips}>
+          {(statusInsights?.persona?.labels || ['low-key']).map((label) => (
+            <View key={label} style={[styles.personaChip, { backgroundColor: accentSoft }]}>
+              <Text style={[styles.personaChipText, { color: accentText }]}>{label}</Text>
+            </View>
+          ))}
+        </View>
+        <View style={styles.reputationRow}>
+          <View style={[styles.reputationTile, { borderColor: border }]}>
+            <Text style={[styles.reputationValue, { color: text }]}>{statusInsights?.reputation?.composite ?? 0}</Text>
+            <Text style={[styles.reputationLabel, { color: muted }]}>Composite</Text>
+          </View>
+          <View style={[styles.reputationTile, { borderColor: border }]}>
+            <Text style={[styles.reputationValue, { color: text }]}>{statusInsights?.reputation?.activityScore ?? 0}</Text>
+            <Text style={[styles.reputationLabel, { color: muted }]}>Activity</Text>
+          </View>
+          <View style={[styles.reputationTile, { borderColor: border }]}>
+            <Text style={[styles.reputationValue, { color: text }]}>{statusInsights?.reputation?.reviewScore ?? 0}</Text>
+            <Text style={[styles.reputationLabel, { color: muted }]}>Review</Text>
+          </View>
+        </View>
+      </View>
+
+      <View style={[styles.tabPanelCard, { backgroundColor: surface, borderColor: border }]}>
+        <Text style={[styles.tabPanelTitle, { color: text }]}>AI Suggestions</Text>
+        {(statusInsights?.aiSuggestions || ['No AI suggestions yet.']).map((tip, idx) => (
+          <Text key={`tip-${idx}`} style={[styles.tabPanelBullet, { color: text }]}>
+            {'\u2022'} {tip}
+          </Text>
+        ))}
+      </View>
+
+      <View style={[styles.tabPanelCard, { backgroundColor: surface, borderColor: border }]}>
+        <Text style={[styles.tabPanelTitle, { color: text }]}>Public Reviews</Text>
+        <Text style={[styles.tabPanelSubtle, { color: muted }]}>
+          Avg {Number(statusInsights?.reviewsSummary?.avgRating || 0).toFixed(1)} / 5 from{' '}
+          {statusInsights?.reviewsSummary?.totalReviews ?? 0} reviews
+        </Text>
+        {statusReviewsLoading ? (
+          <ActivityIndicator size="small" color={theme.accent} />
+        ) : reviewRows.length > 0 ? (
+          reviewRows.slice(0, 6).map((r) => (
+            <View key={r.id} style={[styles.reviewRow, { borderColor: border }]}>
+              <Text style={[styles.reviewAuthor, { color: text }]}>{r.reviewerDisplayName}</Text>
+              <Text style={[styles.reviewMeta, { color: muted }]}>
+                {`${'★'.repeat(Math.max(0, Math.min(5, Math.floor(r.rating || 0))))} · ${new Date(r.createdAt || 0).toLocaleDateString()}`}
+              </Text>
+              <Text style={[styles.reviewBody, { color: text }]}>{r.body}</Text>
+            </View>
+          ))
+        ) : (
+          <Text style={[styles.tabPanelRowValue, { color: muted }]}>No public reviews yet.</Text>
+        )}
+      </View>
+
+      {!profile?.isSelf ? (
+        <View style={[styles.tabPanelCard, { backgroundColor: surface, borderColor: border }]}>
+          <Text style={[styles.tabPanelTitle, { color: text }]}>Write a Review</Text>
+          <View style={styles.ratingPickerRow}>
+            {[1, 2, 3, 4, 5].map((star) => (
+              <Pressable
+                key={`star-${star}`}
+                onPress={() => setReviewRating(star)}
+                style={({ pressed }) => [styles.ratingStarBtn, pressed && { opacity: 0.7 }]}
+              >
+                <Text style={[styles.ratingStarText, { color: star <= reviewRating ? theme.accent : theme.textMuted }]}>
+                  ★
+                </Text>
+              </Pressable>
+            ))}
+          </View>
+          <TextInput
+            value={reviewBody}
+            onChangeText={setReviewBody}
+            placeholder="Share your experience..."
+            placeholderTextColor={theme.textMuted}
+            multiline
+            style={[styles.reviewInput, { borderColor: border, color: text, backgroundColor: surface }]}
+          />
+          <Pressable
+            onPress={() => void onSubmitStatusReview()}
+            disabled={reviewSubmitting}
+            style={({ pressed }) => [
+              styles.submitReviewBtn,
+              { backgroundColor: theme.accent, opacity: reviewSubmitting ? 0.7 : pressed ? 0.85 : 1 },
+            ]}
+          >
+            <Text style={[styles.submitReviewBtnText, { color: theme.accentFg }]}>
+              {reviewSubmitting ? 'Submitting...' : 'Submit review'}
+            </Text>
+          </Pressable>
+        </View>
+      ) : null}
+    </View>
+  );
 
   return (
     <>
@@ -990,7 +1259,7 @@ export function UserProfileBody({
             </Text>
           </View>
         </ScrollView>
-      ) : profile ? (
+      ) : profile && activeProfileTab === 'drops' ? (
         <FlatList
           style={[styles.scrollFlex, { backgroundColor: dropsSurfaceBg }]}
           data={profileDropPosts}
@@ -999,7 +1268,7 @@ export function UserProfileBody({
           contentContainerStyle={[
             styles.scrollBody,
             styles.profileFeedContent,
-            { backgroundColor: dropsSurfaceBg, paddingHorizontal: 0, flexGrow: 1 },
+            { backgroundColor: dropsSurfaceBg, paddingHorizontal: 0, flexGrow: 1, paddingBottom: contentBottomPad },
           ]}
           showsVerticalScrollIndicator={false}
           scrollEventThrottle={16}
@@ -1182,6 +1451,75 @@ export function UserProfileBody({
             />
           )}
         />
+      ) : profile ? (
+        <ScrollView
+          style={[styles.scrollFlex, { backgroundColor: dropsSurfaceBg }]}
+          keyboardShouldPersistTaps="handled"
+          contentContainerStyle={[
+            styles.scrollBody,
+            { backgroundColor: dropsSurfaceBg, paddingHorizontal: 0, flexGrow: 1, paddingBottom: contentBottomPad },
+          ]}
+          showsVerticalScrollIndicator={false}
+        >
+          {profileListHeader}
+          <View style={[styles.content, styles.tabPanelWrap, { backgroundColor: dropsSurfaceBg }]}>
+            {activeProfileTab === 'info' ? renderInfoTab() : null}
+            {activeProfileTab === 'notes' ? renderNotesTab() : null}
+            {activeProfileTab === 'status' ? renderStatusTab() : null}
+          </View>
+          {!profile.isSelf && !overflowMenuOpenRef ? (
+            <View style={[styles.content, { backgroundColor: dropsSurfaceBg }]}>
+              <Pressable
+                onPress={() => openPeerOverflow()}
+                style={({ pressed }) => [styles.inlineMore, { opacity: pressed ? 0.75 : 1 }]}
+              >
+                <MoreHorizontal size={22} color={muted} strokeWidth={2} />
+                <Text style={[styles.inlineMoreText, { color: muted }]}>More options</Text>
+              </Pressable>
+            </View>
+          ) : null}
+        </ScrollView>
+      ) : null}
+      {profile ? (
+        <View style={styles.profileBottomNavWrap} pointerEvents="box-none">
+          <BlurChrome
+            intensity={theme.navBlurIntensity}
+            tint={theme.navTint}
+            style={[
+              styles.profileBottomNav,
+              {
+                paddingBottom: bottomNavGap,
+                backgroundColor: 'rgba(255, 255, 255, 0.86)',
+                borderColor: theme.navBorder,
+              },
+            ]}
+          >
+            <View style={styles.profileBottomNavInner}>
+              {([
+                { key: 'drops', label: 'Drops', Icon: MessageCircle },
+                { key: 'info', label: 'Info', Icon: CircleHelp },
+                { key: 'notes', label: 'Notes', Icon: StickyNote },
+                { key: 'status', label: 'Status', Icon: CircleDashed },
+              ] as const).map(({ key, label, Icon }) => {
+                const active = activeProfileTab === key;
+                return (
+                  <Pressable
+                    key={key}
+                    onPress={() => setActiveProfileTab(key)}
+                    style={({ pressed }) => [styles.profileBottomNavItem, pressed && { opacity: 0.84 }]}
+                  >
+                    <View style={[styles.profileBottomNavIconWrap, active && { backgroundColor: theme.accentSoft }]}>
+                      <Icon size={17} color={active ? theme.accent : theme.navIconMuted} strokeWidth={2.2} />
+                    </View>
+                    <Text style={[styles.profileBottomNavLabel, { color: active ? theme.accent : theme.navIconMuted }]}>
+                      {label}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+          </BlurChrome>
+        </View>
       ) : null}
       {!profile?.isSelf ? (
       <UserProfileOverflowMenu
@@ -1687,25 +2025,222 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     letterSpacing: 0.15,
   },
-  sharedSection: {
-    marginTop: 10,
-    marginBottom: 0,
-    paddingBottom: 14,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-  },
-  sharedPill: {
-    alignSelf: 'center',
-    paddingHorizontal: 18,
-    paddingVertical: 8,
-    borderRadius: 999,
-    marginBottom: 6,
-  },
   profileFeedContent: {
     paddingBottom: 56,
   },
-  sharedPillText: {
-    fontSize: 14,
+  tabPanelWrap: {
+    paddingTop: 6,
+  },
+  statusTabWrap: {
+    gap: 10,
+  },
+  tabPanelCard: {
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 12,
+    gap: 6,
+  },
+  tabPanelTitle: {
+    fontSize: 16,
     fontWeight: '800',
+    marginBottom: 2,
+  },
+  tabPanelRowLabel: {
+    marginTop: 4,
+    fontSize: 11,
+    fontWeight: '700',
+    letterSpacing: 0.2,
+    textTransform: 'uppercase',
+  },
+  tabPanelRowValue: {
+    fontSize: 14,
+    fontWeight: '500',
+    lineHeight: 20,
+  },
+  tabPanelSubtle: {
+    fontSize: 12,
+    fontWeight: '500',
+    lineHeight: 17,
+  },
+  tabPanelBullet: {
+    fontSize: 13,
+    lineHeight: 19,
+    fontWeight: '500',
+  },
+  tabPanelBusy: {
+    paddingVertical: 10,
+    alignItems: 'flex-start',
+  },
+  tabPanelNoteBody: {
+    minHeight: 48,
+  },
+  tabPanelActionBtn: {
+    marginTop: 8,
+    alignSelf: 'flex-start',
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 999,
+    paddingHorizontal: 11,
+    paddingVertical: 7,
+  },
+  tabPanelActionText: {
+    fontSize: 12,
+    fontWeight: '800',
+  },
+  weekBars: {
+    marginTop: 4,
+    flexDirection: 'row',
+    alignItems: 'flex-end',
+    gap: 5,
+    minHeight: 30,
+  },
+  weekBar: {
+    width: 12,
+    borderRadius: 4,
+  },
+  personaChips: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+    marginTop: 2,
+  },
+  personaChip: {
+    borderRadius: 999,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+  },
+  personaChipText: {
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  reputationRow: {
+    marginTop: 10,
+    flexDirection: 'row',
+    gap: 8,
+  },
+  reputationTile: {
+    flex: 1,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 10,
+    paddingVertical: 10,
+    alignItems: 'center',
+  },
+  reputationValue: {
+    fontSize: 18,
+    fontWeight: '800',
+    lineHeight: 22,
+  },
+  reputationLabel: {
+    marginTop: 2,
+    fontSize: 11,
+    fontWeight: '700',
+    letterSpacing: 0.15,
+  },
+  reviewRow: {
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    marginTop: 8,
+  },
+  reviewAuthor: {
+    fontSize: 13,
+    fontWeight: '800',
+  },
+  reviewMeta: {
+    marginTop: 2,
+    fontSize: 11,
+    fontWeight: '600',
+  },
+  reviewBody: {
+    marginTop: 4,
+    fontSize: 13,
+    lineHeight: 19,
+    fontWeight: '500',
+  },
+  ratingPickerRow: {
+    marginTop: 2,
+    marginBottom: 6,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  ratingStarBtn: {
+    paddingHorizontal: 2,
+    paddingVertical: 2,
+  },
+  ratingStarText: {
+    fontSize: 26,
+    lineHeight: 28,
+    fontWeight: '700',
+  },
+  reviewInput: {
+    minHeight: 92,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    textAlignVertical: 'top',
+    fontSize: 14,
+    lineHeight: 19,
+    fontWeight: '500',
+  },
+  submitReviewBtn: {
+    marginTop: 10,
+    borderRadius: 999,
+    paddingVertical: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  submitReviewBtnText: {
+    fontSize: 13,
+    fontWeight: '800',
+    letterSpacing: 0.12,
+  },
+  profileBottomNavWrap: {
+    ...StyleSheet.absoluteFillObject,
+    justifyContent: 'flex-end',
+    paddingHorizontal: 12,
+    pointerEvents: 'box-none',
+  },
+  profileBottomNav: {
+    borderWidth: 1,
+    borderRadius: 999,
+    paddingHorizontal: 8,
+    paddingTop: 5,
+    minHeight: 58,
+    marginBottom: 8,
+    ...Platform.select({
+      web: { boxShadow: '0 12px 34px rgba(2,6,23,0.16)', backdropFilter: 'blur(18px) saturate(140%)' },
+      ios: { boxShadow: '0 12px 28px rgba(2,6,23,0.16)' },
+      android: { elevation: 10 },
+      default: {},
+    }),
+  },
+  profileBottomNavInner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 2,
+  },
+  profileBottomNavItem: {
+    flex: 1,
+    minHeight: 44,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 2,
+  },
+  profileBottomNavIconWrap: {
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  profileBottomNavLabel: {
+    fontSize: 11,
+    fontWeight: '700',
+    letterSpacing: 0.12,
   },
   profileDropsEmptyWrap: {
     paddingHorizontal: 12,

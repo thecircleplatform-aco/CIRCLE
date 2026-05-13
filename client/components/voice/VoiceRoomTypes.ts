@@ -11,6 +11,8 @@ export type VoiceRoomComponentProps = {
   inviteLocaleZh?: boolean;
   /** Circle profile image when camera is off and RealtimeKit `self.picture` is empty. */
   selfProfileImageUrl?: string | null;
+  /** Signed-in Circle `users.id` of local participant (used for host capabilities). */
+  selfUserId?: string | null;
   /** Circle `users.id` for the voice room host — default spotlight participant (RealtimeKit presets may omit `isHost`). */
   hostUserId?: string | null;
   /**

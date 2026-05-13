@@ -235,6 +235,196 @@ async function leaveCircle(userId, circleIdRaw) {
   return { ok: true };
 }
 
+async function listCircleReviews(circleIdRaw, { limit = 30 } = {}) {
+  const row = await getCircleRow(circleIdRaw);
+  if (!row) {
+    const err = new Error('NOT_FOUND');
+    err.code = 'NOT_FOUND';
+    throw err;
+  }
+  const lim = Math.min(100, Math.max(1, Number(limit) || 30));
+  const rows = await many(
+    `SELECT r.id, r.user_id, r.rating, r.body, r.created_at, u.display_name
+       FROM circle_reviews r
+       JOIN users u ON u.id = r.user_id
+      WHERE r.circle_id = ?
+      ORDER BY r.created_at DESC
+      LIMIT ?`,
+    [row.id, lim]
+  );
+  return rows.map((r) => ({
+    id: String(r.id),
+    userId: String(r.user_id),
+    author: String(r.display_name || 'Circle user'),
+    rating: Number(r.rating || 0),
+    body: String(r.body || ''),
+    createdAt: Number(r.created_at || 0),
+  }));
+}
+
+async function createCircleReview(userId, circleIdRaw, input) {
+  const row = await getCircleRow(circleIdRaw);
+  if (!row) {
+    const err = new Error('NOT_FOUND');
+    err.code = 'NOT_FOUND';
+    throw err;
+  }
+  const rating = Math.max(1, Math.min(5, Math.floor(Number(input?.rating) || 0)));
+  const body = String(input?.body || '').trim();
+  if (!rating || !body) {
+    const err = new Error('BAD_REQUEST');
+    err.code = 'BAD_REQUEST';
+    throw err;
+  }
+  const id = `cr-${crypto.randomUUID()}`;
+  const createdAt = Date.now();
+  await q(
+    `INSERT INTO circle_reviews (id, circle_id, user_id, rating, body, created_at)
+     VALUES (?, ?, ?, ?, ?, ?)`,
+    [id, row.id, userId, rating, body.slice(0, 1200), createdAt]
+  );
+  return { id, createdAt };
+}
+
+async function listCircleComments(circleIdRaw, { limit = 50 } = {}) {
+  const row = await getCircleRow(circleIdRaw);
+  if (!row) {
+    const err = new Error('NOT_FOUND');
+    err.code = 'NOT_FOUND';
+    throw err;
+  }
+  const lim = Math.min(200, Math.max(1, Number(limit) || 50));
+  const rows = await many(
+    `SELECT c.id, c.user_id, c.body, c.created_at, u.display_name
+       FROM circle_comments c
+       JOIN users u ON u.id = c.user_id
+      WHERE c.circle_id = ?
+      ORDER BY c.created_at DESC
+      LIMIT ?`,
+    [row.id, lim]
+  );
+  return rows.map((r) => ({
+    id: String(r.id),
+    userId: String(r.user_id),
+    author: String(r.display_name || 'Circle user'),
+    body: String(r.body || ''),
+    createdAt: Number(r.created_at || 0),
+  }));
+}
+
+async function createCircleComment(userId, circleIdRaw, input) {
+  const row = await getCircleRow(circleIdRaw);
+  if (!row) {
+    const err = new Error('NOT_FOUND');
+    err.code = 'NOT_FOUND';
+    throw err;
+  }
+  const body = String(input?.body || '').trim();
+  if (!body) {
+    const err = new Error('BAD_REQUEST');
+    err.code = 'BAD_REQUEST';
+    throw err;
+  }
+  const id = `cc-${crypto.randomUUID()}`;
+  const createdAt = Date.now();
+  await q(
+    `INSERT INTO circle_comments (id, circle_id, user_id, body, created_at)
+     VALUES (?, ?, ?, ?, ?)`,
+    [id, row.id, userId, body.slice(0, 1200), createdAt]
+  );
+  return { id, createdAt };
+}
+
+async function listUserProfileReviews(viewerUserId, targetUserIdRaw, { limit = 20, offset = 0 } = {}) {
+  const targetUserId = String(targetUserIdRaw || '').trim();
+  if (!targetUserId) {
+    const err = new Error('BAD_REQUEST');
+    err.code = 'BAD_REQUEST';
+    throw err;
+  }
+  await getUserPublicProfile(viewerUserId, targetUserId);
+  const lim = Math.max(1, Math.min(100, Number(limit) || 20));
+  const off = Math.max(0, Number(offset) || 0);
+  const rows = await many(
+    `SELECT r.id, r.reviewer_user_id, r.rating, r.body, r.created_at, u.display_name
+       FROM user_profile_reviews r
+       JOIN users u ON u.id = r.reviewer_user_id
+      WHERE r.target_user_id = ?
+        AND r.moderation_state = 'visible'
+      ORDER BY r.created_at DESC
+      LIMIT ?
+      OFFSET ?`,
+    [targetUserId, lim, off]
+  );
+  return rows.map((r) => ({
+    id: String(r.id),
+    reviewerUserId: String(r.reviewer_user_id),
+    reviewerDisplayName: String(r.display_name || 'Circle user'),
+    rating: Number(r.rating || 0),
+    body: String(r.body || ''),
+    createdAt: Number(r.created_at || 0),
+  }));
+}
+
+async function createOrUpdateUserProfileReview(reviewerUserId, targetUserIdRaw, input) {
+  const targetUserId = String(targetUserIdRaw || '').trim();
+  if (!targetUserId || reviewerUserId === targetUserId) {
+    const err = new Error('BAD_REQUEST');
+    err.code = 'BAD_REQUEST';
+    throw err;
+  }
+  const target = await one(
+    `SELECT id, account_status
+       FROM users
+      WHERE id = ?`,
+    [targetUserId]
+  );
+  if (!target || String(target.account_status || 'active').toLowerCase() === 'suspended') {
+    const err = new Error('NOT_FOUND');
+    err.code = 'NOT_FOUND';
+    throw err;
+  }
+  if (await blockedEitherWay(reviewerUserId, targetUserId)) {
+    const err = new Error('FORBIDDEN');
+    err.code = 'FORBIDDEN';
+    throw err;
+  }
+  const rating = Math.max(1, Math.min(5, Math.floor(Number(input?.rating) || 0)));
+  const body = safeReviewBody(input?.body);
+  if (!rating || !body) {
+    const err = new Error('BAD_REQUEST');
+    err.code = 'BAD_REQUEST';
+    throw err;
+  }
+  const tooSoon = await one(
+    `SELECT created_at
+       FROM user_profile_reviews
+      WHERE target_user_id = ?
+        AND reviewer_user_id = ?
+      LIMIT 1`,
+    [targetUserId, reviewerUserId]
+  );
+  const now = Date.now();
+  if (tooSoon && now - Number(tooSoon.created_at || 0) < 30000) {
+    const err = new Error('RATE_LIMIT');
+    err.code = 'RATE_LIMIT';
+    throw err;
+  }
+  const id = `upr-${crypto.randomUUID()}`;
+  await q(
+    `INSERT INTO user_profile_reviews (id, target_user_id, reviewer_user_id, rating, body, moderation_state, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, 'visible', ?, ?)
+     ON CONFLICT (target_user_id, reviewer_user_id)
+     DO UPDATE SET
+       rating = EXCLUDED.rating,
+       body = EXCLUDED.body,
+       moderation_state = 'visible',
+       updated_at = EXCLUDED.updated_at`,
+    [id, targetUserId, reviewerUserId, rating, body, now, now]
+  );
+  return { ok: true, targetUserId, rating, body, updatedAt: now };
+}
+
 async function openOrCreateDm(userId, peerUserIdRaw) {
   const peer = String(peerUserIdRaw || '').trim();
   if (!peer || peer === userId) {
@@ -712,6 +902,156 @@ function canShowFieldLevel(level, { isSelf, sharedCircle, mutual }) {
   return true;
 }
 
+const REVIEW_BLOCKLIST = ['scam', 'fraud', 'hate', 'idiot', 'stupid'];
+
+function safeReviewBody(input) {
+  const body = String(input || '').replace(/\s+/g, ' ').trim();
+  if (!body || body.length < 6) return '';
+  const low = body.toLowerCase();
+  if (REVIEW_BLOCKLIST.some((term) => low.includes(term))) return '';
+  return body.slice(0, 280);
+}
+
+async function computeActivityBars(targetUserId, days = 7) {
+  const total = Math.max(1, Math.min(30, Number(days) || 7));
+  const dayMs = 86400000;
+  const endToday = new Date();
+  endToday.setHours(23, 59, 59, 999);
+  const endTs = endToday.getTime();
+  const bars = [];
+  for (let i = total - 1; i >= 0; i -= 1) {
+    const dayEnd = endTs - i * dayMs;
+    const dayStart = dayEnd - dayMs + 1;
+    const [postRow, messageRow, voiceRow] = await Promise.all([
+      one(
+        `SELECT COUNT(*)::bigint AS c
+           FROM posts
+          WHERE author_user_id = ?
+            AND moderation_state <> 'blocked'
+            AND created_at >= ?
+            AND created_at <= ?`,
+        [targetUserId, dayStart, dayEnd]
+      ),
+      one(
+        `SELECT COUNT(*)::bigint AS c
+           FROM messages
+          WHERE sender_id = ?
+            AND (deleted_at IS NULL OR deleted_at = 0)
+            AND created_at >= ?
+            AND created_at <= ?`,
+        [targetUserId, dayStart, dayEnd]
+      ),
+      one(
+        `SELECT COUNT(*)::bigint AS c
+           FROM voice_room_participants
+          WHERE user_id = ?
+            AND joined_at >= ?
+            AND joined_at <= ?`,
+        [targetUserId, dayStart, dayEnd]
+      ),
+    ]);
+    bars.push({
+      dayStart,
+      posts: Number(postRow?.c || 0),
+      messages: Number(messageRow?.c || 0),
+      voiceJoins: Number(voiceRow?.c || 0),
+    });
+  }
+  return bars;
+}
+
+function derivePersonaFromSignals({ posts, messages, voiceJoins, reviewsAvg, reviewCount }) {
+  const labels = [];
+  if (messages >= 35) labels.push('social');
+  if (voiceJoins >= 8) labels.push('speaker');
+  if (posts >= 10) labels.push('creator');
+  if (reviewCount >= 3 && reviewsAvg >= 4.2) labels.push('trusted');
+  if (!labels.length) labels.push('low-key');
+  const confidence = Math.min(0.98, 0.45 + Math.min(0.45, (posts + messages + voiceJoins) / 200));
+  return { labels, confidence };
+}
+
+function buildAiSuggestions({ posts, messages, voiceJoins, activeDays, reviewsAvg, reviewCount }) {
+  const out = [];
+  if (activeDays >= 5) out.push('Consistently active this week across profile-visible activity.');
+  if (messages > posts * 2) out.push('Leans toward conversation and replies more than posting.');
+  if (voiceJoins >= 5) out.push('Frequently joins voice rooms and live discussions.');
+  if (reviewCount >= 3 && reviewsAvg >= 4.2) out.push('Community reviews trend positive and stable.');
+  if (!out.length) out.push('Low activity signal this week; profile pattern is still forming.');
+  return out.slice(0, 3);
+}
+
+async function buildStatusInsights(targetUserId, activity) {
+  const [bars7, bars30, reviewsAgg, recentReviewsRows] = await Promise.all([
+    computeActivityBars(targetUserId, 7),
+    computeActivityBars(targetUserId, 30),
+    one(
+      `SELECT
+         COUNT(*)::bigint AS review_count,
+         COALESCE(AVG(rating), 0)::double precision AS avg_rating
+       FROM user_profile_reviews
+      WHERE target_user_id = ?
+        AND moderation_state = 'visible'`,
+      [targetUserId]
+    ),
+    many(
+      `SELECT r.id, r.reviewer_user_id, r.rating, r.body, r.created_at, u.display_name
+         FROM user_profile_reviews r
+         JOIN users u ON u.id = r.reviewer_user_id
+        WHERE r.target_user_id = ?
+          AND r.moderation_state = 'visible'
+        ORDER BY r.created_at DESC
+        LIMIT 6`,
+      [targetUserId]
+    ),
+  ]);
+  const reviewCount = Number(reviewsAgg?.review_count || 0);
+  const avgRating = Number(reviewsAgg?.avg_rating || 0);
+  const posts = bars30.reduce((sum, d) => sum + Number(d.posts || 0), 0);
+  const messages = bars30.reduce((sum, d) => sum + Number(d.messages || 0), 0);
+  const voiceJoins = bars30.reduce((sum, d) => sum + Number(d.voiceJoins || 0), 0);
+  const activeDays = bars7.reduce(
+    (sum, d) => sum + (Number(d.posts || 0) + Number(d.messages || 0) + Number(d.voiceJoins || 0) > 0 ? 1 : 0),
+    0
+  );
+  const persona = derivePersonaFromSignals({ posts, messages, voiceJoins, reviewsAvg: avgRating, reviewCount });
+  const activityScore = Math.min(100, Math.round((posts * 3 + messages + voiceJoins * 4) / 2));
+  const reviewScore = reviewCount ? Math.round((avgRating / 5) * 100) : 50;
+  const consistencyScore = Math.min(100, Math.round((activeDays / 7) * 100));
+  const composite = Math.round(activityScore * 0.45 + reviewScore * 0.35 + consistencyScore * 0.2);
+  const aiSuggestions = buildAiSuggestions({ posts, messages, voiceJoins, activeDays, reviewsAvg: avgRating, reviewCount });
+  return {
+    activityGraph: {
+      bars7,
+      bars30,
+    },
+    persona,
+    reputation: {
+      composite,
+      activityScore,
+      reviewScore,
+      consistencyScore,
+    },
+    reviewsSummary: {
+      avgRating,
+      totalReviews: reviewCount,
+      positive: recentReviewsRows.filter((r) => Number(r.rating || 0) >= 4).length,
+      neutral: recentReviewsRows.filter((r) => Number(r.rating || 0) === 3).length,
+      negative: recentReviewsRows.filter((r) => Number(r.rating || 0) <= 2).length,
+    },
+    aiSuggestions,
+    recentReviews: recentReviewsRows.map((r) => ({
+      id: String(r.id),
+      reviewerUserId: String(r.reviewer_user_id),
+      reviewerDisplayName: String(r.display_name || 'Circle user'),
+      rating: Number(r.rating || 0),
+      body: String(r.body || ''),
+      createdAt: Number(r.created_at || 0),
+    })),
+    lastActiveAt: Number(activity?.lastActiveAt || 0),
+  };
+}
+
 /**
  * Public profile card for another member (or self). Respects profile_visibility; never returns email.
  */
@@ -925,6 +1265,7 @@ async function getUserPublicProfile(viewerUserId, targetUserId) {
       weeklyBars: [0, 0, 0, 0, 0, 0, 0],
     };
   }
+  const statusInsights = await buildStatusInsights(tid, activity);
 
   const bannerUrl =
     row.profile_banner_url && String(row.profile_banner_url).trim()
@@ -980,6 +1321,7 @@ async function getUserPublicProfile(viewerUserId, targetUserId) {
       })),
     },
     activity,
+    statusInsights,
   };
 }
 
@@ -1157,6 +1499,7 @@ async function listDmChats(userId, { limit = 30, search = '' } = {}) {
         d.chat_id,
         CASE WHEN d.user1_id = ? THEN d.user2_id ELSE d.user1_id END AS peer_user_id,
         COALESCE(NULLIF(TRIM(u.display_name), ''), 'Circle user') AS peer_display_name,
+        NULLIF(TRIM(u.circle_id), '') AS peer_circle_id,
         u.avatar_url AS peer_avatar_url,
         u.gender AS peer_gender,
         COALESCE(MAX(m.created_at), d.created_at)::bigint AS last_activity_at,
@@ -1200,7 +1543,7 @@ async function listDmChats(userId, { limit = 30, search = '' } = {}) {
         WHERE (blk.blocker_user_id = ? AND blk.blocked_user_id = (CASE WHEN d.user1_id = ? THEN d.user2_id ELSE d.user1_id END))
            OR (blk.blocked_user_id = ? AND blk.blocker_user_id = (CASE WHEN d.user1_id = ? THEN d.user2_id ELSE d.user1_id END))
       )
-      GROUP BY d.chat_id, d.created_at, peer_user_id, peer_display_name, peer_avatar_url, peer_gender
+      GROUP BY d.chat_id, d.created_at, peer_user_id, peer_display_name, peer_avatar_url, peer_gender, u.circle_id
       ORDER BY COALESCE(MAX(m.created_at), d.created_at) DESC
       LIMIT ?`,
     [userId, userId, userId, userId, userId, userId, userId, userId, userId, userId, userId, lim]
@@ -1254,6 +1597,7 @@ async function listDmChats(userId, { limit = 30, search = '' } = {}) {
     peerDisplayName: String(r.peer_display_name || 'Circle user'),
     peerAvatarUrl: r.peer_avatar_url ? String(r.peer_avatar_url) : null,
     peerGender: String(r.peer_gender || 'other').trim().toLowerCase(),
+    peerCircleId: r.peer_circle_id ? String(r.peer_circle_id).trim() : null,
     lastActivityAt: Number(r.last_activity_at || 0),
     lastMessageText: String(r.last_message_text || ''),
     unreadCount: Number(r.unread_count || 0),
@@ -1413,6 +1757,17 @@ async function listActiveVoiceRooms(userId, { limit = 20, kind = 'voice' } = {})
   }));
 }
 
+async function voiceRoomActiveParticipantCount(roomId) {
+  const row = await one(
+    `SELECT COUNT(*)::bigint AS c
+       FROM voice_room_participants
+      WHERE room_id = ?
+        AND left_at IS NULL`,
+    [roomId]
+  );
+  return Number(row?.c || 0);
+}
+
 async function startVoiceRoom(userId, circleIdRaw, kindRaw = 'voice') {
   const roomKind = normalizeRoomKind(kindRaw);
   let circle = await getCircleRow(circleIdRaw);
@@ -1449,6 +1804,7 @@ async function startVoiceRoom(userId, circleIdRaw, kindRaw = 'voice') {
   );
   if (existing) {
     await joinVoiceRoom(userId, existing.id);
+    const participantCount = await voiceRoomActiveParticipantCount(existing.id);
     return {
       roomId: existing.id,
       circleId: existing.circle_id,
@@ -1460,6 +1816,7 @@ async function startVoiceRoom(userId, circleIdRaw, kindRaw = 'voice') {
       startedAt: Number(existing.started_at || 0),
       kind: String(existing.kind || 'voice'),
       joinedByMe: true,
+      participantCount,
     };
   }
 
@@ -1477,6 +1834,7 @@ async function startVoiceRoom(userId, circleIdRaw, kindRaw = 'voice') {
      VALUES (?, ?, ?, ?, NULL)`,
     [participantId, roomId, userId, now]
   );
+  const participantCount = await voiceRoomActiveParticipantCount(roomId);
   return {
     roomId,
     circleId: circle.id,
@@ -1488,6 +1846,7 @@ async function startVoiceRoom(userId, circleIdRaw, kindRaw = 'voice') {
     startedAt: now,
     kind: roomKind,
     joinedByMe: true,
+    participantCount,
   };
 }
 
@@ -1657,9 +2016,122 @@ async function listVoiceRoomParticipants(roomIdRaw) {
       userId: r.user_id,
       displayName: r.display_name || 'Circle user',
       avatarUrl: r.avatar_url || null,
+      isHost: String(r.user_id || '') === String(room.host_user_id || ''),
       joinedAt: Number(r.joined_at || 0),
     })),
   };
+}
+
+function normalizeRoomModerationAction(actionRaw) {
+  const action = String(actionRaw || '').trim().toLowerCase();
+  if (action === 'mute') return 'mute';
+  if (action === 'remove') return 'remove';
+  if (action === 'end') return 'end';
+  return '';
+}
+
+async function moderateVoiceRoom(hostUserId, roomIdRaw, actionRaw, targetUserIdRaw) {
+  const roomId = String(roomIdRaw || '').trim();
+  if (!roomId) {
+    const err = new Error('BAD_ROOM');
+    err.code = 'BAD_ROOM';
+    throw err;
+  }
+  const action = normalizeRoomModerationAction(actionRaw);
+  if (!action) {
+    const err = new Error('BAD_REQUEST');
+    err.code = 'BAD_REQUEST';
+    throw err;
+  }
+  const room = await one(
+    `SELECT id, host_user_id
+       FROM voice_rooms
+      WHERE id = ?
+        AND ended_at IS NULL
+      LIMIT 1`,
+    [roomId]
+  );
+  if (!room) {
+    const err = new Error('NOT_FOUND');
+    err.code = 'NOT_FOUND';
+    throw err;
+  }
+  if (String(room.host_user_id || '') !== String(hostUserId || '')) {
+    const err = new Error('FORBIDDEN');
+    err.code = 'FORBIDDEN';
+    throw err;
+  }
+  if (action === 'end') {
+    const now = Date.now();
+    await q(
+      `UPDATE voice_rooms
+          SET ended_at = ?
+        WHERE id = ?
+          AND ended_at IS NULL`,
+      [now, roomId]
+    );
+    await q(
+      `UPDATE voice_room_participants
+          SET left_at = ?
+        WHERE room_id = ?
+          AND left_at IS NULL`,
+      [now, roomId]
+    );
+    return { ok: true, action: 'end', roomId };
+  }
+  const targetUserId = String(targetUserIdRaw || '').trim();
+  if (!targetUserId) {
+    const err = new Error('BAD_REQUEST');
+    err.code = 'BAD_REQUEST';
+    throw err;
+  }
+  if (targetUserId === String(hostUserId || '')) {
+    const err = new Error('BAD_REQUEST');
+    err.code = 'BAD_REQUEST';
+    throw err;
+  }
+  const targetActive = await one(
+    `SELECT id
+       FROM voice_room_participants
+      WHERE room_id = ?
+        AND user_id = ?
+        AND left_at IS NULL
+      LIMIT 1`,
+    [roomId, targetUserId]
+  );
+  if (!targetActive) {
+    const err = new Error('NOT_FOUND');
+    err.code = 'NOT_FOUND';
+    throw err;
+  }
+  if (action === 'remove') {
+    const now = Date.now();
+    await q(
+      `UPDATE voice_room_participants
+          SET left_at = ?
+        WHERE room_id = ?
+          AND user_id = ?
+          AND left_at IS NULL`,
+      [now, roomId, targetUserId]
+    );
+    const activeCount = await one(
+      `SELECT COUNT(*)::bigint AS c
+         FROM voice_room_participants
+        WHERE room_id = ?
+          AND left_at IS NULL`,
+      [roomId]
+    );
+    if (Number(activeCount?.c || 0) <= 0) {
+      await q(
+        `UPDATE voice_rooms
+            SET ended_at = ?
+          WHERE id = ?
+            AND ended_at IS NULL`,
+        [now, roomId]
+      );
+    }
+  }
+  return { ok: true, action, roomId, targetUserId };
 }
 
 module.exports = {
@@ -1672,6 +2144,7 @@ module.exports = {
   joinVoiceRoom,
   leaveVoiceRoom,
   listVoiceRoomParticipants,
+  moderateVoiceRoom,
   getCircleContext,
   joinCircle,
   getCircleMemberCount,
@@ -1689,4 +2162,10 @@ module.exports = {
   blockUser,
   unblockUser,
   openPrivateChatByCircleId,
+  listCircleReviews,
+  createCircleReview,
+  listCircleComments,
+  createCircleComment,
+  listUserProfileReviews,
+  createOrUpdateUserProfileReview,
 };

@@ -1,5 +1,6 @@
 import Constants from 'expo-constants';
 import { apiErrorOrHttpFallback } from './apiUserFacingError';
+import { circleApiBaseUrl } from './circleApiEnv';
 import {
   getMemoryAccessToken,
   refreshAccessTokenForced,
@@ -19,7 +20,8 @@ function normalizeWorkerBaseUrl(raw: string): string {
   return u.replace(/\/+$/, '');
 }
 
-function workerBaseUrl(): string {
+/** Inlined only (Metro / app.config `extra`). No Circle API fallback. */
+function inlinedWorkerBaseUrl(): string {
   const fromEnv = process.env.EXPO_PUBLIC_REALTIME_VOICE_WORKER_URL?.trim() || '';
   if (fromEnv) {
     const n = normalizeWorkerBaseUrl(fromEnv);
@@ -29,6 +31,54 @@ function workerBaseUrl(): string {
   const fromExtra = Constants.expoConfig?.extra?.realtimeVoiceWorkerUrl;
   if (typeof fromExtra === 'string' && fromExtra.trim()) {
     return normalizeWorkerBaseUrl(fromExtra);
+  }
+  return '';
+}
+
+/** `undefined` = not fetched yet; `null` = fetched, no URL; string = Worker root. */
+let remoteWorkerResolved: string | null | undefined;
+let remoteWorkerInFlight: Promise<void> | null = null;
+
+/**
+ * Loads `realtimeVoiceWorkerUrl` from `GET {circleApi}/api/public/client-features` once per session when
+ * not set via `EXPO_PUBLIC_*` — matches Fly secrets on the Circle API (`REALTIME_VOICE_WORKER_URL`).
+ */
+export async function prefetchRealtimeVoiceWorkerUrl(): Promise<void> {
+  if (inlinedWorkerBaseUrl()) return;
+  if (remoteWorkerResolved !== undefined) return;
+
+  remoteWorkerInFlight ??= (async () => {
+    try {
+      const apiRoot = circleApiBaseUrl().replace(/\/+$/, '');
+      const res = await fetch(`${apiRoot}/api/public/client-features`, {
+        method: 'GET',
+        headers: { Accept: 'application/json' },
+      });
+      const data = (await res.json().catch(() => null)) as {
+        realtimeVoiceWorkerUrl?: string | null;
+      } | null;
+      const raw =
+        typeof data?.realtimeVoiceWorkerUrl === 'string' ? data.realtimeVoiceWorkerUrl.trim() : '';
+      if (raw && /^https?:\/\//i.test(raw)) {
+        remoteWorkerResolved = normalizeWorkerBaseUrl(raw);
+      } else {
+        remoteWorkerResolved = null;
+      }
+    } catch {
+      remoteWorkerResolved = null;
+    } finally {
+      remoteWorkerInFlight = null;
+    }
+  })();
+
+  await remoteWorkerInFlight;
+}
+
+function workerBaseUrl(): string {
+  const inlined = inlinedWorkerBaseUrl();
+  if (inlined) return inlined;
+  if (typeof remoteWorkerResolved === 'string' && remoteWorkerResolved.length > 0) {
+    return remoteWorkerResolved;
   }
   return '';
 }
@@ -49,6 +99,7 @@ async function workerPostJson(path: string, body: Record<string, unknown>): Prom
   data: Record<string, unknown>;
 }> {
   await refreshAccessTokenIfStale();
+  await prefetchRealtimeVoiceWorkerUrl();
   const base = workerBaseUrl();
   if (!base) throw new Error('Set EXPO_PUBLIC_REALTIME_VOICE_WORKER_URL to your Worker URL.');
   const url = `${base}${path.startsWith('/') ? path : `/${path}`}`;
@@ -141,6 +192,44 @@ export async function createRealtimeVoiceRoom(body?: {
   return { meetingId, authToken, participantId, kind: normalizeRoomKind(data.kind ?? requestBody.kind) };
 }
 
+/**
+ * Circle voice/video: join the Neon-backed RTK meeting for this circle when one exists;
+ * otherwise create it. Avoids splitting users across multiple meetings when SQLite reuses
+ * an active room but a naive client would still POST /createRoom.
+ */
+export async function joinOrCreateCircleRealtimeSession(body: {
+  title: string;
+  circleId: string;
+  kind: RealtimeRoomKind;
+}): Promise<CreateRealtimeVoiceRoomResult> {
+  const kind = normalizeRoomKind(body.kind);
+  const { res, data } = await workerPostJson('/joinRoom', {
+    circleId: String(body.circleId || '').trim(),
+    kind,
+  } as Record<string, unknown>);
+
+  if (res.ok && data.ok && data.authToken) {
+    return {
+      meetingId: String(data.meetingId ?? ''),
+      authToken: String(data.authToken),
+      participantId: String(data.participantId ?? ''),
+      kind: normalizeRoomKind(data.kind ?? kind),
+    };
+  }
+
+  if (res.status === 404 && String(data.error) === 'active_meeting_not_found') {
+    return createRealtimeVoiceRoom({
+      title: body.title,
+      circleId: body.circleId,
+      kind,
+    });
+  }
+
+  throw new Error(
+    apiErrorOrHttpFallback(typeof data.error === 'string' ? data.error : undefined, `joinRoom HTTP ${res.status}`)
+  );
+}
+
 /** POST /joinRoom */
 export async function joinRealtimeVoiceRoom(
   input: string | JoinRealtimeVoiceRoomInput
@@ -169,6 +258,7 @@ export async function joinRealtimeVoiceRoom(
 
 /** POST /leaveRoom — updates Neon counts / ended_at (best-effort). */
 export async function leaveRealtimeVoiceRoom(meetingId: string, endForEveryone = false): Promise<void> {
+  await prefetchRealtimeVoiceWorkerUrl();
   if (!workerBaseUrl()) return;
   try {
     await workerPostJson('/leaveRoom', { meetingId, endForEveryone } as Record<string, unknown>);

@@ -118,6 +118,12 @@ export type ChatComposerProps = {
   /** Shown when the accessory panel is open; returns user to the OS keyboard. */
   accessoryOpen?: boolean;
   onCollapseAccessory?: () => void;
+  /**
+   * When set with `onAttachSheetOpenChange`, the + menu renders in the chat footer (ChatScreen) like the
+   * emoji keyboard strip instead of a full-screen `Modal`.
+   */
+  attachSheetOpen?: boolean;
+  onAttachSheetOpenChange?: (open: boolean) => void;
   /** Fires when the text field gains focus (e.g. close custom keyboard panel). */
   onInputFocus?: () => void;
   onVoicePressIn?: () => void;
@@ -159,6 +165,8 @@ export const ChatComposer = forwardRef<ChatComposerRef, ChatComposerProps>(
       onOpenMediaPicker,
       accessoryOpen = false,
       onCollapseAccessory,
+      attachSheetOpen = false,
+      onAttachSheetOpenChange,
       onInputFocus,
       onVoicePressIn,
       onVoicePressOut,
@@ -192,7 +200,19 @@ export const ChatComposer = forwardRef<ChatComposerRef, ChatComposerProps>(
     const [mentionRows, setMentionRows] = useState<DiscoverableDmUser[]>([]);
     const [mentionBusy, setMentionBusy] = useState(false);
     const [mentionErr, setMentionErr] = useState<string | null>(null);
-    const [attachMenuOpen, setAttachMenuOpen] = useState(false);
+    const [internalAttachMenuOpen, setInternalAttachMenuOpen] = useState(false);
+    const attachControlled = typeof onAttachSheetOpenChange === 'function';
+    const attachOpen = attachControlled ? Boolean(attachSheetOpen) : internalAttachMenuOpen;
+    const setAttachOpen = useCallback(
+      (next: boolean) => {
+        if (attachControlled) {
+          onAttachSheetOpenChange(next);
+        } else {
+          setInternalAttachMenuOpen(next);
+        }
+      },
+      [attachControlled, onAttachSheetOpenChange]
+    );
     const mentionReqId = useRef(0);
     const activeMentionRef = useRef<MentionRange | null>(null);
     const hasTyped = value.trim().length > 0;
@@ -561,8 +581,8 @@ export const ChatComposer = forwardRef<ChatComposerRef, ChatComposerProps>(
     const voiceTrashColor = darkMode ? '#fca5a5' : '#b91c1c';
 
     useEffect(() => {
-      if (accessoryOpen || voiceShowChrome) setAttachMenuOpen(false);
-    }, [accessoryOpen, voiceShowChrome]);
+      if (accessoryOpen || voiceShowChrome) setAttachOpen(false);
+    }, [accessoryOpen, voiceShowChrome, setAttachOpen]);
 
     const useTypingRing = Boolean(typingAccentGlow && hasTyped);
     /** Gradient ring carries the accent; inner pill stays softly lifted. */
@@ -709,7 +729,7 @@ export const ChatComposer = forwardRef<ChatComposerRef, ChatComposerProps>(
             style={[
               {
                 alignSelf: 'stretch',
-                marginHorizontal: compactDensity ? 2 : 10,
+                marginHorizontal: compactDensity ? 2 : Platform.OS === 'web' ? 4 : 6,
                 marginTop: compactDensity ? 0 : 4,
                 marginBottom: compactDensity ? 0 : 8,
                 borderRadius: (compactDensity ? 20 : 30) + (useTypingRing ? 2 : 0),
@@ -778,7 +798,7 @@ export const ChatComposer = forwardRef<ChatComposerRef, ChatComposerProps>(
               onPress={() => {
                 if (!connected || voiceShowChrome) return;
                 if (onOpenSmileyPanel && onOpenMediaPicker) {
-                  setAttachMenuOpen((v) => !v);
+                  setAttachOpen(!attachOpen);
                   return;
                 }
                 if (onOpenSmileyPanel) openSmiley();
@@ -1083,77 +1103,79 @@ export const ChatComposer = forwardRef<ChatComposerRef, ChatComposerProps>(
           </Animated.View>
         </Animated.View>
 
-        <Modal
-          visible={attachMenuOpen && Boolean(onOpenSmileyPanel && onOpenMediaPicker)}
-          transparent
-          animationType="fade"
-          onRequestClose={() => setAttachMenuOpen(false)}
-        >
-          <View style={styles.attachMenuRoot}>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Dismiss"
-              style={styles.attachMenuBackdrop}
-              onPress={() => setAttachMenuOpen(false)}
-            />
-            <View
-              style={[
-                styles.attachMenuCard,
-                darkMode && styles.attachMenuCardDark,
-                {
-                  marginBottom: Math.max(insets.bottom, 10) + (compactDensity ? 48 : 56),
-                  marginHorizontal: compactDensity ? 8 : 12,
-                },
-              ]}
-            >
+        {!attachControlled &&
+        attachOpen &&
+        Boolean(onOpenSmileyPanel && onOpenMediaPicker) ? (
+          <Modal transparent animationType="fade" onRequestClose={() => setAttachOpen(false)}>
+            <View style={styles.attachMenuRoot}>
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel="Open emoji, GIF, and sticker picker"
-                onPress={() => {
-                  setAttachMenuOpen(false);
-                  openSmiley();
-                }}
-                style={({ pressed }) => [
-                  styles.attachMenuRow,
-                  pressed && (darkMode ? styles.attachMenuRowPressedDark : styles.attachMenuRowPressed),
+                accessibilityLabel="Dismiss"
+                style={styles.attachMenuBackdrop}
+                onPress={() => setAttachOpen(false)}
+              />
+              <View
+                style={[
+                  styles.attachMenuSheet,
+                  darkMode && styles.attachMenuSheetDark,
+                  {
+                    marginBottom: Math.max(insets.bottom, 10) + (compactDensity ? 48 : 56),
+                    ...(Platform.OS === 'web' ? { maxWidth: '100%' } : {}),
+                  },
                 ]}
               >
-                <Smile color={smileyColor} size={22} strokeWidth={2} />
-                <View style={styles.attachMenuTextCol}>
-                  <Text style={[styles.attachMenuTitle, darkMode && styles.attachMenuTitleDark]}>
-                    Stickers & emoji
-                  </Text>
-                  <Text style={[styles.attachMenuSub, darkMode && styles.attachMenuSubDark]}>
-                    GIFs, stickers, Eddie panel
-                  </Text>
+                <View style={styles.attachMenuGrabber} accessibilityRole="none">
+                  <View style={[styles.attachMenuGrabberPill, darkMode && styles.attachMenuGrabberPillDark]} />
                 </View>
-              </Pressable>
-              <View style={[styles.attachMenuDivider, darkMode && styles.attachMenuDividerDark]} />
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="Add photo or video"
-                onPress={() => {
-                  setAttachMenuOpen(false);
-                  openMediaPicker();
-                }}
-                style={({ pressed }) => [
-                  styles.attachMenuRow,
-                  pressed && (darkMode ? styles.attachMenuRowPressedDark : styles.attachMenuRowPressed),
-                ]}
-              >
-                <ImagePlus color={smileyColor} size={22} strokeWidth={2} />
-                <View style={styles.attachMenuTextCol}>
-                  <Text style={[styles.attachMenuTitle, darkMode && styles.attachMenuTitleDark]}>
-                    Photos & videos
-                  </Text>
-                  <Text style={[styles.attachMenuSub, darkMode && styles.attachMenuSubDark]}>
-                    Gallery or camera
-                  </Text>
-                </View>
-              </Pressable>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Open emoji, GIF, and sticker picker"
+                  onPress={() => {
+                    setAttachOpen(false);
+                    openSmiley();
+                  }}
+                  style={({ pressed }) => [
+                    styles.attachMenuRow,
+                    pressed && (darkMode ? styles.attachMenuRowPressedDark : styles.attachMenuRowPressed),
+                  ]}
+                >
+                  <Smile color={smileyColor} size={22} strokeWidth={2} />
+                  <View style={styles.attachMenuTextCol}>
+                    <Text style={[styles.attachMenuTitle, darkMode && styles.attachMenuTitleDark]}>
+                      Stickers & emoji
+                    </Text>
+                    <Text style={[styles.attachMenuSub, darkMode && styles.attachMenuSubDark]}>
+                      GIFs, stickers, Eddie panel
+                    </Text>
+                  </View>
+                </Pressable>
+                <View style={[styles.attachMenuDivider, darkMode && styles.attachMenuDividerDark]} />
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Add photo or video"
+                  onPress={() => {
+                    setAttachOpen(false);
+                    openMediaPicker();
+                  }}
+                  style={({ pressed }) => [
+                    styles.attachMenuRow,
+                    pressed && (darkMode ? styles.attachMenuRowPressedDark : styles.attachMenuRowPressed),
+                  ]}
+                >
+                  <ImagePlus color={smileyColor} size={22} strokeWidth={2} />
+                  <View style={styles.attachMenuTextCol}>
+                    <Text style={[styles.attachMenuTitle, darkMode && styles.attachMenuTitleDark]}>
+                      Photos & videos
+                    </Text>
+                    <Text style={[styles.attachMenuSub, darkMode && styles.attachMenuSubDark]}>
+                      Gallery or camera
+                    </Text>
+                  </View>
+                </Pressable>
+              </View>
             </View>
-          </View>
-        </Modal>
+          </Modal>
+        ) : null}
       </View>
     );
   }
@@ -1337,7 +1359,7 @@ const styles = StyleSheet.create({
     paddingVertical: 10,
   },
   pill: {
-    marginHorizontal: 10,
+    marginHorizontal: Platform.OS === 'web' ? 0 : 4,
     marginTop: 4,
     marginBottom: 8,
     flexDirection: 'row',
@@ -1676,31 +1698,58 @@ const styles = StyleSheet.create({
     flex: 1,
     flexDirection: 'column',
     justifyContent: 'flex-end',
+    alignItems: 'stretch',
+    width: '100%',
     backgroundColor: 'rgba(15, 23, 42, 0.42)',
   },
   attachMenuBackdrop: {
     flex: 1,
     width: '100%',
   },
-  attachMenuCard: {
-    borderRadius: 16,
+  /** Full-width bottom sheet (Telegram-like); no floating side gutters. */
+  attachMenuSheet: {
+    alignSelf: 'stretch',
+    width: '100%',
+    borderTopLeftRadius: 22,
+    borderTopRightRadius: 22,
     overflow: 'hidden',
     backgroundColor: '#ffffff',
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: 'rgba(148, 163, 184, 0.45)',
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderColor: 'rgba(148, 163, 184, 0.28)',
     ...(Platform.OS === 'web'
-      ? { boxShadow: '0 10px 40px rgba(15, 23, 42, 0.18)' }
+      ? {
+          boxShadow: '0 -8px 36px rgba(15, 23, 42, 0.12)',
+        }
       : {
           shadowColor: '#0f172a',
-          shadowOffset: { width: 0, height: 4 },
-          shadowOpacity: 0.12,
-          shadowRadius: 12,
-          elevation: 8,
+          shadowOffset: { width: 0, height: -2 },
+          shadowOpacity: 0.1,
+          shadowRadius: 16,
+          elevation: 14,
         }),
   },
-  attachMenuCardDark: {
-    backgroundColor: 'rgba(30, 41, 59, 0.98)',
-    borderColor: 'rgba(148, 163, 184, 0.22)',
+  attachMenuSheetDark: {
+    backgroundColor: '#1e293b',
+    borderColor: 'rgba(51, 65, 85, 0.6)',
+    ...(Platform.OS === 'web'
+      ? {
+          boxShadow: '0 -8px 40px rgba(0, 0, 0, 0.35)',
+        }
+      : {}),
+  },
+  attachMenuGrabber: {
+    alignItems: 'center',
+    paddingTop: 10,
+    paddingBottom: 4,
+  },
+  attachMenuGrabberPill: {
+    width: 40,
+    height: 5,
+    borderRadius: 3,
+    backgroundColor: 'rgba(148, 163, 184, 0.45)',
+  },
+  attachMenuGrabberPillDark: {
+    backgroundColor: 'rgba(148, 163, 184, 0.35)',
   },
   attachMenuRow: {
     flexDirection: 'row',
@@ -1740,7 +1789,7 @@ const styles = StyleSheet.create({
   attachMenuDivider: {
     height: StyleSheet.hairlineWidth,
     backgroundColor: 'rgba(148, 163, 184, 0.35)',
-    marginLeft: 14,
+    marginHorizontal: 0,
   },
   attachMenuDividerDark: {
     backgroundColor: 'rgba(148, 163, 184, 0.22)',

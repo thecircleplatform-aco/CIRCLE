@@ -615,6 +615,65 @@ async function createCircleAdmin({ id, slug, title, sortOrder, iconUrl, bannerUr
   );
 }
 
+async function assertCreatorVerified(userId) {
+  const row = await one(`SELECT creator_verified FROM users WHERE id = ? LIMIT 1`, [userId]);
+  if (!row || Number(row.creator_verified || 0) !== 1) {
+    const err = new Error('FORBIDDEN');
+    err.code = 'FORBIDDEN';
+    throw err;
+  }
+}
+
+async function createCircleAsCreator({ actorUserId, id, slug, title, sortOrder, iconUrl, bannerUrl, rulesText }) {
+  await assertCreatorVerified(actorUserId);
+  const created = await createCircleAdmin({ id, slug, title, sortOrder, iconUrl, bannerUrl, rulesText });
+  const circleId = String(created?.id || '').trim();
+  if (circleId) {
+    await q(
+      `INSERT INTO circle_admin_bindings (circle_id, user_id, badge_label, granted_by_user_id, created_at)
+       VALUES (?, ?, 'Creator', ?, ?)
+       ON CONFLICT (circle_id, user_id) DO NOTHING`,
+      [circleId, actorUserId, actorUserId, now()]
+    );
+  }
+  return created;
+}
+
+async function listCreatorAssignedCircles(actorUserId, { limit = 80 } = {}) {
+  await assertCreatorVerified(actorUserId);
+  const cap = Math.max(1, Math.min(Number(limit) || 80, 150));
+  return many(
+    `SELECT c.id, c.slug, c.title, c.chat_id, c.sort_order, c.icon_url, c.banner_url, c.rules_text, c.member_count, c.created_at,
+            cab.badge_label, cab.created_at AS assigned_at
+       FROM circle_admin_bindings cab
+       JOIN circles c ON c.id = cab.circle_id
+      WHERE cab.user_id = ?
+      ORDER BY cab.created_at DESC
+      LIMIT ?`,
+    [actorUserId, cap]
+  );
+}
+
+async function updateAssignedCircleAsCreator(actorUserId, circleId, patch = {}) {
+  await assertCreatorVerified(actorUserId);
+  const safeCircleId = String(circleId || '').trim();
+  if (!safeCircleId) {
+    const err = new Error('BAD_REQUEST');
+    err.code = 'BAD_REQUEST';
+    throw err;
+  }
+  const binding = await one(
+    `SELECT 1 AS ok FROM circle_admin_bindings WHERE user_id = ? AND circle_id = ? LIMIT 1`,
+    [actorUserId, safeCircleId]
+  );
+  if (!binding) {
+    const err = new Error('FORBIDDEN');
+    err.code = 'FORBIDDEN';
+    throw err;
+  }
+  return updateCircleAdmin(safeCircleId, patch);
+}
+
 async function updateCircleAdmin(circleId, patch = {}) {
   const key = String(circleId || '').trim();
   if (!key || key === 'main') {
@@ -1892,8 +1951,11 @@ module.exports = {
   createAdminUser,
   listCirclesAdmin,
   createCircleAdmin,
+  createCircleAsCreator,
   updateCircleAdmin,
+  updateAssignedCircleAsCreator,
   deleteCircleAdmin,
+  listCreatorAssignedCircles,
   listCircleAdminsAdmin,
   listCircleAdminCandidatesAdmin,
   bindCircleAdmin,

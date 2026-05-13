@@ -199,6 +199,11 @@ export type VoiceRoomChatMessage = {
   sentAt: number;
 };
 
+export type VoiceModerationEvent =
+  | { type: 'host_muted'; roomId: string; actorUserId?: string; targetUserId?: string; muted?: boolean }
+  | { type: 'kicked'; roomId: string; actorUserId?: string; targetUserId?: string }
+  | { type: 'room_ended'; roomId: string; actorUserId?: string };
+
 export function subscribeVoiceRoomChat(
   userId: string,
   handler: (payload: VoiceRoomChatMessage) => void,
@@ -250,4 +255,26 @@ export async function sendVoiceRoomChat(
       }
     );
   });
+}
+
+export function subscribeVoiceModerationEvents(
+  userId: string,
+  handler: (event: VoiceModerationEvent) => void,
+  accessToken?: string | null
+): () => void {
+  const s = ensureVoiceSignalingSocket(userId, accessToken);
+  const onHostMuted = (payload: { roomId: string; actorUserId?: string; targetUserId?: string; muted?: boolean }) =>
+    handler({ type: 'host_muted', ...payload });
+  const onKicked = (payload: { roomId: string; actorUserId?: string; targetUserId?: string }) =>
+    handler({ type: 'kicked', ...payload });
+  const onRoomEnded = (payload: { roomId: string; actorUserId?: string }) =>
+    handler({ type: 'room_ended', ...payload });
+  s.on('voice:host_muted', onHostMuted);
+  s.on('voice:kicked', onKicked);
+  s.on('voice:room_ended', onRoomEnded);
+  return () => {
+    s.off('voice:host_muted', onHostMuted);
+    s.off('voice:kicked', onKicked);
+    s.off('voice:room_ended', onRoomEnded);
+  };
 }

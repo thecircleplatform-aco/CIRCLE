@@ -51,7 +51,7 @@ export default function BottomNavBar({ activeTab, onSelectTab, badges, variant =
         badgeCount={chatsUnreadTotal}
         icon={
           <MessageCircle
-            color={activeTab === 'chats' ? theme.accentFg : muted}
+            color={activeTab === 'chats' ? theme.accentFg : theme.accent}
             size={24}
             strokeWidth={2.35}
           />
@@ -79,7 +79,7 @@ export default function BottomNavBar({ activeTab, onSelectTab, badges, variant =
     isSidebar ? styles.sidebar : styles.bottom,
     {
       paddingBottom: isSidebar ? 14 : Math.max(6, insets.bottom),
-      backgroundColor: theme.navBg,
+      backgroundColor: isSidebar ? theme.navBg : 'rgba(255, 255, 255, 0.86)',
       borderColor: theme.navBorder,
     },
   ];
@@ -94,15 +94,15 @@ export default function BottomNavBar({ activeTab, onSelectTab, badges, variant =
 const styles = StyleSheet.create({
   container: {},
   bottom: {
-    borderTopWidth: 1,
-    borderTopLeftRadius: 12,
-    borderTopRightRadius: 12,
-    paddingHorizontal: 10,
-    paddingTop: 6,
+    borderWidth: 1,
+    borderRadius: 999,
+    paddingHorizontal: 8,
+    paddingTop: 3,
+    minHeight: 58,
     ...Platform.select({
-      web: { boxShadow: '0 -4px 16px rgba(15,23,42,0.08)' },
-      ios: { boxShadow: '0 -4px 14px rgba(15,23,42,0.1)' },
-      android: { elevation: 8 },
+      web: { boxShadow: '0 12px 34px rgba(2,6,23,0.16)', backdropFilter: 'blur(18px) saturate(140%)' },
+      ios: { boxShadow: '0 12px 28px rgba(2,6,23,0.16)' },
+      android: { elevation: 10 },
       default: {},
     }),
   },

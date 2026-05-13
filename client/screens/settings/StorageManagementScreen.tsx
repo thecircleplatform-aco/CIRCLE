@@ -21,7 +21,7 @@ import { resolveAbsoluteCircleMediaUrl } from '../../lib/circleApiEnv';
 import { humanizeCircleFetchError } from '../../lib/circleNetworkError';
 import { ensureSession, setMemoryAccessToken } from '../../lib/circleSession';
 import type { ShellTheme } from '../../lib/shellTheme';
-import { saveRemoteMediaItemsToDevice } from '../../lib/saveRemoteMediaToDevice';
+import { saveRemoteMediaItemsToDevice, type SaveRemoteMediaKind } from '../../lib/saveRemoteMediaToDevice';
 import {
   bulkPermanentlyDeleteSentMedia,
   clearAppCacheData,
@@ -29,7 +29,7 @@ import {
   type SentMediaItem,
 } from '../../lib/storageManagerApi';
 
-type MediaKind = 'image' | 'video' | 'voice';
+type MediaKind = 'image' | 'sticker' | 'video' | 'voice';
 
 type DateRangeKey = 'all' | 'd7' | 'd30' | 'd90' | 'y1' | 'older1y';
 
@@ -292,11 +292,11 @@ export default function StorageManagementScreen({ userId, onBack, onRemoteMediaD
     if (!nSelected || bulkBusy) return;
     void (async () => {
       const chosen = filteredItems.filter((it) => selected[it.messageId]);
-      const payload = chosen.map((it) => ({
-        url: it.mediaUrl,
-        messageId: it.messageId,
-        kind: it.kind as 'image' | 'video' | 'voice',
-      }));
+      const payload = chosen.map((it) => {
+        const k: SaveRemoteMediaKind =
+          it.kind === 'sticker' || it.kind === 'video' || it.kind === 'voice' ? it.kind : 'image';
+        return { url: it.mediaUrl, messageId: it.messageId, kind: k };
+      });
       const ok = await confirmStorageDialog(
         t('storage.bulkSaveTitle'),
         t('storage.bulkSaveBody').replace(/\{n\}/g, String(nSelected)),
@@ -534,6 +534,7 @@ export default function StorageManagementScreen({ userId, onBack, onRemoteMediaD
             onChange={setMediaKind}
             options={[
               { key: 'image', label: t('storage.tabImages') },
+              { key: 'sticker', label: t('storage.tabStickers') },
               { key: 'video', label: t('storage.tabVideos') },
               { key: 'voice', label: t('storage.tabAudio') },
             ]}

@@ -51,9 +51,51 @@ const easProjectId = (
   ''
 ).trim();
 
+/** Must match `setNotificationChannelAsync('messages', …)` in `lib/circlePush.ts` and `channelId` in `server/pushService.js`. */
+const NOTIFICATIONS_ANDROID_CHANNEL = 'messages';
+
+const easProfile = String(process.env.EAS_BUILD_PROFILE || '').toLowerCase();
+const apnsEntitlementMode = easProfile === 'production' ? 'production' : 'development';
+
+function normalizeExpoPlugins(plugins) {
+  const list = Array.isArray(plugins) ? plugins : [];
+  return list.map((entry) => {
+    if (entry === 'expo-notifications') {
+      return [
+        'expo-notifications',
+        {
+          icon: './assets/icon.png',
+          color: '#229ED9',
+          defaultChannel: NOTIFICATIONS_ANDROID_CHANNEL,
+          sounds: [],
+          enableBackgroundRemoteNotifications: true,
+          mode: apnsEntitlementMode,
+        },
+      ];
+    }
+    if (Array.isArray(entry) && entry[0] === 'expo-notifications') {
+      const prev = entry[1] && typeof entry[1] === 'object' ? entry[1] : {};
+      return [
+        'expo-notifications',
+        {
+          icon: './assets/icon.png',
+          color: '#229ED9',
+          defaultChannel: NOTIFICATIONS_ANDROID_CHANNEL,
+          sounds: [],
+          enableBackgroundRemoteNotifications: true,
+          mode: apnsEntitlementMode,
+          ...prev,
+        },
+      ];
+    }
+    return entry;
+  });
+}
+
 module.exports = {
   expo: {
     ...appJson.expo,
+    plugins: normalizeExpoPlugins(Array.isArray(appJson.expo.plugins) ? appJson.expo.plugins : []),
     extra: {
       ...(appJson.expo.extra || {}),
       /** Baked into the dev client / release; matches voiceSend fallback when unset */

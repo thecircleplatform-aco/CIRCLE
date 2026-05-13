@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { StyleSheet, useWindowDimensions, View } from 'react-native';
 import { SvgXml } from 'react-native-svg';
 import {
@@ -16,11 +16,15 @@ import {
 const PATTERN_ID = 'circleChatDoodleTile';
 
 /**
- * Fills the container with a grid of identical TILE_SIZE × TILE_SIZE tiles (never scaled).
- * Tile art comes from assets/screen-backgrounds/chatdoodle.svg
+ * Fills the container with TILE_SIZE tiles. Size comes from **`onLayout` of this view** so the doodle
+ * always matches the real column width (fixes side gutters where `useWindowDimensions` ≠ flex layout).
  */
 export function TiledChatPattern({ baseColor = CHAT_TILE_BASE_COLOR, tileAssetModule }) {
-  const { width, height } = useWindowDimensions();
+  const win = useWindowDimensions();
+  const [box, setBox] = useState(() => ({
+    width: Math.max(1, Math.round(win.width)),
+    height: Math.max(1, Math.round(win.height)),
+  }));
   const [tileInner, setTileInner] = useState(FALLBACK_TILE_INNER_XML);
 
   useEffect(() => {
@@ -33,9 +37,17 @@ export function TiledChatPattern({ baseColor = CHAT_TILE_BASE_COLOR, tileAssetMo
     };
   }, [tileAssetModule]);
 
+  const onLayout = useCallback((e) => {
+    const { width: lw, height: lh } = e.nativeEvent.layout;
+    if (!(lw >= 1 && lh >= 1)) return;
+    const nw = Math.round(lw);
+    const nh = Math.round(lh);
+    setBox((prev) => (prev.width !== nw || prev.height !== nh ? { width: nw, height: nh } : prev));
+  }, []);
+
   const xml = useMemo(() => {
-    const w = Math.max(1, Math.round(width));
-    const h = Math.max(1, Math.round(height));
+    const w = Math.max(1, box.width);
+    const h = Math.max(1, box.height);
     const base = baseColor;
     const p = DOODLE_PRIMARY_OPACITY;
     const echo = INK_ECHO_OPACITY;
@@ -44,7 +56,6 @@ export function TiledChatPattern({ baseColor = CHAT_TILE_BASE_COLOR, tileAssetMo
       echo > 0
         ? `<rect x="0" y="0" width="${w}" height="${h}" fill="url(#${PATTERN_ID})" opacity="${echo}" transform="translate(${n},${n})" shape-rendering="optimizeSpeed" />`
         : '';
-    /** Use numeric w/h (not %) so Android SvgXml paints full-bleed; legacy file read fixed in loadTileInner (expo-file-system/legacy). */
     return `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">
   <defs>
     <pattern id="${PATTERN_ID}" patternUnits="userSpaceOnUse" width="${TILE_SIZE}" height="${TILE_SIZE}">
@@ -55,11 +66,14 @@ export function TiledChatPattern({ baseColor = CHAT_TILE_BASE_COLOR, tileAssetMo
   <rect x="0" y="0" width="${w}" height="${h}" fill="url(#${PATTERN_ID})" opacity="${p}" shape-rendering="optimizeSpeed" />
   ${echoRect}
 </svg>`;
-  }, [width, height, tileInner, baseColor]);
+  }, [box.width, box.height, tileInner, baseColor]);
 
   return (
-    <View style={[StyleSheet.absoluteFillObject, { pointerEvents: 'none' }]}>
-      <SvgXml xml={xml} width={width} height={height} />
+    <View
+      style={[StyleSheet.absoluteFillObject, { pointerEvents: 'none' }]}
+      onLayout={onLayout}
+    >
+      <SvgXml xml={xml} width={Math.max(1, box.width)} height={Math.max(1, box.height)} />
     </View>
   );
 }
