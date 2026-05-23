@@ -5,8 +5,15 @@ import { Platform } from 'react-native';
 export const TILE_SIZE = 256;
 
 /** Matches tile base so hairline gaps between pattern repeats are invisible. */
-/** Cool neutral, a step darker than #F8FAFC so the chat canvas isn’t glaring */
-export const CHAT_TILE_BASE_COLOR = '#E8EDF4';
+/**
+ * Light chat wallpaper — soft Telegram-style wash in Circle brand blue (#229ED9 family).
+ * `top` is the solid fallback; `bottom` is used for the vertical SVG gradient under doodles.
+ */
+export const CHAT_WALLPAPER_GRADIENT = {
+  top: '#EBF7FD',
+  bottom: '#D6EBF7',
+};
+export const CHAT_TILE_BASE_COLOR = CHAT_WALLPAPER_GRADIENT.top;
 
 /** Used until the file loads, or if loading fails. */
 export const FALLBACK_TILE_INNER_XML = `

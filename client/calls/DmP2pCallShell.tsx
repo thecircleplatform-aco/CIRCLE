@@ -299,6 +299,9 @@ export function DmP2pCallShell() {
     pendingRemoteIceRef.current = [];
   }, []);
 
+  const p2pFailoverRef = useRef<(() => void | Promise<void>) | null>(null);
+  const iceFailStreakRef = useRef(0);
+
   const scheduleReconnectFail = useCallback(() => {
     if (reconnectTimeoutRef.current) clearTimeout(reconnectTimeoutRef.current);
     reconnectTimeoutRef.current = setTimeout(() => {
@@ -307,6 +310,12 @@ export function DmP2pCallShell() {
       void (async () => {
         await teardownRtc(o.roomId, o.userId, o.token);
         setOverlay({ mode: 'hidden' });
+        const failover = p2pFailoverRef.current;
+        p2pFailoverRef.current = null;
+        if (failover) {
+          await failover();
+          return;
+        }
         Alert.alert('Call ended', 'Call ended due to network issue.');
       })();
     }, 15_000);
@@ -317,6 +326,8 @@ export function DmP2pCallShell() {
     const req = useDmP2pCallStore.getState().outgoingRequest;
     if (!req) return;
     useDmP2pCallStore.setState({ outgoingRequest: null });
+    p2pFailoverRef.current = req.onP2pFailed ?? null;
+    iceFailStreakRef.current = 0;
 
     let cancelled = false;
     void (async () => {
@@ -440,6 +451,19 @@ export function DmP2pCallShell() {
           }
           if (st === 'disconnected' || st === 'failed') {
             setReconnecting(true);
+            if (st === 'failed') {
+              iceFailStreakRef.current += 1;
+              if (iceFailStreakRef.current >= 2 && p2pFailoverRef.current) {
+                const failover = p2pFailoverRef.current;
+                p2pFailoverRef.current = null;
+                void (async () => {
+                  await teardownRtc(signalingRoomId, req.userId, req.accessToken);
+                  setOverlay({ mode: 'hidden' });
+                  await failover();
+                })();
+                return;
+              }
+            }
             scheduleReconnectFail();
             if (reconnectAttemptRef.current) clearTimeout(reconnectAttemptRef.current);
             reconnectAttemptRef.current = setTimeout(async () => {
@@ -548,6 +572,12 @@ export function DmP2pCallShell() {
             clearTimeout(startupTimeoutRef.current);
             startupTimeoutRef.current = null;
           }
+          if (req.onP2pFailed) {
+            await teardownRtc(null, null, null);
+            setOverlay({ mode: 'hidden' });
+            await req.onP2pFailed();
+            return;
+          }
           showCallError('Call failed', formatStartCallError(st, msg));
           setOverlay({ mode: 'hidden' });
           await teardownRtc(null, null, null);
@@ -557,6 +587,7 @@ export function DmP2pCallShell() {
 
     return () => {
       cancelled = true;
+      p2pFailoverRef.current = null;
       if (startupTimeoutRef.current) {
         clearTimeout(startupTimeoutRef.current);
         startupTimeoutRef.current = null;

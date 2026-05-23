@@ -3,21 +3,25 @@
 # Always deploy from this `client/` folder so the build context is only the Expo app: `npm run deploy:fly` or `cd client && fly deploy`
 # From repo root (optional): npm run deploy:fly:web
 # After first deploy, add this site origin to the API Fly secret CORS_ORIGINS (comma-separated).
-app = "circle-expo-web"
+# Personal/org Expo web on Fly (deploy target for this account).
+app = "white-surf-6007"
+# sin (Singapore) — lowest latency to Sri Lanka; good Asia-Pacific edge for China vs US/EU.
 primary_region = "sin"
 
 [build]
-  dockerfile = "Dockerfile.web"
+  dockerfile = "Dockerfile.web.prebuilt"
+  ignorefile = ".dockerignore.prebuilt"
 
 [build.args]
-  EXPO_PUBLIC_CIRCLE_API_URL = "https://silent-frost-6804.fly.dev"
+  # Production Node API (custom domain on Fly). Do not point at the web Fly app hostname.
+  EXPO_PUBLIC_CIRCLE_API_URL = "https://cool-cherry-4806.fly.dev"
 
 [http_service]
   internal_port = 8080
   force_https = true
   auto_stop_machines = "off"
   auto_start_machines = true
-  min_machines_running = 0
+  min_machines_running = 1
 
   [http_service.concurrency]
     type = "requests"

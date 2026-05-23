@@ -21,10 +21,13 @@ function GridLineV({
   color: string;
 }) {
   const style = useAnimatedStyle(() => ({
-    left: `${leftPct}%`,
     opacity: 0.38 + 0.42 * Math.sin(phase.value + index * 0.48),
   }));
-  return <Animated.View style={[lineStyles.gridLineV, { backgroundColor: color }, style]} />;
+  return (
+    <Animated.View
+      style={[lineStyles.gridLineV, { left: `${leftPct}%`, backgroundColor: color }, style]}
+    />
+  );
 }
 
 function GridLineH({
@@ -39,10 +42,13 @@ function GridLineH({
   color: string;
 }) {
   const style = useAnimatedStyle(() => ({
-    top: `${topPct}%`,
     opacity: 0.35 + 0.4 * Math.sin(phase.value * 1.05 + index * 0.42 + 1.2),
   }));
-  return <Animated.View style={[lineStyles.gridLineH, { backgroundColor: color }, style]} />;
+  return (
+    <Animated.View
+      style={[lineStyles.gridLineH, { top: `${topPct}%`, backgroundColor: color }, style]}
+    />
+  );
 }
 
 /**
@@ -118,7 +124,7 @@ export function AnimatedAuthGrid() {
   );
 
   return (
-    <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFillObject, layerMotion]}>
+    <Animated.View style={[StyleSheet.absoluteFillObject, layerMotion, { pointerEvents: 'none' }]}>
       <Animated.View style={[lineStyles.glowOrbA, glowA]} />
       <Animated.View style={[lineStyles.glowOrbB, glowB]} />
       <Animated.View style={[lineStyles.glowOrbC, glowC]} />

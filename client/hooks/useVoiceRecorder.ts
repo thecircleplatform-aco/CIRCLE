@@ -11,6 +11,7 @@ import {
   type HoldReleaseBehavior,
 } from '../lib/voiceRecorderConfig';
 import type { VoiceCapturePayload } from '../lib/voiceSend';
+import { ensureExpoAvEnabled } from '../lib/safeExpoAudio';
 
 export type VoiceRecorderPhase = 'idle' | 'recording' | 'paused' | 'preview' | 'error';
 
@@ -457,6 +458,7 @@ export function useVoiceRecorder(options: UseVoiceRecorderOptions) {
     if (Platform.OS === 'web') return;
 
     await enqueueNative(async () => {
+      await ensureExpoAvEnabled();
       const perm = await Audio.requestPermissionsAsync();
       if (perm.status !== 'granted') {
         Alert.alert(

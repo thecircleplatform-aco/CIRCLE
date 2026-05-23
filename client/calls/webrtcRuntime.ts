@@ -1,12 +1,19 @@
 import { Platform } from 'react-native';
 
-/** Lazy-load native WebRTC; web uses globals. */
+import { isExpoGo } from '../lib/webVisualSafe';
+
+/** Lazy-load native WebRTC; web uses globals. Unavailable in Expo Go. */
 export async function loadWebRtcModule(): Promise<{
   RTCPeerConnection: any;
   RTCSessionDescription: any;
   RTCIceCandidate: any;
   mediaDevices: MediaDevices;
 }> {
+  if (isExpoGo()) {
+    throw new Error(
+      'Voice and video calls need a development build (expo run:android / expo run:ios), not Expo Go.'
+    );
+  }
   if (Platform.OS === 'web') {
     const g = globalThis as unknown as {
       RTCPeerConnection: typeof RTCPeerConnection;

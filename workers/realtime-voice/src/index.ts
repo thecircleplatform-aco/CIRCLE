@@ -187,8 +187,16 @@ export default {
           recordOnStart?: boolean;
           /** 'voice' (audio-only) | 'video' (camera + mic). Defaults to 'voice'. */
           kind?: string;
+          maxParticipants?: number;
+          visibility?: string;
+          waitingRoom?: boolean;
         };
         const isVideo = String(body.kind || 'voice').trim().toLowerCase() === 'video';
+        const callKind = isVideo ? 'circle_video' : 'circle';
+        const maxP = Math.min(
+          isVideo ? 12 : 50,
+          Math.max(2, Number(body.maxParticipants) || (isVideo ? 12 : 50))
+        );
         const title = typeof body.title === 'string' ? body.title : isVideo ? 'Video room' : 'Voice room';
         const circleId = body.circleId != null ? String(body.circleId) : null;
 
@@ -230,7 +238,10 @@ export default {
           title,
           circleId,
           hostUserId: user.userId,
-          callKind: isVideo ? 'circle_video' : 'circle',
+          callKind,
+          maxParticipants: maxP,
+          visibility: body.visibility?.trim() || 'circle',
+          waitingRoom: Boolean(body.waitingRoom),
         });
 
         return json({
@@ -326,8 +337,9 @@ export default {
         if (!meetingId && circleId) {
           const active = await getActiveMeetingByCircle(sql, circleId, wantVideo ? 'circle_video' : 'circle');
           if (!active?.meetingId) return json({ ok: false, error: 'active_meeting_not_found' }, 404);
-          const cap = wantVideo ? 8 : 5;
-          if (active.participantCount >= cap) return json({ ok: false, error: 'room_full' }, 409);
+          if (active.participantCount >= active.maxParticipants) {
+            return json({ ok: false, error: 'room_full', maxParticipants: active.maxParticipants }, 409);
+          }
           meetingId = active.meetingId;
         } else {
           const active = await getActiveSessionByMeeting(sql, meetingId);

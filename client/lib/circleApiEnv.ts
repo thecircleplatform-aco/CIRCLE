@@ -2,7 +2,58 @@ import Constants from 'expo-constants';
 import { Platform } from 'react-native';
 
 /** Used when no env/extra is set (release) or dev heuristics do not apply — keeps phones off bare localhost. */
-const DEFAULT_PUBLIC_API = 'https://silent-frost-6804.fly.dev';
+const DEFAULT_PUBLIC_API = 'https://cool-cherry-4806.fly.dev';
+
+/** Local API port when `client/.env` omits a port (this repo uses 3009 for mobile dev). */
+const DEFAULT_DEV_API_PORT = 3009;
+
+function devCircleApiPort(): number {
+  for (const raw of [process.env.EXPO_PUBLIC_CIRCLE_API_URL, process.env.EXPO_PUBLIC_SOCKET_URL]) {
+    const v = raw?.trim();
+    if (!v) continue;
+    try {
+      const u = new URL(v);
+      if (u.port) return Number(u.port);
+      return u.protocol === 'https:' ? 443 : 80;
+    } catch {
+      continue;
+    }
+  }
+  return DEFAULT_DEV_API_PORT;
+}
+
+function devLocalApiUrl(host: string): string {
+  const h = host.trim() || '127.0.0.1';
+  return `http://${h}:${devCircleApiPort()}`;
+}
+
+function isPrivateLanHost(host: string): boolean {
+  const h = host.trim().toLowerCase();
+  if (!h || h === 'localhost' || h === '127.0.0.1' || h === '10.0.2.2') return false;
+  if (/^192\.168\./.test(h) || /^10\./.test(h)) return true;
+  const m = /^172\.(\d+)\./.exec(h);
+  if (m) {
+    const second = Number(m[1]);
+    if (second >= 16 && second <= 31) return true;
+  }
+  return false;
+}
+
+/** Android dev: USB adb reverse → 127.0.0.1; LAN Metro → PC IP; emulator → 10.0.2.2 */
+function androidDevApiHost(): string {
+  const packager = devPackagerHostname();
+  if (packager === 'localhost' || packager === '127.0.0.1') return '127.0.0.1';
+  if (packager && isPrivateLanHost(packager)) return packager;
+  return '10.0.2.2';
+}
+
+/** iOS dev: Simulator → localhost; device on LAN → Mac/PC IP from Metro */
+function iosDevApiHost(): string {
+  const packager = devPackagerHostname();
+  if (packager && isPrivateLanHost(packager)) return packager;
+  if (packager === 'localhost' || packager === '127.0.0.1') return '127.0.0.1';
+  return 'localhost';
+}
 
 function forceLocalApi(): boolean {
   const raw = process.env.EXPO_PUBLIC_FORCE_LOCAL_API?.trim().toLowerCase();
@@ -41,24 +92,31 @@ export function circleApiBaseUrl() {
       const raw = process.env.EXPO_PUBLIC_FORCE_LOCAL_API?.trim().toLowerCase();
       // During localhost web dev, default to local API unless explicitly turned off.
       if (raw !== '0' && raw !== 'false' && raw !== 'no') {
-        return 'http://localhost:3004';
+        return devLocalApiUrl('localhost');
       }
     }
   }
 
   if (forceLocalApi()) {
     if (Platform.OS === 'android') {
-      const host = devPackagerHostname();
-      if (host === 'localhost' || host === '127.0.0.1') return 'http://127.0.0.1:3004';
-      return 'http://10.0.2.2:3004';
+      return devLocalApiUrl(androidDevApiHost());
     }
-    return 'http://localhost:3004';
+    if (Platform.OS === 'ios') {
+      return devLocalApiUrl(iosDevApiHost());
+    }
+    return devLocalApiUrl('localhost');
   }
 
   const explicitApiUrl = process.env.EXPO_PUBLIC_CIRCLE_API_URL?.trim();
-  if (explicitApiUrl) return normalizeWebApiBase(explicitApiUrl, { fromExplicitUserEnv: true });
+  if (explicitApiUrl) {
+    const resolved = resolveExplicitApiUrlForDevice(explicitApiUrl);
+    return normalizeWebApiBase(resolved, { fromExplicitUserEnv: true });
+  }
   const explicitSocketUrl = process.env.EXPO_PUBLIC_SOCKET_URL?.trim();
-  if (explicitSocketUrl) return normalizeWebApiBase(explicitSocketUrl, { fromExplicitUserEnv: true });
+  if (explicitSocketUrl) {
+    const resolved = resolveExplicitApiUrlForDevice(explicitSocketUrl);
+    return normalizeWebApiBase(resolved, { fromExplicitUserEnv: true });
+  }
 
   const fromExtra = Constants.expoConfig?.extra?.circleApiBaseUrl;
   if (typeof fromExtra === 'string' && fromExtra.trim()) {
@@ -85,8 +143,8 @@ export function circleApiBaseUrl() {
         (normalized === DEFAULT_PUBLIC_API || /thecircleplatform\.org/i.test(normalized))
       ) {
         const ph = devPackagerHostname();
-        if (ph && ph !== 'localhost' && ph !== '127.0.0.1') return `http://${ph}:3004`;
-        return 'http://localhost:3004';
+        if (ph && ph !== 'localhost' && ph !== '127.0.0.1') return devLocalApiUrl(ph);
+        return devLocalApiUrl('localhost');
       }
     }
     return normalized;
@@ -95,25 +153,26 @@ export function circleApiBaseUrl() {
   if (typeof __DEV__ !== 'undefined' && __DEV__) {
     const host = devPackagerHostname();
     if (host && host !== 'localhost' && host !== '127.0.0.1') {
-      return `http://${host}:3004`;
+      return devLocalApiUrl(host);
     }
-    // Physical device + USB tunnel: bundler host is 127.0.0.1 — use adb reverse tcp:3004 tcp:3004.
+    // Physical device + USB: bundler host is 127.0.0.1 — adb reverse tcp:<apiPort> tcp:<apiPort>.
     if (
       Platform.OS === 'android' &&
       host &&
       (host === 'localhost' || host === '127.0.0.1')
     ) {
-      return 'http://127.0.0.1:3004';
+      return devLocalApiUrl('127.0.0.1');
     }
-    // Android emulator: localhost inside the VM is the emulator, not the host.
     if (Platform.OS === 'android') {
-      return 'http://10.0.2.2:3004';
+      return devLocalApiUrl(androidDevApiHost());
+    }
+    if (Platform.OS === 'ios') {
+      return devLocalApiUrl(iosDevApiHost());
     }
     if (Platform.OS === 'web') {
-      return 'http://localhost:3004';
+      return devLocalApiUrl('localhost');
     }
-    // iOS simulator / native dev on the same machine as Metro.
-    return 'http://localhost:3004';
+    return devLocalApiUrl('localhost');
   }
 
   return DEFAULT_PUBLIC_API;
@@ -125,14 +184,38 @@ export function circleApiBaseUrl() {
  * When the developer sets EXPO_PUBLIC_CIRCLE_API_URL / EXPO_PUBLIC_SOCKET_URL explicitly, we never rewrite
  * so `http://localhost:3004` can target a local Circle server (e.g. new admin routes during web dev).
  */
-function normalizeWebApiBase(url: string, opts?: { fromExplicitUserEnv?: boolean }): string {
-  if (Platform.OS !== 'web') return url;
-  if (opts?.fromExplicitUserEnv) return url;
+/** On a physical device, 127.0.0.1 only works with adb reverse — use Metro LAN host when available. */
+function resolveExplicitApiUrlForDevice(url: string): string {
+  if (Platform.OS === 'web') return url;
   try {
     const u = new URL(url);
-    if ((u.hostname === 'localhost' || u.hostname === '127.0.0.1') && u.port === '3004') {
-      return DEFAULT_PUBLIC_API;
+    const loopback = u.hostname === '127.0.0.1' || u.hostname === 'localhost';
+    if (!loopback) return url;
+    const packager = devPackagerHostname();
+    if (packager && packager !== '127.0.0.1' && packager !== 'localhost') {
+      return devLocalApiUrl(packager);
     }
+    return url;
+  } catch {
+    return url;
+  }
+}
+
+function normalizeWebApiBase(url: string, opts?: { fromExplicitUserEnv?: boolean }): string {
+  if (opts?.fromExplicitUserEnv) return url;
+  if (Platform.OS !== 'web') return url;
+  try {
+    const u = new URL(url);
+    const devPort = String(devCircleApiPort());
+    const isLocalApi =
+      (u.hostname === 'localhost' || u.hostname === '127.0.0.1') &&
+      (u.port === devPort || u.port === '3004');
+    if (!isLocalApi) return url;
+    const pageIsLocal =
+      typeof window !== 'undefined' &&
+      (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1');
+    if (pageIsLocal) return url;
+    return DEFAULT_PUBLIC_API;
   } catch {
     /* keep original */
   }
@@ -173,16 +256,27 @@ export function localCircleApiFallbackCandidates(currentBase?: string): string[]
   const out = new Set<string>();
   const current = String(currentBase || '').trim();
 
+  const port = devCircleApiPort();
   if (typeof __DEV__ !== 'undefined' && __DEV__) {
     const host = devPackagerHostname();
     if (host && host !== 'localhost' && host !== '127.0.0.1') {
-      out.add(`http://${host}:3004`);
+      out.add(`http://${host}:${port}`);
     }
   }
 
-  out.add('http://localhost:3004');
-  out.add('http://127.0.0.1:3004');
-  if (Platform.OS === 'android') out.add('http://10.0.2.2:3004');
+  out.add(`http://localhost:${port}`);
+  out.add(`http://127.0.0.1:${port}`);
+  if (Platform.OS === 'android') {
+    out.add(`http://10.0.2.2:${port}`);
+    const androidHost = androidDevApiHost();
+    if (androidHost !== '10.0.2.2' && androidHost !== '127.0.0.1') {
+      out.add(`http://${androidHost}:${port}`);
+    }
+  }
+  if (Platform.OS === 'ios') {
+    const iosHost = iosDevApiHost();
+    if (iosHost !== 'localhost') out.add(`http://${iosHost}:${port}`);
+  }
 
   if (current) out.delete(current);
   return [...out];

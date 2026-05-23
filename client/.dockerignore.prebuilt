@@ -1,0 +1,17 @@
+# Prebuilt web deploy — dist/ must be included; skip node_modules and native trees.
+!dist
+!dist/**
+node_modules
+**/node_modules
+android
+ios
+.expo
+.expo*
+.git
+.cursor
+**/.DS_Store
+*.log
+nul
+**/nul
+**/nul/**
+test-signup.js

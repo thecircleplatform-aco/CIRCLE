@@ -1,34 +1,65 @@
-import { useEffect, useState, useCallback, useRef } from 'react';
-import { Platform, useColorScheme } from 'react-native';
-import * as SplashScreen from 'expo-splash-screen';
-import { useAuthStore, setAuthSession } from './hooks/useAuthStore';
-import { loadStoredAuth, setMemoryAccessToken, getMemoryAccessToken, clearAuthBundle, subscribeAuthInvalid } from './lib/circleSession';
-import { loadThemePref, saveThemePref } from './lib/themePref';
-import { resolveAbsoluteCircleMediaUrl } from './lib/circleApiEnv';
-import { prefetchRealtimeVoiceWorkerUrl } from './lib/realtimeVoiceApi';
-import { ensureNativeCircleMediaLayout } from './lib/circleMediaFolders';
-import { configureRevenueCat } from './lib/revenueCat';
-import { clearRegisteredPushFromServer } from './lib/circlePush';
-import { 
-  parseAdminRoute, 
+import { useEffect, useState, useCallback } from 'react';
+import { InteractionManager, Platform, useColorScheme } from 'react-native';
+import { useAuthStore, setAuthSession } from './useAuthStore';
+import type { SplashState } from '../components/web/splash/SplashSystem';
+import { setWebLoadingShellStatus } from '../lib/web/loadingShell';
+import { loadStoredAuth, setMemoryAccessToken, getMemoryAccessToken, clearAuthBundle, subscribeAuthInvalid } from '../lib/circleSession';
+import { loadThemePref, saveThemePref } from '../lib/themePref';
+import { readWebThemePrefSync, resolveBootColorMode, syncWebBootTheme } from '../lib/web/bootTheme';
+import { resolveAbsoluteCircleMediaUrl } from '../lib/circleApiEnv';
+import { prefetchRealtimeVoiceWorkerUrl } from '../lib/realtimeVoiceApi';
+import { ensureNativeCircleMediaLayout } from '../lib/circleMediaFolders';
+import { devFastBoot, fastNativeBoot } from '../lib/devFastBoot';
+import { clearRegisteredPushFromServer } from '../lib/circlePush';
+import {
   parseProfileShareRoute, 
   parseReportUserRoute, 
   parseProfileUserRoute, 
   parseCircleHubRoute, 
   isAiSupportShellPath, 
+  isAdminWebPath,
   parseShellTabFromAnyPath,
-  parseChatRoute
-} from './lib/chatRoute';
-import { setActiveTab } from './hooks/useNavigationStore';
+  parseChatRoute,
+  parseMessageThreadRoute,
+} from '../lib/chatRoute';
+import { setActiveTab } from './useNavigationStore';
 
-export type AppPhase = 'auth' | 'home' | 'chat' | 'admin' | 'aiSupport' | 'profile' | 'profileShare' | 'report' | 'circlePage' | 'editContact' | 'noteComposer';
+export type AppPhase =
+  | 'auth'
+  | 'home'
+  | 'chat'
+  | 'chatThread'
+  | 'admin'
+  | 'aiSupport'
+  | 'profile'
+  | 'profileShare'
+  | 'report'
+  | 'circlePage'
+  | 'privateCircleHub'
+  | 'editContact'
+  | 'noteComposer';
 
 export function useAppInitialization() {
   const [phase, setPhase] = useState<AppPhase>('auth');
   const [isReady, setIsReady] = useState(false);
-  const [themeMode, setThemeMode] = useState<'system' | 'light' | 'dark'>('system');
+  const [bootSplashState, setBootSplashState] = useState<SplashState>('cold');
+  const [themeMode, setThemeMode] = useState<'system' | 'light' | 'dark'>(() =>
+    Platform.OS === 'web' ? readWebThemePrefSync() : 'system'
+  );
   const systemColorScheme = useColorScheme();
+
+  const resolvedThemeMode =
+    themeMode === 'system' ? (systemColorScheme === 'dark' ? 'dark' : 'light') : themeMode;
+
+  useEffect(() => {
+    if (Platform.OS === 'web') syncWebBootTheme(resolvedThemeMode);
+  }, [resolvedThemeMode]);
   const { session } = useAuthStore();
+
+  const setBootSplash = useCallback((state: SplashState, message?: string) => {
+    setBootSplashState(state);
+    if (Platform.OS === 'web' && message) setWebLoadingShellStatus(message);
+  }, []);
 
   const syncShellTabFromLocationUrl = useCallback(() => {
     if (Platform.OS !== 'web' || typeof window === 'undefined') return false;
@@ -42,25 +73,38 @@ export function useAppInitialization() {
     if (Platform.OS !== 'web' || typeof window === 'undefined') return 'auth';
     const pathname = (window.location.pathname || '/').replace(/\/$/, '').toLowerCase();
     if (pathname === '/login' || pathname === '/signup' || pathname === '/register') return 'auth';
+    // /admin without a session: show sign-in (onWebAuthenticated returns to admin after login).
+    if (isAdminWebPath(pathname)) return 'auth';
     return 'auth';
   }, []);
 
   useEffect(() => {
     let alive = true;
+    const skipBootSplash = devFastBoot || fastNativeBoot;
     (async () => {
       try {
-        // Initial setup
-        void prefetchRealtimeVoiceWorkerUrl();
-        if (Platform.OS !== 'web') {
-          void ensureNativeCircleMediaLayout().catch(() => {});
+        if (!skipBootSplash) {
+          if (Platform.OS === 'web' && typeof navigator !== 'undefined' && !navigator.onLine) {
+            setBootSplash('offline', 'You are offline');
+          } else {
+            setBootSplash('cold', 'Connecting your Circle...');
+          }
         }
 
-        // Theme
-        const t = await loadThemePref();
-        if (alive) setThemeMode(t as any);
+        const deferHeavyBoot = () => {
+          void prefetchRealtimeVoiceWorkerUrl();
+          if (Platform.OS !== 'web') {
+            void ensureNativeCircleMediaLayout().catch(() => {});
+          }
+        };
+        InteractionManager.runAfterInteractions(deferHeavyBoot);
 
-        // Auth
-        const a = await loadStoredAuth();
+        if (!skipBootSplash) setBootSplash('syncing', 'Preparing conversations...');
+        const [t, a] = await Promise.all([loadThemePref(), loadStoredAuth()]);
+        if (alive) {
+          setThemeMode(t as 'system' | 'light' | 'dark');
+          syncWebBootTheme(resolveBootColorMode(t as 'system' | 'light' | 'dark', systemColorScheme));
+        }
         if (!alive) return;
 
         if (a.accessToken && a.userId && a.chatId) {
@@ -83,7 +127,7 @@ export function useAppInitialization() {
           // Route handling on boot
           if (Platform.OS === 'web' && typeof window !== 'undefined') {
             const path = window.location.pathname;
-            if (path === '/admin' || path.startsWith('/admin/')) {
+            if (isAdminWebPath(path)) {
               setPhase('admin');
             } else if (parseProfileShareRoute(path)) {
               setPhase('profileShare');
@@ -97,6 +141,8 @@ export function useAppInitialization() {
               setPhase('aiSupport');
             } else if (syncShellTabFromLocationUrl()) {
               setPhase('home');
+            } else if (parseMessageThreadRoute(path)) {
+              setPhase('chatThread');
             } else if (parseChatRoute(path)) {
               setPhase('chat');
             } else {
@@ -106,18 +152,23 @@ export function useAppInitialization() {
             setPhase('home');
           }
         } else {
+          setBootSplash('auth', 'Securing your account...');
           setPhase(webAuthPhaseForPath());
         }
       } catch (e) {
         console.warn('[app] boot error', e);
+        setBootSplash('auth', 'Almost there...');
         setPhase(webAuthPhaseForPath());
       } finally {
-        if (alive) setIsReady(true);
+        if (alive) {
+          if (!skipBootSplash) setBootSplash('syncing', 'Syncing your world...');
+          setIsReady(true);
+        }
       }
     })();
 
     return () => { alive = false; };
-  }, [syncShellTabFromLocationUrl, webAuthPhaseForPath]);
+  }, [syncShellTabFromLocationUrl, webAuthPhaseForPath, setBootSplash]);
 
   // Auth invalidation listener
   useEffect(() => {
@@ -132,9 +183,11 @@ export function useAppInitialization() {
     phase,
     setPhase,
     isReady,
+    bootSplashState,
+    setBootSplashState,
     themeMode,
     setThemeMode,
-    resolvedThemeMode: themeMode === 'system' ? (systemColorScheme === 'dark' ? 'dark' : 'light') : themeMode,
-    session
+    resolvedThemeMode,
+    session,
   };
 }

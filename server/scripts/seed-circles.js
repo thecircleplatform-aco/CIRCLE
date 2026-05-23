@@ -7,7 +7,9 @@ const circleSpaceService = require('../circleSpaceService');
 async function main() {
   await initDb();
   await circleSpaceService.seedCircles();
-  console.log('[seed-circles] done: Hatchcore, ACO, SplshPro, Friends (+ main); legacy topic circles pruned)');
+  const { buildDiscoverCircleSeeds } = require('../data/exploreNetworkCatalog');
+  const n = buildDiscoverCircleSeeds().length;
+  console.log(`[seed-circles] done: main + ${n} discover circles (Splash Pro, ACO, Friends, countries & topics)`);
 }
 
 main().catch((err) => {

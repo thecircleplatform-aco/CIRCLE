@@ -14,8 +14,9 @@ import type { MessageReplyTo } from '../../lib/replyTypes';
 import { replyAuthorLabel } from '../../lib/replyPreviewFromMessage';
 import { MentionTextParts } from '../MentionTextParts';
 import { sanitizePublicMediaUrl } from '../../lib/sanitizeMediaUrl';
+import { useShellTheme } from '../../contexts/ShellThemeContext';
 
-const THUMB = 28;
+const THUMB = 32;
 const MAX_REPLY_SNIPPET_CHARS = 56;
 
 function compactSnippet(input: string | undefined): string {
@@ -84,12 +85,14 @@ export function MessageInlineReply({
   onMentionPress,
   highlightQuery,
 }: Props) {
+  const { theme, mode } = useShellTheme();
   const who = replyAuthorLabel(reply, currentUserId);
   const isImage = reply.kind === 'image';
   const isVoice = reply.kind === 'voice';
   const isVideo = reply.kind === 'video';
   const outgoing = bubbleVariant === 'outgoing';
   const snippet = compactSnippet(reply.previewText);
+  const incomingOnDark = mode === 'dark' && !outgoing;
 
   return (
     <Pressable
@@ -99,11 +102,13 @@ export function MessageInlineReply({
       style={({ pressed }) => [
         styles.wrap,
         dense && styles.wrapDense,
-        outgoing ? styles.wrapOutgoing : styles.wrapIncoming,
+        outgoing ? styles.wrapOutgoing : incomingOnDark ? styles.wrapIncomingDark : styles.wrapIncoming,
         pressed && styles.pressed,
       ]}
     >
-      <View style={[styles.accent, outgoing ? styles.accentOutgoing : styles.accentIncoming]} />
+      <View
+        style={[styles.accent, { backgroundColor: outgoing ? theme.chatMentionOutgoing : theme.chatReplyAccent }]}
+      />
       <View style={[styles.row, dense && styles.rowDense]}>
         {isImage ? (
           reply.previewImageUri ? (
@@ -125,11 +130,18 @@ export function MessageInlineReply({
           </View>
         ) : null}
         <View style={styles.textCol}>
-          <Text style={[styles.who, outgoing && styles.whoOutgoing]} numberOfLines={1}>
+          <Text
+            style={[styles.who, { color: outgoing ? theme.chatMentionOutgoing : theme.chatReplyAccent }]}
+            numberOfLines={1}
+          >
             {who}
           </Text>
           <Text
-            style={[styles.snippet, outgoing && styles.snippetOutgoing]}
+            style={[
+              styles.snippet,
+              outgoing && styles.snippetOutgoing,
+              incomingOnDark && styles.snippetIncomingDark,
+            ]}
             numberOfLines={1}
             ellipsizeMode="tail"
           >
@@ -246,6 +258,9 @@ const styles = StyleSheet.create({
     color: '#334155',
     lineHeight: 16,
     letterSpacing: -0.15,
+  },
+  snippetIncomingDark: {
+    color: '#E2E8F0',
   },
   snippetOutgoing: {
     color: '#E2E8F0',

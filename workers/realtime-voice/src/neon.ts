@@ -8,6 +8,16 @@ export function createNeon(sqlConnectionString: string): NeonSql {
 
 export type RealtimeCallKind = 'circle' | 'direct' | 'circle_video';
 
+export const DEFAULT_MAX_VOICE = 50;
+export const DEFAULT_MAX_VIDEO = 12;
+export const DEFAULT_MAX_DIRECT = 2;
+
+export function defaultMaxParticipants(callKind: RealtimeCallKind): number {
+  if (callKind === 'direct') return DEFAULT_MAX_DIRECT;
+  if (callKind === 'circle_video') return DEFAULT_MAX_VIDEO;
+  return DEFAULT_MAX_VOICE;
+}
+
 export async function insertSessionStart(
   sql: NeonSql,
   row: {
@@ -17,15 +27,25 @@ export async function insertSessionStart(
     hostUserId: string;
     peerUserId?: string | null;
     callKind?: RealtimeCallKind;
+    maxParticipants?: number;
+    visibility?: string;
+    waitingRoom?: boolean;
   }
 ): Promise<void> {
   const peer = row.peerUserId ?? null;
   const kind = row.callKind ?? 'circle';
+  const maxP = row.maxParticipants ?? defaultMaxParticipants(kind);
+  const visibility = row.visibility ?? 'circle';
+  const waitingRoom = row.waitingRoom ? 1 : 0;
   await sql`
     INSERT INTO voice_realtime_sessions (
-      meeting_id, title, circle_id, host_user_id, peer_user_id, call_kind, started_at, ended_at, participant_count
+      meeting_id, title, circle_id, host_user_id, peer_user_id, call_kind,
+      started_at, ended_at, participant_count, max_participants, visibility, waiting_room
     )
-    VALUES (${row.meetingId}, ${row.title}, ${row.circleId}, ${row.hostUserId}, ${peer}, ${kind}, now(), NULL, 1)
+    VALUES (
+      ${row.meetingId}, ${row.title}, ${row.circleId}, ${row.hostUserId}, ${peer}, ${kind},
+      now(), NULL, 1, ${maxP}, ${visibility}, ${waitingRoom}
+    )
   `;
 }
 
@@ -41,9 +61,11 @@ export async function getActiveMeetingByCircle(
   sql: NeonSql,
   circleId: string,
   callKind: 'circle' | 'circle_video' = 'circle'
-): Promise<{ meetingId: string; participantCount: number } | null> {
-  const rows = await sql<{ meeting_id: string; participant_count: number }[]>`
-    SELECT meeting_id, participant_count
+): Promise<{ meetingId: string; participantCount: number; maxParticipants: number } | null> {
+  const rows = await sql<
+    { meeting_id: string; participant_count: number; max_participants: number | null }[]
+  >`
+    SELECT meeting_id, participant_count, max_participants
     FROM voice_realtime_sessions
     WHERE circle_id = ${circleId}
       AND call_kind = ${callKind}
@@ -53,9 +75,11 @@ export async function getActiveMeetingByCircle(
   `;
   const row = rows[0];
   if (!row?.meeting_id) return null;
+  const kind: RealtimeCallKind = callKind === 'circle_video' ? 'circle_video' : 'circle';
   return {
     meetingId: row.meeting_id,
     participantCount: Number(row.participant_count ?? 0),
+    maxParticipants: Number(row.max_participants ?? defaultMaxParticipants(kind)),
   };
 }
 
@@ -77,9 +101,10 @@ export async function getActiveSessionByMeeting(
       call_kind: string | null;
       host_user_id: string;
       peer_user_id: string | null;
+      max_participants: number | null;
     }[]
   >`
-    SELECT participant_count, call_kind, host_user_id, peer_user_id
+    SELECT participant_count, call_kind, host_user_id, peer_user_id, max_participants
     FROM voice_realtime_sessions
     WHERE meeting_id = ${meetingId}
       AND ended_at IS NULL
@@ -90,7 +115,7 @@ export async function getActiveSessionByMeeting(
   const rawKind = String(row.call_kind || 'circle').toLowerCase();
   const callKind: RealtimeCallKind =
     rawKind === 'direct' ? 'direct' : rawKind === 'circle_video' ? 'circle_video' : 'circle';
-  const maxParticipants = callKind === 'direct' ? 2 : callKind === 'circle_video' ? 8 : 5;
+  const maxParticipants = Number(row.max_participants ?? defaultMaxParticipants(callKind));
   return {
     participantCount: Number(row.participant_count ?? 0),
     maxParticipants,

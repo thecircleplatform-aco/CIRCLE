@@ -1,6 +1,8 @@
 export type MentionRange = { start: number; end: number; query: string };
 
-export type MessageTextSegment = { type: 'text' | 'mention'; value: string };
+export type MessageTextSegment = { type: 'text' | 'mention' | 'agentCommand'; value: string };
+
+const AGENT_COMMAND_RE = /\/(?:eddie|ghost|ghist)\b/gi;
 
 /** Matches @CircleId (BG…) or @Name tokens produced by the composer (underscores, etc.). */
 const MESSAGE_MENTION_RE = /@(?:[Bb][Gg]\d{9}|[A-Za-z0-9][A-Za-z0-9._-]*)/g;
@@ -36,6 +38,41 @@ export function splitMessageTextWithMentions(raw: string): MessageTextSegment[] 
     out.push({ type: 'text', value: text.slice(last) });
   }
   return out.length > 0 ? out : [{ type: 'text', value: text }];
+}
+
+function splitTextSegmentForAgentCommands(segment: string): MessageTextSegment[] {
+  if (!segment) return [{ type: 'text', value: '' }];
+  const out: MessageTextSegment[] = [];
+  let last = 0;
+  const re = new RegExp(AGENT_COMMAND_RE.source, AGENT_COMMAND_RE.flags);
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(segment)) !== null) {
+    const at = m.index ?? 0;
+    const full = m[0]!;
+    if (at > last) {
+      out.push({ type: 'text', value: segment.slice(last, at) });
+    }
+    out.push({ type: 'agentCommand', value: full });
+    last = at + full.length;
+  }
+  if (last < segment.length) {
+    out.push({ type: 'text', value: segment.slice(last) });
+  }
+  return out.length > 0 ? out : [{ type: 'text', value: segment }];
+}
+
+/** Mentions + tappable `/eddie`, `/ghost`, `/ghist` command tokens. */
+export function splitMessageTextWithMentionsAndCommands(raw: string): MessageTextSegment[] {
+  const mentionParts = splitMessageTextWithMentions(raw);
+  const out: MessageTextSegment[] = [];
+  for (const part of mentionParts) {
+    if (part.type === 'mention') {
+      out.push(part);
+      continue;
+    }
+    out.push(...splitTextSegmentForAgentCommands(part.value));
+  }
+  return out.length > 0 ? out : [{ type: 'text', value: raw ?? '' }];
 }
 
 /**

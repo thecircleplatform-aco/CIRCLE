@@ -1,6 +1,6 @@
 import type { AVPlaybackStatus } from 'expo-av';
 import { Film, Play } from 'lucide-react-native';
-import React, { memo, useCallback, useMemo, useRef, useState } from 'react';
+import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Platform,
@@ -11,6 +11,7 @@ import {
 } from 'react-native';
 
 import { replyHapticLight } from '../lib/haptics';
+import { safeStopExpoVideo } from '../lib/safeExpoAudio';
 import { Video, ResizeMode } from '../lib/expoAv';
 import { CHAT_BUBBLE } from '../lib/chatBubbleTheme';
 import { sanitizePublicMediaUrl } from '../lib/sanitizeMediaUrl';
@@ -78,6 +79,12 @@ function VideoMessageBubbleInner({
     () => fitMediaBox(width, height, maxWidth, maxHeight),
     [width, height, maxWidth, maxHeight]
   );
+
+  useEffect(() => {
+    return () => {
+      void safeStopExpoVideo(videoRef.current);
+    };
+  }, [safeUri]);
 
   const outgoing = timeOverlayVariant === 'outgoing';
 

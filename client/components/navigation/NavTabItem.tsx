@@ -1,16 +1,13 @@
 import React, { useEffect } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import Animated, {
-  Extrapolation,
-  interpolate,
   useAnimatedStyle,
   useSharedValue,
-  withSpring,
   withTiming,
 } from 'react-native-reanimated';
 
 import { useShellTheme } from '../../contexts/ShellThemeContext';
-import { motionEaseOut, motionMs, motionSpringSelection } from '../../lib/appMotion';
+import { motionEaseOut, motionMs } from '../../lib/appMotion';
 import { navSelectionHaptic } from '../../lib/haptics';
 
 type Props = {
@@ -20,13 +17,11 @@ type Props = {
   icon: React.ReactNode;
   badgeCount?: number;
   dot?: boolean;
-  /**
-   * `hub` = Chats: pill highlight + lift; only this tone should use the filled/slot treatment.
-   * `plain` = other tabs: icon + label only (no competing pill behind the icon).
-   */
-  tabTone?: 'plain' | 'hub';
+  /** Bottom bar: icons only. Sidebar keeps labels. */
+  showLabel?: boolean;
 };
 
+/** Bottom nav tab: muted icon by default; accent when selected (no pill, label, or glow). */
 export default function NavTabItem({
   label,
   isActive,
@@ -34,49 +29,23 @@ export default function NavTabItem({
   icon,
   badgeCount,
   dot,
-  tabTone = 'plain',
+  showLabel = false,
 }: Props) {
   const { theme } = useShellTheme();
-  const isHub = tabTone === 'hub';
-  const lift = useSharedValue(isActive ? 1 : 0);
+  const animateLabel = showLabel && Platform.OS !== 'android';
+  const labelOpacity = useSharedValue(isActive ? 1 : 0.72);
 
   useEffect(() => {
-    lift.value = withSpring(isActive ? 1 : 0, motionSpringSelection);
-  }, [isActive, lift]);
-
-  const iconAnim = useAnimatedStyle(() => {
-    if (!isHub) {
-      return { transform: [{ translateY: 0 }, { scale: 1 }] };
-    }
-    return {
-      transform: [{ translateY: -2 - 2.5 * lift.value }, { scale: 1 + 0.08 * lift.value }],
-    };
-  });
+    if (!animateLabel) return;
+    labelOpacity.value = withTiming(isActive ? 1 : 0.72, {
+      duration: motionMs.micro,
+      easing: motionEaseOut,
+    });
+  }, [animateLabel, isActive, labelOpacity]);
 
   const labelAnim = useAnimatedStyle(() => ({
-    opacity: withTiming(isActive ? 1 : isHub ? 0.78 : 0.72, { duration: motionMs.micro, easing: motionEaseOut }),
+    opacity: animateLabel ? labelOpacity.value : isActive ? 1 : 0.72,
   }));
-
-  const activeWellAnim = useAnimatedStyle(() => {
-    if (!isHub) {
-      return { opacity: 0, transform: [{ scale: 0.82 }] };
-    }
-    return {
-      // Keep a visible base highlight for Chats even when inactive.
-      opacity: interpolate(lift.value, [0, 1], [0.24, 1], Extrapolation.CLAMP),
-      transform: [{ scale: interpolate(lift.value, [0, 1], [0.92, 1], Extrapolation.CLAMP) }],
-    };
-  });
-
-  const hubIdleWellAnim = useAnimatedStyle(() => {
-    if (!isHub) {
-      return { opacity: 0 };
-    }
-    // Subtle ring when Chats is inactive so other tabs (e.g. Rooms) do not look “selected” on Chats.
-    return {
-      opacity: interpolate(lift.value, [0, 1], [0.55, 0.06], Extrapolation.CLAMP),
-    };
-  });
 
   return (
     <Pressable
@@ -84,58 +53,46 @@ export default function NavTabItem({
         navSelectionHaptic();
         onPress();
       }}
-      style={[styles.hit, isHub && styles.hitHub]}
+      style={[styles.hit, !showLabel && styles.hitIconOnly]}
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      accessibilityState={{ selected: isActive }}
     >
-      <View style={[styles.iconCluster, isHub && styles.iconClusterHub]}>
-        {isHub ? (
-          <Animated.View
-            pointerEvents="none"
-            style={[
-              styles.hubIdleWell,
-              {
-                backgroundColor: theme.accentSoft,
-                borderColor: theme.borderSubtle,
-              },
-              hubIdleWellAnim,
-            ]}
-          />
+      <View style={styles.iconWrap}>
+        {icon}
+        {badgeCount && badgeCount > 0 ? (
+          <View style={[styles.badge, { backgroundColor: theme.unreadBadge }]}>
+            <Text style={[styles.badgeText, { color: theme.accentFg }]}>
+              {badgeCount > 99 ? '99+' : String(badgeCount)}
+            </Text>
+          </View>
         ) : null}
-        {isHub ? (
-          <Animated.View
-            pointerEvents="none"
-            style={[
-              styles.activeWell,
-              styles.activeWellHub,
-              {
-                backgroundColor: theme.accent,
-                borderColor: theme.accent,
-              },
-              activeWellAnim,
-            ]}
-          />
+        {!badgeCount && dot ? (
+          <View style={[styles.dot, { backgroundColor: theme.navLiveDot }]} />
         ) : null}
-        <Animated.View style={[styles.iconWrap, isHub && styles.iconWrapHub, iconAnim]}>
-          {icon}
-          {badgeCount && badgeCount > 0 ? (
-            <View style={styles.badge}>
-              <Text style={styles.badgeText}>{badgeCount > 99 ? '99+' : String(badgeCount)}</Text>
-            </View>
-          ) : null}
-          {!badgeCount && dot ? <View style={styles.dot} /> : null}
-        </Animated.View>
       </View>
-      <Animated.Text
-        style={[
-          styles.label,
-          isHub && styles.labelHub,
-          { color: theme.navIconMuted },
-          isHub && !isActive && { color: theme.accent },
-          isActive && { color: theme.accent },
-          labelAnim,
-        ]}
-      >
-        {label}
-      </Animated.Text>
+      {showLabel ? (
+        animateLabel ? (
+          <Animated.Text
+            style={[
+              styles.label,
+              { color: isActive ? theme.accent : theme.navIconMuted },
+              labelAnim,
+            ]}
+          >
+            {label}
+          </Animated.Text>
+        ) : (
+          <Text
+            style={[
+              styles.label,
+              { color: isActive ? theme.accent : theme.navIconMuted, opacity: isActive ? 1 : 0.72 },
+            ]}
+          >
+            {label}
+          </Text>
+        )
+      ) : null}
     </Pressable>
   );
 }
@@ -145,62 +102,28 @@ const styles = StyleSheet.create({
     flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
+    minHeight: 40,
+    paddingVertical: 2,
+    gap: 2,
+  },
+  hitIconOnly: {
     minHeight: 44,
-    gap: 1,
-  },
-  hitHub: {
-    minWidth: 74,
-  },
-  iconCluster: {
-    width: 46,
-    height: 28,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  iconClusterHub: {
-    width: 60,
-    height: 44,
-  },
-  hubIdleWell: {
-    position: 'absolute',
-    width: 48,
-    height: 48,
-    borderRadius: 24,
-    borderWidth: StyleSheet.hairlineWidth,
-  },
-  activeWell: {
-    position: 'absolute',
-    width: 40,
-    height: 40,
-    borderRadius: 20,
-    borderWidth: StyleSheet.hairlineWidth,
-  },
-  activeWellHub: {
-    width: 52,
-    height: 52,
-    borderRadius: 26,
-    borderWidth: 0,
+    paddingVertical: 8,
+    gap: 0,
   },
   iconWrap: {
     position: 'relative',
-    width: 26,
-    height: 26,
+    width: 24,
+    height: 24,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  iconWrapHub: {
-    width: 28,
-    height: 28,
-  },
   label: {
-    fontSize: 11,
-    fontWeight: '700',
-    letterSpacing: 0.12,
-  },
-  labelHub: {
     fontSize: 10,
-    fontWeight: '800',
+    fontWeight: '700',
     letterSpacing: 0.1,
+    lineHeight: 12,
+    includeFontPadding: false,
   },
   badge: {
     position: 'absolute',
@@ -212,10 +135,8 @@ const styles = StyleSheet.create({
     borderRadius: 999,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: '#ef4444',
   },
   badgeText: {
-    color: '#fff',
     fontSize: 9,
     fontWeight: '800',
   },
@@ -226,6 +147,5 @@ const styles = StyleSheet.create({
     width: 8,
     height: 8,
     borderRadius: 999,
-    backgroundColor: '#22c55e',
   },
 });

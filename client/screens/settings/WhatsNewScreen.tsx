@@ -12,11 +12,13 @@ import {
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { SETTINGS_SCREEN_SAFE_EDGES } from '../../lib/shellLayout';
 
 import { useAppUiLocale } from '../../contexts/AppUiLocaleContext';
 import { appUiLangToTranslationTarget } from '../../lib/appUiLang';
 import { circleBlogPostUrl } from '../../lib/circlePublicLinks';
 import { fetchPublicWhatsNew, type PublicWhatsNewItem } from '../../lib/publicWhatsNewApi';
+import { settingsPageBackground } from '../../components/profile/youPageColors';
 import type { ShellTheme } from '../../lib/shellTheme';
 
 type Props = {
@@ -68,9 +70,9 @@ export default function WhatsNewScreen({ onBack, theme }: Props) {
   const dateLocale = appUiLangToTranslationTarget(lang);
 
   return (
-    <View style={[styles.root, { backgroundColor: theme.bg }]}>
+    <View style={[styles.root, { backgroundColor: settingsPageBackground(theme.mode) }]}>
       <StatusBar style={dark ? 'light' : 'dark'} />
-      <SafeAreaView style={styles.safe} edges={['top', 'left', 'right']}>
+      <SafeAreaView style={styles.safe} edges={SETTINGS_SCREEN_SAFE_EDGES}>
         <View style={[styles.topBar, { borderBottomColor: theme.borderSubtle }]}>
           <Pressable
             style={({ pressed }) => [styles.iconBtn, pressed && { opacity: 0.7 }]}

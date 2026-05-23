@@ -13,8 +13,11 @@ import {
 import { useShellTheme } from '../contexts/ShellThemeContext';
 import { resolveShadow } from '../lib/platformShadow';
 import { useAudioPlayer, type AudioSource } from '../hooks/useAudioPlayer';
-import { CHAT_BUBBLE } from '../lib/chatBubbleTheme';
+import { voiceBubbleChromeFromTheme, VOICE_BUBBLE_LAYOUT } from '../lib/voiceBubbleChrome';
+import type { VoiceTranscriptMeta } from '../lib/voiceTranscriptionTypes';
+import { useVoiceTranscription } from '../hooks/useVoiceTranscription';
 import { WaveformVisualizer } from './WaveformVisualizer';
+import { VoiceTranscriptPanel } from './voice/VoiceTranscriptPanel';
 
 type Props = {
   messageId: string;
@@ -35,13 +38,19 @@ type Props = {
   fillWidth?: boolean;
   /** On-device / server transcript (see Transcribe in message menu). */
   voiceTranscript?: string;
+  voiceTranscriptMeta?: VoiceTranscriptMeta;
+  /** When set, enables AI transcript panel + server pipeline. */
+  transcriptionUserId?: string | null;
+  transcriptionChatId?: string | null;
+  preferredLang?: string;
 };
 
+/** Telegram-style clip length: `00:04`, `1:05`, etc. */
 function formatClipDur(ms: number) {
   const s = Math.max(0, Math.round(ms / 1000));
   const m = Math.floor(s / 60);
   const r = s % 60;
-  return m > 0 ? `${m}:${r.toString().padStart(2, '0')}` : `0:${r.toString().padStart(2, '0')}`;
+  return `${m.toString().padStart(2, '0')}:${r.toString().padStart(2, '0')}`;
 }
 
 function seededLevels(id: string, n: number): number[] {
@@ -108,25 +117,38 @@ function VoiceMessageBubbleInner(props: Props) {
   const outgoing = tone === 'outgoing';
   const fillWidth = props.fillWidth ?? false;
   const voiceA11yLabelInitial = (props.senderInitial ?? '?').trim().charAt(0).toUpperCase() || '?';
-  const waveHeight = fillWidth ? 34 : 30;
+  const waveHeight = fillWidth ? 34 : VOICE_BUBBLE_LAYOUT.waveHeight;
+  const chrome = useMemo(() => voiceBubbleChromeFromTheme(theme, tone), [theme, tone]);
 
   const barCount = useMemo(() => {
-    if (waveW <= 0) return fillWidth ? 44 : 32;
-    const n = Math.floor(waveW / 3.15);
-    return Math.min(58, Math.max(26, n));
+    if (waveW <= 0) return fillWidth ? 40 : 34;
+    const n = Math.floor(waveW / 2.85);
+    return Math.min(52, Math.max(28, n));
   }, [waveW, fillWidth]);
 
-  const dotSize = 8;
-  const dotLeft =
-    waveW > 0
-      ? Math.min(
-          Math.max(0, waveW - dotSize),
-          Math.max(0, progress * waveW - dotSize / 2)
-        )
-      : 0;
+  const localPlayUri =
+    source?.kind === 'uri' && source.uri.startsWith('file:') ? source.uri : undefined;
 
-  const playIconColor = outgoing ? CHAT_BUBBLE.metaOutgoing : theme.accent;
-  const playIconFill = playIconColor;
+  const tx = useVoiceTranscription({
+    userId: props.transcriptionUserId ?? null,
+    chatId: props.transcriptionChatId ?? null,
+    messageId: props.messageId,
+    voiceTranscript: props.voiceTranscript,
+    voiceTranscriptMeta: props.voiceTranscriptMeta,
+    preferredLang: props.preferredLang ?? 'en',
+    voiceMedia: {
+      mimeType: props.mimeType,
+      mediaUrl: props.audioUrl?.trim() || props.mediaUrl?.trim(),
+      audioBase64: props.audioBase64,
+      localPlayUri,
+    },
+    pollWhileProcessing: Boolean(props.transcriptionUserId && props.transcriptionChatId),
+  });
+
+  const hasTranslation = Boolean(
+    props.preferredLang &&
+      tx.meta?.translations?.[props.preferredLang]?.trim()
+  );
 
   const avatarUri = props.senderAvatarUrl?.trim();
   const showAvatarColumn = !outgoing;
@@ -165,16 +187,14 @@ function VoiceMessageBubbleInner(props: Props) {
         ) : null}
 
         <View style={styles.voiceColumn}>
-          <View style={styles.transportRow}>
+          <View style={styles.voiceRow}>
             <Pressable
               onPress={() => void toggle()}
               disabled={busy || error}
               style={({ pressed }) => [
-                styles.playFab,
-                outgoing
-                  ? styles.playFabOutgoing
-                  : [styles.playFabIncoming, { backgroundColor: theme.accentSoft, borderColor: theme.accent }],
-                pressed && styles.pressed,
+                styles.playDisc,
+                { backgroundColor: chrome.playDisc },
+                pressed && styles.playDiscPressed,
                 error && styles.errBtn,
               ]}
               accessibilityRole="button"
@@ -182,83 +202,61 @@ function VoiceMessageBubbleInner(props: Props) {
             >
               {busy ? (
                 <View style={styles.playBusy}>
-                  <Play color={playIconColor} size={16} strokeWidth={2.1} fill={playIconFill} />
+                  <Play color={chrome.playIcon} size={22} strokeWidth={0} fill={chrome.playIcon} />
                 </View>
               ) : playing ? (
-                <Pause color={playIconColor} size={16} strokeWidth={2.1} fill={playIconFill} />
+                <Pause color={chrome.playIcon} size={22} strokeWidth={2.2} fill={chrome.playIcon} />
               ) : (
-                <Play color={playIconColor} size={16} strokeWidth={2.1} fill={playIconFill} />
+                <Play color={chrome.playIcon} size={22} strokeWidth={0} fill={chrome.playIcon} />
               )}
             </Pressable>
 
-            <Pressable
-              onPress={onSeekPress}
-              onLayout={onWaveLayout}
-              style={[styles.waveHit, { minHeight: waveHeight }]}
-              accessibilityRole="adjustable"
-              accessibilityLabel="Seek in voice message"
-            >
-              <WaveformVisualizer
-                levels={levels}
-                barCount={barCount}
-                progress={progress}
-                height={waveHeight}
-                variant={tone}
-                presentation="sticks"
-              />
-              {waveW > 0 ? (
-                <View
-                  style={[
-                    { pointerEvents: 'none' },
-                    styles.scrubDot,
-                    {
-                      width: dotSize,
-                      height: dotSize,
-                      borderRadius: dotSize / 2,
-                      top: Math.max(0, (waveHeight - dotSize) / 2),
-                      left: dotLeft,
-                      backgroundColor: outgoing ? '#FFFFFF' : theme.accent,
-                      borderColor: outgoing ? 'rgba(29, 161, 242, 0.45)' : theme.elevated,
-                    },
-                  ]}
-                />
-              ) : null}
-            </Pressable>
-
-            <View style={styles.trailingMeta}>
-              {outgoing && props.receiptDotColor ? (
-                <View
-                  style={[
-                    styles.receiptDot,
-                    { backgroundColor: props.receiptDotColor },
-                  ]}
-                />
-              ) : null}
-              <Text
-                style={[styles.trailingMetaText, outgoing && styles.trailingMetaTextOutgoing]}
-                numberOfLines={1}
+            <View style={styles.waveColumn}>
+              <Pressable
+                onPress={onSeekPress}
+                onLayout={onWaveLayout}
+                style={[styles.waveHit, { height: waveHeight }]}
+                accessibilityRole="adjustable"
+                accessibilityLabel="Seek in voice message"
               >
-                <Text style={[styles.durChip, { color: outgoing ? CHAT_BUBBLE.metaOutgoing : theme.textMuted }]}>
-                  {formatClipDur(durationMs)}
-                </Text>
-                {props.sentTimeLabel ? (
-                  <Text
-                    style={[
-                      styles.sentTime,
-                      { color: outgoing ? 'rgba(3, 105, 161, 0.88)' : theme.textMuted },
-                    ]}
-                  >
-                    {' · '}
-                    {props.sentTimeLabel}
-                  </Text>
-                ) : null}
-              </Text>
-              {outgoing && !props.receiptDotColor ? (
-                <Text style={styles.readTicks} accessibilityLabel="Read">
-                  {'\u00A0'}
-                  {'✓✓'}
-                </Text>
-              ) : null}
+                <WaveformVisualizer
+                  levels={levels}
+                  barCount={barCount}
+                  progress={progress}
+                  height={waveHeight}
+                  variant={tone}
+                  presentation="sticks"
+                  stickPlayedColor={chrome.wavePlayed}
+                  stickIdleColor={chrome.waveIdle}
+                />
+              </Pressable>
+
+              <View style={styles.metaRow}>
+                <View style={styles.metaLeft}>
+                  <Text style={[styles.durChip, { color: chrome.meta }]}>{formatClipDur(durationMs)}</Text>
+                  {outgoing && props.receiptDotColor ? (
+                    <View
+                      style={[styles.receiptDot, { backgroundColor: props.receiptDotColor }]}
+                      accessibilityLabel="Delivery status"
+                    />
+                  ) : null}
+                </View>
+                <View style={styles.metaRight}>
+                  {props.sentTimeLabel ? (
+                    <Text style={[styles.sentTime, { color: chrome.meta }]} numberOfLines={1}>
+                      {props.sentTimeLabel}
+                    </Text>
+                  ) : null}
+                  {outgoing ? (
+                    <Text
+                      style={[styles.readTicks, { color: chrome.readTick }]}
+                      accessibilityLabel="Read"
+                    >
+                      {' ✓✓'}
+                    </Text>
+                  ) : null}
+                </View>
+              </View>
             </View>
           </View>
         </View>
@@ -266,7 +264,27 @@ function VoiceMessageBubbleInner(props: Props) {
 
       {error ? <Text style={styles.errText}>Could not play on this device</Text> : null}
 
-      {props.voiceTranscript?.trim() ? (
+      {props.transcriptionUserId && props.transcriptionChatId ? (
+        <VoiceTranscriptPanel
+          outgoing={outgoing}
+          expanded={tx.expanded}
+          onToggleExpanded={tx.toggleExpanded}
+          displayText={tx.displayText}
+          mode={tx.mode}
+          onModeChange={tx.setMode}
+          processing={tx.processing}
+          statusLine={tx.statusLine}
+          busy={tx.busy}
+          error={tx.error}
+          showAiBadge={tx.showAiBadge}
+          detectedLanguage={tx.detectedLanguage}
+          onTranslate={() => void tx.requestTranslate()}
+          onRetry={() => void tx.requestTranscription()}
+          summary={tx.summary}
+          keyPoints={tx.keyPoints}
+          hasTranslation={hasTranslation}
+        />
+      ) : props.voiceTranscript?.trim() ? (
         <Text
           style={[
             styles.transcript,
@@ -290,7 +308,7 @@ const styles = StyleSheet.create({
     alignSelf: 'stretch',
     width: '100%',
     maxWidth: '100%',
-    minWidth: 0,
+    minWidth: VOICE_BUBBLE_LAYOUT.minBubbleWidth,
   },
   wrapFill: {
     alignSelf: 'stretch',
@@ -299,9 +317,9 @@ const styles = StyleSheet.create({
   },
   mainRow: {
     flexDirection: 'row',
-    alignItems: 'center',
+    alignItems: 'flex-start',
     gap: 10,
-    minHeight: 48,
+    minHeight: VOICE_BUBBLE_LAYOUT.playSize,
     width: '100%',
     minWidth: 0,
   },
@@ -315,74 +333,80 @@ const styles = StyleSheet.create({
     flex: 1,
     minWidth: 0,
   },
-  transportRow: {
+  voiceRow: {
     flexDirection: 'row',
-    alignItems: 'center',
+    alignItems: 'flex-start',
     width: '100%',
     minWidth: 0,
-    gap: 8,
+    gap: 10,
   },
-  playFab: {
-    width: 38,
-    height: 38,
-    borderRadius: 19,
+  playDisc: {
+    width: VOICE_BUBBLE_LAYOUT.playSize,
+    height: VOICE_BUBBLE_LAYOUT.playSize,
+    borderRadius: VOICE_BUBBLE_LAYOUT.playSize / 2,
     alignItems: 'center',
     justifyContent: 'center',
     flexShrink: 0,
+    marginTop: 1,
   },
-  playFabIncoming: {
-    borderWidth: StyleSheet.hairlineWidth,
-  },
-  playFabOutgoing: {
-    backgroundColor: 'rgba(255, 255, 255, 0.95)',
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: 'rgba(11, 20, 26, 0.1)',
+  waveColumn: {
+    flex: 1,
+    minWidth: 0,
+    justifyContent: 'center',
+    gap: 4,
+    paddingTop: 2,
   },
   waveHit: {
-    flex: 1,
-    minWidth: 64,
-    position: 'relative',
+    width: '100%',
     justifyContent: 'center',
   },
-  trailingMeta: {
+  metaRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    flexShrink: 0,
-    gap: 2,
+    justifyContent: 'space-between',
+    width: '100%',
+    minHeight: 16,
+    gap: 8,
   },
-  trailingMetaText: {
+  metaLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    flexShrink: 0,
+  },
+  metaRight: {
+    flexDirection: 'row',
+    alignItems: 'center',
     flexShrink: 1,
     minWidth: 0,
-    textAlign: 'left',
-  },
-  trailingMetaTextOutgoing: {
-    textAlign: 'right',
+    justifyContent: 'flex-end',
   },
   durChip: {
-    fontSize: 12,
-    fontWeight: '800',
+    fontSize: 10,
+    fontWeight: '600',
     fontVariant: ['tabular-nums'],
-    letterSpacing: -0.15,
+    letterSpacing: 0,
+    opacity: 0.78,
   },
   avatarWrap: {
-    width: 40,
-    height: 40,
+    width: 36,
+    height: 36,
     position: 'relative',
     flexShrink: 0,
   },
   avatarCircle: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
+    width: 36,
+    height: 36,
+    borderRadius: 18,
     borderWidth: StyleSheet.hairlineWidth,
     alignItems: 'center',
     justifyContent: 'center',
     overflow: 'hidden',
   },
   avatarPhoto: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
+    width: 36,
+    height: 36,
+    borderRadius: 18,
     backgroundColor: 'rgba(148, 163, 184, 0.22)',
   },
   micBadge: {
@@ -411,43 +435,28 @@ const styles = StyleSheet.create({
   playBusy: {
     opacity: 0.35,
   },
-  scrubDot: {
-    position: 'absolute',
-    zIndex: 3,
-    borderWidth: 1.75,
-    ...Platform.select({
-      web: { boxShadow: 'none', elevation: 0 },
-      default: {
-        ...resolveShadow({
-          shadowColor: '#0f172a',
-          shadowOpacity: 0.13,
-          shadowRadius: 2,
-          shadowOffset: { width: 0, height: 1 },
-        }),
-        elevation: 2,
-      },
-    }),
-  },
   sentTime: {
-    fontSize: 11,
-    fontWeight: '600',
-    letterSpacing: 0.06,
+    fontSize: 10,
+    fontWeight: '500',
+    letterSpacing: 0,
     fontVariant: ['tabular-nums'],
+    opacity: 0.72,
   },
   readTicks: {
     fontSize: 12,
-    fontWeight: '700',
-    letterSpacing: -3,
-    color: CHAT_BUBBLE.readTickBlue,
+    fontWeight: '600',
+    letterSpacing: -2,
+    marginTop: -1,
+    opacity: 0.85,
   },
   receiptDot: {
-    width: 7,
-    height: 7,
-    borderRadius: 4,
-    marginRight: 3,
+    width: 6,
+    height: 6,
+    borderRadius: 3,
   },
-  pressed: {
-    opacity: 0.75,
+  playDiscPressed: {
+    opacity: 0.88,
+    transform: [{ scale: 0.96 }],
   },
   errBtn: {
     opacity: 0.5,

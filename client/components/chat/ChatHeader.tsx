@@ -22,29 +22,31 @@ export function ChatHeader({ left, right, searchRow, style }: Props) {
 
 const styles = StyleSheet.create({
   header: {
-    minHeight: 64,
+    minHeight: 56,
     backgroundColor: '#fff',
     borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: 'rgba(15, 23, 42, 0.08)',
-    paddingHorizontal: 10,
-    paddingTop: 8,
-    paddingBottom: 8,
+    borderBottomColor: 'rgba(15, 23, 42, 0.06)',
+    paddingHorizontal: 12,
+    paddingTop: 6,
+    paddingBottom: 6,
   },
   row: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    gap: 8,
+    gap: 10,
   },
   left: {
     flex: 1,
     minWidth: 0,
     flexDirection: 'row',
     alignItems: 'center',
+    gap: 4,
   },
   right: {
     flexDirection: 'row',
     alignItems: 'center',
+    gap: 2,
   },
 });
 

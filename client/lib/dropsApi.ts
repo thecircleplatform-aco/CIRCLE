@@ -66,6 +66,18 @@ function asObj(v: unknown): Record<string, unknown> {
   return v && typeof v === 'object' ? (v as Record<string, unknown>) : {};
 }
 
+/** Profile grid: image, video, or carousel — not text-only drops. */
+export function isDropMediaPost(item: DropPost): boolean {
+  if (item.videoUrl?.trim()) return true;
+  if (item.imageUrl?.trim()) return true;
+  if (item.postType === 'image' || item.postType === 'video') return true;
+  if (item.postType === 'carousel') {
+    const images = item.payload?.images;
+    if (Array.isArray(images) && images.length > 0) return true;
+  }
+  return false;
+}
+
 export function mapDropPost(r: Record<string, unknown>): DropPost {
   const payloadRaw = r.payload;
   const payload =

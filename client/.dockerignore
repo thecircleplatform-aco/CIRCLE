@@ -1,4 +1,5 @@
-# Dependencies
+# Dependencies (keep context small — remote builder times out on huge uploads)
+node_modules
 **/node_modules
 **/node_modules/**
 
@@ -6,9 +7,7 @@
 android
 ios
 
-# Build/export artifacts
-dist
-dist*
+# Build/export artifacts (keep dist/ out of this file — prebuilt Fly deploys need client/dist)
 dist-web*
 .expo
 .expo*
@@ -38,3 +37,11 @@ pnpm-debug.log*
 nul
 **/nul
 **/nul/**
+
+# Dev-only / not needed in Fly web image (keep mocks/ — Metro web build uses react-native-worklets stub)
+test-signup.js
+**/__tests__
+**/*.test.ts
+**/*.test.tsx
+**/*.spec.ts
+**/*.spec.tsx

@@ -11,12 +11,12 @@ import {
   presentRevenueCatCustomerCenter,
   purchaseCircleProProduct,
   restoreRevenueCatPurchases,
-  revenueCatSupported,
+  revenueCatEnabled,
   subscribeRevenueCatCustomerInfo,
 } from '../lib/revenueCat';
 
 export function useRevenueCat(appUserId: string | null) {
-  const [supported] = useState(() => revenueCatSupported());
+  const [supported] = useState(() => revenueCatEnabled());
   const [loading, setLoading] = useState(false);
   const [customerInfo, setCustomerInfo] = useState<CustomerInfo | null>(null);
   const [hasCirclePro, setHasCirclePro] = useState(false);

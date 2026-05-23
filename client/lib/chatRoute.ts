@@ -1,7 +1,7 @@
 import { Platform } from 'react-native';
 import type { NavTabId } from '../hooks/useNavigationStore';
 
-export type ChatMode = 'dm' | 'circle' | 'group' | 'ai';
+export type ChatMode = 'dm' | 'circle' | 'group' | 'ai' | 'privateCircle';
 
 /** Bottom-nav shell routes (must stay out of `parseChatRoute` single-segment circle slugs). */
 const SHELL_TAB_SEGMENTS = new Set<string>(['drops', 'explore', 'chats', 'rooms', 'you']);
@@ -11,12 +11,26 @@ export type ParsedChatRoute = {
   targetId: string;
 };
 
+export type ParsedMessageThreadRoute = ParsedChatRoute & {
+  messageId: string;
+};
+
 export const DROPS_NEW_PATH = '/drops/new';
 export const SAVED_DROPS_PATH = '/saveddrops';
 
 /** Full-screen AI Support chat (handled by App.js, not the tab shell). */
 export const AI_SUPPORT_PATH = '/ai-support';
 export const AI_SUPPORT_SESSION_ID = 'circle-ai-support';
+
+/** In-app admin dashboard (`/admin`, `/admin/web/team`, …). */
+export const ADMIN_WEB_PATH_PREFIX = '/admin';
+
+export function isAdminWebPath(pathname: string): boolean {
+  const path = String(pathname || '/')
+    .replace(/\/+$/, '')
+    .toLowerCase();
+  return path === '/admin' || path.startsWith('/admin/');
+}
 
 /** Circles Explore hub (web); maps to the `explore` tab + full-screen hub UI. */
 export const MART_PATH = '/mart';
@@ -169,6 +183,8 @@ export function parseChatRoute(pathname: string): ParsedChatRoute | null {
     'ai-support',
     'circle',
     'mart',
+    'admin',
+    'private-circle',
   ]);
   /** `/chats/circles` etc. are shell list routes, not circle slugs. */
   if (parseChatsListPath(path) != null) return null;
@@ -202,6 +218,19 @@ export function circleHubPath(slug: string): string {
   return `/circle/${encodeURIComponent(raw || 'main')}`;
 }
 
+/** Private Circle community hub (mini-group space). */
+export function privateCircleHubPath(privateCircleId: string): string {
+  return `/private-circle/${encodeURIComponent(privateCircleId)}`;
+}
+
+export function parsePrivateCircleHubRoute(pathname: string): string | null {
+  const path = pathname.replace(/\/$/, '') || '/';
+  const m = path.match(/^\/private-circle\/([^/]+)$/i);
+  if (!m) return null;
+  const id = decodeURIComponent(m[1]).trim();
+  return id.length > 0 ? id : null;
+}
+
 export function parseCircleHubRoute(pathname: string): string | null {
   const path = pathname.replace(/\/$/, '') || '/';
   const m = path.match(/^\/circle\/([^/]+)$/i);
@@ -214,6 +243,9 @@ export function chatPathForRoute(route: ParsedChatRoute): string {
   if (route.mode === 'ai') {
     return `/ai-chat/${encodeURIComponent(route.targetId)}`;
   }
+  if (route.mode === 'privateCircle') {
+    return privateCircleHubPath(route.targetId);
+  }
   if (route.mode === 'circle') {
     return `/${encodeURIComponent(route.targetId)}`;
   }
@@ -221,6 +253,70 @@ export function chatPathForRoute(route: ParsedChatRoute): string {
     return `/group/${encodeURIComponent(route.targetId)}`;
   }
   return `/chat/${encodeURIComponent(route.targetId)}`;
+}
+
+const THREAD_ROUTE_RESERVED = new Set([
+  'login',
+  'signin',
+  'signup',
+  'register',
+  'user',
+  'u',
+  'report',
+  'drops',
+  'explore',
+  'chats',
+  'rooms',
+  'you',
+  'saveddrops',
+  'group',
+  'ai-chat',
+  'ai-support',
+  'circle',
+  'mart',
+  'admin',
+  'private-circle',
+  'chat',
+]);
+
+/** `/aco/thread/:messageId`, `/chat/:userId/thread/:messageId`, etc. */
+export function parseMessageThreadRoute(pathname: string): ParsedMessageThreadRoute | null {
+  const path = pathname.replace(/\/$/, '') || '/';
+  let m = path.match(/^\/chat\/([^/]+)\/thread\/([^/]+)$/i);
+  if (m) {
+    const targetId = decodeURIComponent(m[1]).trim();
+    const messageId = decodeURIComponent(m[2]).trim();
+    if (!targetId || !messageId) return null;
+    return { mode: 'dm', targetId, messageId };
+  }
+  m = path.match(/^\/group\/([^/]+)\/thread\/([^/]+)$/i);
+  if (m) {
+    const targetId = decodeURIComponent(m[1]).trim();
+    const messageId = decodeURIComponent(m[2]).trim();
+    if (!targetId || !messageId) return null;
+    return { mode: 'group', targetId, messageId };
+  }
+  m = path.match(/^\/([^/]+)\/thread\/([^/]+)$/i);
+  if (m) {
+    const seg = decodeURIComponent(m[1]).trim();
+    const messageId = decodeURIComponent(m[2]).trim();
+    const lower = seg.toLowerCase();
+    if (!seg || !messageId || THREAD_ROUTE_RESERVED.has(lower)) return null;
+    if (parseChatsListPath(path) != null) return null;
+    return { mode: 'circle', targetId: seg, messageId };
+  }
+  return null;
+}
+
+export function messageThreadPath(route: ParsedChatRoute, messageId: string): string {
+  const mid = encodeURIComponent(messageId);
+  if (route.mode === 'dm') {
+    return `/chat/${encodeURIComponent(route.targetId)}/thread/${mid}`;
+  }
+  if (route.mode === 'group') {
+    return `/group/${encodeURIComponent(route.targetId)}/thread/${mid}`;
+  }
+  return `/${encodeURIComponent(route.targetId)}/thread/${mid}`;
 }
 
 /** Read initial route on web; native always uses defaults until navigation is wired. */

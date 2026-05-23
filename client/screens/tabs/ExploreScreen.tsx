@@ -1,32 +1,62 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
+import { Platform } from 'react-native';
+
 import { ScreenProfiler } from '../../components/dev/ScreenProfiler';
-import { useShellTheme } from '../../contexts/ShellThemeContext';
-import DiscoverCirclesScreen from '../DiscoverCirclesScreen';
+import DiscoverUsersScreen from '../../components/chats/DiscoverUsersScreen';
+import { ensureSession } from '../../lib/circleSession';
 
 type Props = {
-  /** Web: current `location.pathname` from the shell (drives `/mart` Explore hub). */
   webPathname?: string;
+  isTabActive?: boolean;
   onOpenCircle: (circleId: string) => void;
-  onOpenCircleInfo?: (circleSlug: string) => void;
+  onOpenCircleInfo?: (circleSlug: string, preview?: import('../../lib/circleInfoPreview').CircleInfoPreview) => void;
   onOpenCreatorStudio?: () => void;
+  onOpenUserProfile?: (userId: string) => void;
+  onOpenDirectMessage?: (peerUserId: string) => void;
 };
 
+/** Premium Explore hub — single layout for People + Circles (no legacy mart screen). */
 export default function ExploreScreen({
-  webPathname,
+  isTabActive = true,
   onOpenCircle,
   onOpenCircleInfo,
-  onOpenCreatorStudio,
+  onOpenUserProfile,
+  onOpenDirectMessage,
 }: Props) {
-  const { mode } = useShellTheme();
-  return (
-    <ScreenProfiler id="Circles">
-      <DiscoverCirclesScreen
-        webPathname={webPathname}
-        darkMode={mode === 'dark'}
+  const [userId, setUserId] = useState<string | null>(null);
+
+  useEffect(() => {
+    let alive = true;
+    void ensureSession().then((s) => {
+      if (alive) setUserId(s.userId);
+    });
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  const openDm = (peerUserId: string) => {
+    if (onOpenDirectMessage) {
+      onOpenDirectMessage(peerUserId);
+      return;
+    }
+    onOpenCircle(`dm:${peerUserId}`);
+  };
+
+  const body = (
+      <DiscoverUsersScreen
+        variant="tab"
+        userId={userId}
+        isTabActive={isTabActive}
+        onOpenedDm={openDm}
+        onOpenUserProfile={onOpenUserProfile}
         onOpenCircle={onOpenCircle}
         onOpenCircleInfo={onOpenCircleInfo}
-        onOpenCreatorStudio={onOpenCreatorStudio}
       />
-    </ScreenProfiler>
   );
+
+  if (__DEV__ && Platform.OS === 'android') {
+    return body;
+  }
+  return <ScreenProfiler id="Explore">{body}</ScreenProfiler>;
 }

@@ -20,15 +20,13 @@ function toPgSql(sql) {
  */
 function toSQLite(sql) {
   return sql
+    .replace(/::bigint/gi, '')
+    .replace(/::int\b/gi, '')
     .replace(/SERIAL PRIMARY KEY/g, 'INTEGER PRIMARY KEY AUTOINCREMENT')
     .replace(/SMALLINT/g, 'INTEGER')
     .replace(/BIGINT/g, 'INTEGER')
     .replace(/NOW\(\)/g, "(strftime('%s', 'now') * 1000)")
-    .replace(/ON CONFLICT .*?DO UPDATE SET/gi, 'ON CONFLICT DO UPDATE SET')
-    .replace(/ALTER TABLE .*?ADD COLUMN IF NOT EXISTS .*?/gi, (match) => {
-      // SQLite doesn't support ADD COLUMN IF NOT EXISTS, we'll handle it differently
-      return match.replace('IF NOT EXISTS', '');
-    });
+    .replace(/ON CONFLICT .*?DO UPDATE SET/gi, 'ON CONFLICT DO UPDATE SET');
 }
 
 /**
@@ -37,6 +35,13 @@ function toSQLite(sql) {
 function sqliteColumnExists(db, table, column) {
   const info = db.prepare(`PRAGMA table_info(${table})`).all();
   return info.some(col => col.name === column);
+}
+
+function sqliteTableExists(db, table) {
+  const row = db
+    .prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?`)
+    .get(table);
+  return !!row;
 }
 
 /**
@@ -56,9 +61,29 @@ function isTransientPgError(err) {
  * @param {string} sql
  * @param {unknown[]} [params]
  */
+function prepareSqliteSql(sql) {
+  let sqliteSql = toSQLite(sql).trim();
+  const alterIfNotExists = sqliteSql.match(
+    /^ALTER\s+TABLE\s+(\w+)\s+ADD\s+COLUMN\s+IF\s+NOT\s+EXISTS\s+/i
+  );
+  if (alterIfNotExists && sqliteDb) {
+    const table = alterIfNotExists[1];
+    const rest = sqliteSql.slice(alterIfNotExists[0].length);
+    const col = rest.trim().split(/\s+/)[0];
+    if (sqliteColumnExists(sqliteDb, table, col)) {
+      return null;
+    }
+    sqliteSql = sqliteSql.replace(/\s+IF\s+NOT\s+EXISTS\s+/i, ' ');
+  }
+  return sqliteSql;
+}
+
 async function q(sql, params = []) {
   if (isSQLite && sqliteDb) {
-    const sqliteSql = toSQLite(sql);
+    const sqliteSql = prepareSqliteSql(sql);
+    if (!sqliteSql) {
+      return { rows: [], rowCount: 0 };
+    }
     // Handle INSERT/UPDATE/DELETE differently from SELECT
     const isSelect = sqliteSql.trim().toLowerCase().startsWith('select');
     const isInsert = sqliteSql.trim().toLowerCase().startsWith('insert');
@@ -145,15 +170,14 @@ async function runSQLiteMigrations() {
     )
   `);
   
-  sqliteDb.exec(`CREATE INDEX IF NOT EXISTS idx_users_circle_id ON users (circle_id) WHERE circle_id IS NOT NULL`);
-  sqliteDb.exec(`CREATE INDEX IF NOT EXISTS idx_users_email ON users (email) WHERE email IS NOT NULL`);
-  sqliteDb.exec(`CREATE INDEX IF NOT EXISTS idx_users_mobile_fingerprint ON users (mobile_fingerprint) WHERE mobile_fingerprint IS NOT NULL`);
-  
   // Add missing columns for older SQLite databases
   const columns = [
     ['mobile_fingerprint', 'TEXT'],
     ['translation_lang', 'TEXT DEFAULT "en"'],
     ['auto_translate_enabled', 'INTEGER DEFAULT 1'],
+    ['voice_auto_transcribe_enabled', 'INTEGER DEFAULT 1'],
+    ['voice_ai_enhance_enabled', 'INTEGER DEFAULT 1'],
+    ['voice_show_ai_badge', 'INTEGER DEFAULT 1'],
     ['account_status', 'TEXT DEFAULT "active"'],
     ['onboarding_completed', 'INTEGER DEFAULT 0'],
     ['profile_completed', 'INTEGER DEFAULT 1'],
@@ -172,13 +196,37 @@ async function runSQLiteMigrations() {
     ['creator_verified', 'INTEGER DEFAULT 0'],
     ['password_reset_token', 'TEXT'],
     ['password_reset_expires', 'INTEGER'],
+    ['age', 'INTEGER'],
+    ['country', 'TEXT'],
+    ['profile_interests', 'TEXT'],
+    ['profile_languages', 'TEXT'],
+    ['profile_visibility', 'TEXT DEFAULT "everyone"'],
+    ['last_profile_active_at', 'INTEGER NOT NULL DEFAULT 0'],
+    ['account_deleted_at', 'INTEGER'],
   ];
-  
+
   for (const [col, type] of columns) {
     if (!sqliteColumnExists(sqliteDb, 'users', col)) {
       sqliteDb.exec(`ALTER TABLE users ADD COLUMN ${col} ${type}`);
     }
   }
+
+  sqliteDb.exec(`CREATE INDEX IF NOT EXISTS idx_users_circle_id ON users (circle_id) WHERE circle_id IS NOT NULL`);
+  sqliteDb.exec(`CREATE INDEX IF NOT EXISTS idx_users_email ON users (email) WHERE email IS NOT NULL`);
+  if (sqliteColumnExists(sqliteDb, 'users', 'mobile_fingerprint')) {
+    sqliteDb.exec(
+      `CREATE INDEX IF NOT EXISTS idx_users_mobile_fingerprint ON users (mobile_fingerprint) WHERE mobile_fingerprint IS NOT NULL`
+    );
+  }
+
+  sqliteDb.exec(`
+    CREATE TABLE IF NOT EXISTS user_dm_waves (
+      sender_user_id TEXT NOT NULL,
+      target_user_id TEXT NOT NULL,
+      sent_at INTEGER NOT NULL,
+      PRIMARY KEY (sender_user_id, target_user_id)
+    )
+  `);
   
   sqliteDb.exec(`
     CREATE TABLE IF NOT EXISTS creator_studio_applications (
@@ -255,7 +303,33 @@ async function runSQLiteMigrations() {
   `);
   sqliteDb.exec(`CREATE INDEX IF NOT EXISTS idx_messages_chat_id ON messages (chat_id)`);
   sqliteDb.exec(`CREATE INDEX IF NOT EXISTS idx_messages_created_at ON messages (created_at)`);
-  
+  if (!sqliteColumnExists(sqliteDb, 'messages', 'view_count')) {
+    sqliteDb.exec(`ALTER TABLE messages ADD COLUMN view_count INTEGER NOT NULL DEFAULT 0`);
+  }
+  for (const [col, type] of [
+    ['type', "TEXT NOT NULL DEFAULT 'text'"],
+    ['status', "TEXT NOT NULL DEFAULT 'sent'"],
+    ['ghost_public', 'INTEGER NOT NULL DEFAULT 0'],
+  ]) {
+    if (!sqliteColumnExists(sqliteDb, 'messages', col)) {
+      sqliteDb.exec(`ALTER TABLE messages ADD COLUMN ${col} ${type}`);
+    }
+  }
+
+  sqliteDb.exec(`
+    CREATE TABLE IF NOT EXISTS chat_message_views (
+      message_id TEXT NOT NULL,
+      device_fingerprint TEXT NOT NULL,
+      viewer_user_id TEXT NOT NULL,
+      seen_at INTEGER NOT NULL,
+      PRIMARY KEY (message_id, device_fingerprint),
+      FOREIGN KEY (message_id) REFERENCES messages(id) ON DELETE CASCADE
+    )
+  `);
+  sqliteDb.exec(
+    `CREATE INDEX IF NOT EXISTS idx_chat_message_views_message ON chat_message_views (message_id)`
+  );
+
   sqliteDb.exec(`
     CREATE TABLE IF NOT EXISTS chat_members (
       chat_id TEXT NOT NULL,
@@ -269,13 +343,18 @@ async function runSQLiteMigrations() {
   sqliteDb.exec(`
     CREATE TABLE IF NOT EXISTS circles (
       id TEXT PRIMARY KEY,
-      name TEXT NOT NULL,
-      invite_code TEXT UNIQUE,
-      created_by TEXT,
-      created_at INTEGER NOT NULL,
-      is_active INTEGER NOT NULL DEFAULT 1
+      slug TEXT NOT NULL UNIQUE,
+      title TEXT NOT NULL,
+      chat_id TEXT NOT NULL UNIQUE,
+      sort_order INTEGER NOT NULL DEFAULT 1000,
+      icon_url TEXT,
+      banner_url TEXT,
+      rules_text TEXT,
+      member_count INTEGER NOT NULL DEFAULT 0,
+      created_at INTEGER NOT NULL
     )
   `);
+  sqliteDb.exec(`CREATE INDEX IF NOT EXISTS idx_circles_chat ON circles (chat_id)`);
   
   sqliteDb.exec(`
     CREATE TABLE IF NOT EXISTS circle_members (
@@ -297,6 +376,19 @@ async function runSQLiteMigrations() {
     )
   `);
   sqliteDb.exec(`CREATE INDEX IF NOT EXISTS idx_circle_reviews_circle_created ON circle_reviews (circle_id, created_at DESC)`);
+  if (!sqliteColumnExists(sqliteDb, 'circle_reviews', 'updated_at')) {
+    sqliteDb.exec(`ALTER TABLE circle_reviews ADD COLUMN updated_at INTEGER`);
+    sqliteDb.exec(`UPDATE circle_reviews SET updated_at = created_at WHERE updated_at IS NULL`);
+  }
+  sqliteDb.exec(`
+    DELETE FROM circle_reviews
+     WHERE rowid NOT IN (
+       SELECT MAX(rowid) FROM circle_reviews GROUP BY circle_id, user_id
+     )
+  `);
+  sqliteDb.exec(
+    `CREATE UNIQUE INDEX IF NOT EXISTS idx_circle_reviews_unique_user ON circle_reviews (circle_id, user_id)`
+  );
   sqliteDb.exec(`
     CREATE TABLE IF NOT EXISTS user_profile_reviews (
       id TEXT PRIMARY KEY,
@@ -353,6 +445,59 @@ async function runSQLiteMigrations() {
     )
   `);
   sqliteDb.exec(`CREATE INDEX IF NOT EXISTS idx_circle_comments_circle_created ON circle_comments (circle_id, created_at DESC)`);
+
+  sqliteDb.exec(`
+    CREATE TABLE IF NOT EXISTS circle_registry (
+      circle_id TEXT PRIMARY KEY REFERENCES circles(id) ON DELETE CASCADE,
+      owner_user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+      age_restriction TEXT NOT NULL DEFAULT 'none'
+        CHECK (age_restriction IN ('none','13+','16+','18+')),
+      security_level TEXT NOT NULL DEFAULT 'standard'
+        CHECK (security_level IN ('standard','elevated','verified')),
+      security_level_override TEXT
+        CHECK (security_level_override IS NULL OR security_level_override IN ('standard','elevated','verified')),
+      founded_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    )
+  `);
+  sqliteDb.exec(`
+    CREATE TABLE IF NOT EXISTS circle_certificates (
+      id TEXT PRIMARY KEY,
+      circle_id TEXT NOT NULL REFERENCES circles(id) ON DELETE CASCADE,
+      status TEXT NOT NULL DEFAULT 'pending'
+        CHECK (status IN ('pending','approved','revoked')),
+      license_number TEXT UNIQUE,
+      issued_by TEXT NOT NULL DEFAULT 'ACO Network · Circle Platform',
+      issuer_mother_network TEXT NOT NULL DEFAULT 'ACO',
+      issuer_platform TEXT NOT NULL DEFAULT 'Circle',
+      platform_liability_pct INTEGER NOT NULL DEFAULT 50,
+      admin_liability_pct INTEGER NOT NULL DEFAULT 50,
+      signed_by_founder TEXT NOT NULL DEFAULT 'Nikil Nikesh',
+      signed_by_cofounder TEXT NOT NULL DEFAULT 'Zhang Jing-Ru',
+      signature_hash TEXT,
+      approved_at INTEGER,
+      approved_by_user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+      review_notes TEXT,
+      letter_body_json TEXT,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    )
+  `);
+  sqliteDb.exec(
+    `CREATE INDEX IF NOT EXISTS idx_circle_certificates_circle ON circle_certificates (circle_id, updated_at DESC)`
+  );
+  sqliteDb.exec(`
+    CREATE TABLE IF NOT EXISTS circle_metric_snapshots (
+      id TEXT PRIMARY KEY,
+      circle_id TEXT NOT NULL REFERENCES circles(id) ON DELETE CASCADE,
+      member_count INTEGER NOT NULL DEFAULT 0,
+      captured_at INTEGER NOT NULL
+    )
+  `);
+  sqliteDb.exec(
+    `CREATE INDEX IF NOT EXISTS idx_circle_metric_snapshots_circle_captured
+      ON circle_metric_snapshots (circle_id, captured_at DESC)`
+  );
   
   sqliteDb.exec(`
     CREATE TABLE IF NOT EXISTS sessions (
@@ -391,7 +536,162 @@ async function runSQLiteMigrations() {
   `);
   sqliteDb.exec(`CREATE INDEX IF NOT EXISTS idx_qr_login_challenges_user ON qr_login_challenges(user_id)`);
 
+  sqliteDb.exec(`
+    CREATE TABLE IF NOT EXISTS private_circles (
+      id TEXT PRIMARY KEY,
+      community_circle_id TEXT NOT NULL UNIQUE,
+      owner_user_id TEXT NOT NULL,
+      title TEXT NOT NULL,
+      description TEXT NOT NULL DEFAULT '',
+      icon_url TEXT,
+      banner_url TEXT,
+      group_type TEXT NOT NULL DEFAULT 'friend_group',
+      category TEXT NOT NULL DEFAULT 'general',
+      primary_language TEXT NOT NULL DEFAULT 'en',
+      languages_json TEXT NOT NULL DEFAULT '[]',
+      visibility TEXT NOT NULL DEFAULT 'private',
+      circle_kind TEXT NOT NULL DEFAULT 'private',
+      age_restriction TEXT NOT NULL DEFAULT 'none',
+      ai_moderation_enabled INTEGER NOT NULL DEFAULT 1,
+      invite_policy TEXT NOT NULL DEFAULT 'owner_approval',
+      message_permissions TEXT NOT NULL DEFAULT 'all_members',
+      voice_rooms_enabled INTEGER NOT NULL DEFAULT 1,
+      member_count INTEGER NOT NULL DEFAULT 1,
+      trust_score REAL NOT NULL DEFAULT 50,
+      spam_score REAL NOT NULL DEFAULT 0,
+      upgraded_circle_id TEXT,
+      onboarding_completed INTEGER NOT NULL DEFAULT 0,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    )
+  `);
+  sqliteDb.exec(`
+    CREATE TABLE IF NOT EXISTS private_circle_channels (
+      id TEXT PRIMARY KEY,
+      private_circle_id TEXT NOT NULL,
+      chat_id TEXT NOT NULL UNIQUE,
+      channel_kind TEXT NOT NULL,
+      title TEXT NOT NULL,
+      sort_order INTEGER NOT NULL DEFAULT 100,
+      is_locked INTEGER NOT NULL DEFAULT 0,
+      slow_mode_seconds INTEGER NOT NULL DEFAULT 0,
+      posting_permission TEXT NOT NULL DEFAULT 'all_members',
+      created_at INTEGER NOT NULL
+    )
+  `);
+  sqliteDb.exec(`
+    CREATE TABLE IF NOT EXISTS private_circle_members (
+      private_circle_id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      role_key TEXT NOT NULL DEFAULT 'verified_member',
+      joined_at INTEGER NOT NULL,
+      muted_until INTEGER,
+      restricted_until INTEGER,
+      warn_count INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (private_circle_id, user_id)
+    )
+  `);
+  sqliteDb.exec(`
+    CREATE TABLE IF NOT EXISTS private_circle_teams (
+      id TEXT PRIMARY KEY,
+      private_circle_id TEXT NOT NULL,
+      name TEXT NOT NULL,
+      team_kind TEXT NOT NULL DEFAULT 'general',
+      internal_chat_id TEXT,
+      created_at INTEGER NOT NULL
+    )
+  `);
+  sqliteDb.exec(`
+    CREATE TABLE IF NOT EXISTS private_circle_team_members (
+      team_id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      role_label TEXT NOT NULL DEFAULT 'member',
+      joined_at INTEGER NOT NULL,
+      PRIMARY KEY (team_id, user_id)
+    )
+  `);
+  sqliteDb.exec(`
+    CREATE TABLE IF NOT EXISTS private_circle_events (
+      id TEXT PRIMARY KEY,
+      private_circle_id TEXT NOT NULL,
+      title TEXT NOT NULL,
+      description TEXT NOT NULL DEFAULT '',
+      starts_at INTEGER NOT NULL,
+      ends_at INTEGER,
+      channel_id TEXT,
+      created_by_user_id TEXT,
+      reminder_sent INTEGER NOT NULL DEFAULT 0,
+      created_at INTEGER NOT NULL
+    )
+  `);
+  sqliteDb.exec(`
+    CREATE TABLE IF NOT EXISTS private_circle_notes (
+      id TEXT PRIMARY KEY,
+      private_circle_id TEXT NOT NULL,
+      author_user_id TEXT NOT NULL,
+      title TEXT NOT NULL DEFAULT '',
+      body TEXT NOT NULL,
+      is_pinned INTEGER NOT NULL DEFAULT 0,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    )
+  `);
+  sqliteDb.exec(`
+    CREATE TABLE IF NOT EXISTS private_circle_invites (
+      id TEXT PRIMARY KEY,
+      private_circle_id TEXT NOT NULL,
+      invite_code TEXT NOT NULL UNIQUE,
+      created_by_user_id TEXT,
+      max_uses INTEGER,
+      use_count INTEGER NOT NULL DEFAULT 0,
+      expires_at INTEGER,
+      created_at INTEGER NOT NULL
+    )
+  `);
+  sqliteDb.exec(`
+    CREATE TABLE IF NOT EXISTS private_circle_upgrade_applications (
+      id TEXT PRIMARY KEY,
+      private_circle_id TEXT NOT NULL,
+      applicant_user_id TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'pending',
+      trust_score REAL NOT NULL DEFAULT 0,
+      moderation_score REAL NOT NULL DEFAULT 0,
+      activity_score REAL NOT NULL DEFAULT 0,
+      review_notes TEXT,
+      created_at INTEGER NOT NULL,
+      reviewed_at INTEGER
+    )
+  `);
+  sqliteDb.exec(`
+    CREATE TABLE IF NOT EXISTS private_circle_reports (
+      id TEXT PRIMARY KEY,
+      private_circle_id TEXT NOT NULL,
+      reporter_user_id TEXT NOT NULL,
+      target_user_id TEXT,
+      message_id TEXT,
+      reason TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'open',
+      created_at INTEGER NOT NULL
+    )
+  `);
+
   console.log('[sqlite] Database initialized at', dbPath);
+}
+
+/** Dev SQLite fallback: one migration pass only (avoid runSQLiteMigrations + runMigrations duplicate DDL). */
+async function initSqliteDevOnly() {
+  const dataDir = path.join(__dirname, 'data');
+  if (!fs.existsSync(dataDir)) {
+    fs.mkdirSync(dataDir, { recursive: true });
+  }
+  const dbPath = path.join(dataDir, 'circle.sqlite');
+  const Database = require('better-sqlite3');
+  sqliteDb = new Database(dbPath);
+  sqliteDb.pragma('journal_mode = WAL');
+  isSQLite = true;
+  await runMigrations();
+  console.log('[sqlite] Database ready at', dbPath);
+  return { mode: 'sqlite', db: sqliteDb };
 }
 
 async function many(sql, params = []) {
@@ -426,9 +726,17 @@ async function runMigrations() {
   await q(
     `ALTER TABLE users ADD COLUMN IF NOT EXISTS auto_translate_enabled SMALLINT NOT NULL DEFAULT 1`
   );
+  await q(
+    `ALTER TABLE users ADD COLUMN IF NOT EXISTS voice_auto_transcribe_enabled SMALLINT NOT NULL DEFAULT 1`
+  );
+  await q(
+    `ALTER TABLE users ADD COLUMN IF NOT EXISTS voice_ai_enhance_enabled SMALLINT NOT NULL DEFAULT 1`
+  );
+  await q(`ALTER TABLE users ADD COLUMN IF NOT EXISTS voice_show_ai_badge SMALLINT NOT NULL DEFAULT 1`);
   await q(`ALTER TABLE users ADD COLUMN IF NOT EXISTS account_status TEXT NOT NULL DEFAULT 'active'`);
   await q(`ALTER TABLE users ADD COLUMN IF NOT EXISTS onboarding_completed SMALLINT NOT NULL DEFAULT 0`);
   await q(`ALTER TABLE users ADD COLUMN IF NOT EXISTS profile_completed SMALLINT NOT NULL DEFAULT 1`);
+  await q(`ALTER TABLE users ADD COLUMN IF NOT EXISTS account_deleted_at BIGINT`);
   await q(`ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar_url TEXT`);
   await q(`ALTER TABLE users ADD COLUMN IF NOT EXISTS bio TEXT`);
   await q(`ALTER TABLE users ADD COLUMN IF NOT EXISTS gender TEXT NOT NULL DEFAULT 'other'`);
@@ -453,6 +761,15 @@ async function runMigrations() {
   await q(`ALTER TABLE users ADD COLUMN IF NOT EXISTS notify_email SMALLINT NOT NULL DEFAULT 1`);
   await q(`ALTER TABLE users ADD COLUMN IF NOT EXISTS password_reset_token TEXT`);
   await q(`ALTER TABLE users ADD COLUMN IF NOT EXISTS password_reset_expires BIGINT`);
+  await q(`ALTER TABLE users ADD COLUMN IF NOT EXISTS age INTEGER`);
+  await q(`
+    CREATE TABLE IF NOT EXISTS user_dm_waves (
+      sender_user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      target_user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      sent_at BIGINT NOT NULL,
+      PRIMARY KEY (sender_user_id, target_user_id)
+    )
+  `);
   await q(`
     UPDATE users
     SET profile_completed = CASE
@@ -526,9 +843,26 @@ async function runMigrations() {
       WHERE client_upload_id IS NOT NULL
   `);
   await q(`ALTER TABLE messages ADD COLUMN IF NOT EXISTS voice_transcript TEXT`);
+  await q(`ALTER TABLE messages ADD COLUMN IF NOT EXISTS voice_transcript_meta TEXT`);
   await q(`ALTER TABLE messages ADD COLUMN IF NOT EXISTS ghost_requester_id TEXT`);
   await q(
     `ALTER TABLE messages ADD COLUMN IF NOT EXISTS ghost_public SMALLINT NOT NULL DEFAULT 0`
+  );
+  await q(`ALTER TABLE messages ADD COLUMN IF NOT EXISTS moderation_kind TEXT`);
+  await q(`ALTER TABLE messages ADD COLUMN IF NOT EXISTS moderated_by TEXT`);
+  await q(`ALTER TABLE messages ADD COLUMN IF NOT EXISTS view_count BIGINT NOT NULL DEFAULT 0`);
+
+  await q(`
+    CREATE TABLE IF NOT EXISTS chat_message_views (
+      message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+      device_fingerprint TEXT NOT NULL,
+      viewer_user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      seen_at BIGINT NOT NULL,
+      PRIMARY KEY (message_id, device_fingerprint)
+    )
+  `);
+  await q(
+    `CREATE INDEX IF NOT EXISTS idx_chat_message_views_message ON chat_message_views (message_id)`
   );
 
   await q(`
@@ -564,6 +898,40 @@ async function runMigrations() {
     )
   `);
   await q(`CREATE INDEX IF NOT EXISTS idx_chat_poll_votes_poll ON chat_poll_votes (poll_id)`);
+
+  await q(`
+    CREATE TABLE IF NOT EXISTS chat_discussion_proposals (
+      id TEXT PRIMARY KEY,
+      chat_id TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+      root_message_id TEXT NOT NULL,
+      requester_user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      requester_command_message_id TEXT,
+      poll_id TEXT NOT NULL UNIQUE REFERENCES chat_polls(id) ON DELETE CASCADE,
+      yes_option_id TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'pending',
+      created_at BIGINT NOT NULL
+    )
+  `);
+  await q(
+    `CREATE INDEX IF NOT EXISTS idx_chat_discussion_proposals_chat ON chat_discussion_proposals (chat_id, created_at DESC)`
+  );
+
+  await q(`
+    CREATE TABLE IF NOT EXISTS chat_discussion_sessions (
+      id TEXT PRIMARY KEY,
+      chat_id TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+      root_message_id TEXT NOT NULL,
+      requester_user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      opened_at BIGINT NOT NULL,
+      ends_at BIGINT NOT NULL,
+      closed_at BIGINT,
+      closed_by_user_id TEXT,
+      UNIQUE(chat_id, root_message_id)
+    )
+  `);
+  await q(
+    `CREATE INDEX IF NOT EXISTS idx_chat_discussion_sessions_chat ON chat_discussion_sessions (chat_id)`
+  );
 
   await q(`
     CREATE TABLE IF NOT EXISTS refresh_tokens (
@@ -617,6 +985,19 @@ async function runMigrations() {
     `CREATE INDEX IF NOT EXISTS idx_circle_reviews_circle_created
       ON circle_reviews (circle_id, created_at DESC)`
   );
+  await q(`ALTER TABLE circle_reviews ADD COLUMN IF NOT EXISTS updated_at BIGINT`);
+  await q(`UPDATE circle_reviews SET updated_at = created_at WHERE updated_at IS NULL`);
+  await q(`
+    DELETE FROM circle_reviews a
+     USING circle_reviews b
+     WHERE a.circle_id = b.circle_id
+       AND a.user_id = b.user_id
+       AND a.created_at < b.created_at
+  `);
+  await q(
+    `CREATE UNIQUE INDEX IF NOT EXISTS idx_circle_reviews_unique_user
+      ON circle_reviews (circle_id, user_id)`
+  );
   await q(`
     CREATE TABLE IF NOT EXISTS user_profile_reviews (
       id TEXT PRIMARY KEY,
@@ -669,6 +1050,36 @@ async function runMigrations() {
     )
   `);
   await q(`CREATE INDEX IF NOT EXISTS idx_user_note_comments_note_created ON user_note_comments (note_id, created_at DESC)`);
+  await q(`ALTER TABLE user_notes ADD COLUMN IF NOT EXISTS note_type TEXT NOT NULL DEFAULT 'text'`);
+  await q(`ALTER TABLE user_notes ADD COLUMN IF NOT EXISTS privacy TEXT NOT NULL DEFAULT 'public'`);
+  await q(`ALTER TABLE user_notes ADD COLUMN IF NOT EXISTS mood_json TEXT NOT NULL DEFAULT '{}'`);
+  await q(`ALTER TABLE user_notes ADD COLUMN IF NOT EXISTS media_json TEXT NOT NULL DEFAULT '[]'`);
+  await q(`ALTER TABLE user_notes ADD COLUMN IF NOT EXISTS location_json TEXT NOT NULL DEFAULT '{}'`);
+  await q(`ALTER TABLE user_notes ADD COLUMN IF NOT EXISTS is_archived SMALLINT NOT NULL DEFAULT 0`);
+  await q(`ALTER TABLE user_notes ADD COLUMN IF NOT EXISTS comments_enabled SMALLINT NOT NULL DEFAULT 1`);
+  await q(`ALTER TABLE user_notes ADD COLUMN IF NOT EXISTS scheduled_at BIGINT`);
+  await q(`ALTER TABLE user_note_comments ADD COLUMN IF NOT EXISTS parent_id TEXT REFERENCES user_note_comments(id) ON DELETE CASCADE`);
+  await q(`ALTER TABLE user_note_comments ADD COLUMN IF NOT EXISTS is_pinned SMALLINT NOT NULL DEFAULT 0`);
+  await q(`
+    CREATE TABLE IF NOT EXISTS user_note_reactions (
+      id TEXT PRIMARY KEY,
+      note_id TEXT NOT NULL REFERENCES user_notes(id) ON DELETE CASCADE,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      emoji TEXT NOT NULL DEFAULT '❤️',
+      created_at BIGINT NOT NULL,
+      UNIQUE (note_id, user_id, emoji)
+    )
+  `);
+  await q(`CREATE INDEX IF NOT EXISTS idx_user_note_reactions_note ON user_note_reactions (note_id, created_at DESC)`);
+  await q(`
+    CREATE TABLE IF NOT EXISTS user_note_saves (
+      note_id TEXT NOT NULL REFERENCES user_notes(id) ON DELETE CASCADE,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      created_at BIGINT NOT NULL,
+      PRIMARY KEY (note_id, user_id)
+    )
+  `);
+  await q(`CREATE INDEX IF NOT EXISTS idx_user_note_saves_user ON user_note_saves (user_id, created_at DESC)`);
   await q(`
     CREATE TABLE IF NOT EXISTS circle_comments (
       id TEXT PRIMARY KEY,
@@ -699,6 +1110,60 @@ async function runMigrations() {
   await q(
     `CREATE INDEX IF NOT EXISTS idx_circle_admin_bindings_user
       ON circle_admin_bindings (user_id, created_at DESC)`
+  );
+
+  await q(`
+    CREATE TABLE IF NOT EXISTS circle_registry (
+      circle_id TEXT PRIMARY KEY REFERENCES circles(id) ON DELETE CASCADE,
+      owner_user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+      age_restriction TEXT NOT NULL DEFAULT 'none'
+        CHECK (age_restriction IN ('none','13+','16+','18+')),
+      security_level TEXT NOT NULL DEFAULT 'standard'
+        CHECK (security_level IN ('standard','elevated','verified')),
+      security_level_override TEXT
+        CHECK (security_level_override IS NULL OR security_level_override IN ('standard','elevated','verified')),
+      founded_at BIGINT NOT NULL,
+      updated_at BIGINT NOT NULL
+    )
+  `);
+  await q(`
+    CREATE TABLE IF NOT EXISTS circle_certificates (
+      id TEXT PRIMARY KEY,
+      circle_id TEXT NOT NULL REFERENCES circles(id) ON DELETE CASCADE,
+      status TEXT NOT NULL DEFAULT 'pending'
+        CHECK (status IN ('pending','approved','revoked')),
+      license_number TEXT UNIQUE,
+      issued_by TEXT NOT NULL DEFAULT 'ACO Network · Circle Platform',
+      issuer_mother_network TEXT NOT NULL DEFAULT 'ACO',
+      issuer_platform TEXT NOT NULL DEFAULT 'Circle',
+      platform_liability_pct INTEGER NOT NULL DEFAULT 50,
+      admin_liability_pct INTEGER NOT NULL DEFAULT 50,
+      signed_by_founder TEXT NOT NULL DEFAULT 'Nikil Nikesh',
+      signed_by_cofounder TEXT NOT NULL DEFAULT 'Zhang Jing-Ru',
+      signature_hash TEXT,
+      approved_at BIGINT,
+      approved_by_user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+      review_notes TEXT,
+      letter_body_json TEXT,
+      created_at BIGINT NOT NULL,
+      updated_at BIGINT NOT NULL
+    )
+  `);
+  await q(
+    `CREATE INDEX IF NOT EXISTS idx_circle_certificates_circle
+      ON circle_certificates (circle_id, updated_at DESC)`
+  );
+  await q(`
+    CREATE TABLE IF NOT EXISTS circle_metric_snapshots (
+      id TEXT PRIMARY KEY,
+      circle_id TEXT NOT NULL REFERENCES circles(id) ON DELETE CASCADE,
+      member_count BIGINT NOT NULL DEFAULT 0,
+      captured_at BIGINT NOT NULL
+    )
+  `);
+  await q(
+    `CREATE INDEX IF NOT EXISTS idx_circle_metric_snapshots_circle_captured
+      ON circle_metric_snapshots (circle_id, captured_at DESC)`
   );
 
   await q(`
@@ -748,6 +1213,29 @@ async function runMigrations() {
       WHERE left_at IS NULL`
   );
 
+  await q(`
+    CREATE TABLE IF NOT EXISTS voice_room_clips (
+      id TEXT PRIMARY KEY,
+      room_id TEXT NOT NULL REFERENCES voice_rooms(id) ON DELETE CASCADE,
+      chat_id TEXT REFERENCES chats(id) ON DELETE SET NULL,
+      circle_id TEXT REFERENCES circles(id) ON DELETE SET NULL,
+      created_by TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      title TEXT,
+      media_url TEXT NOT NULL,
+      mime_type TEXT NOT NULL,
+      duration_ms BIGINT,
+      clip_start_ms BIGINT,
+      clip_end_ms BIGINT,
+      voice_transcript TEXT,
+      voice_transcript_meta TEXT,
+      created_at BIGINT NOT NULL
+    )
+  `);
+  await q(
+    `CREATE INDEX IF NOT EXISTS idx_voice_room_clips_room_created
+      ON voice_room_clips (room_id, created_at DESC)`
+  );
+
   /** Cloudflare RealtimeKit Worker (`workers/realtime-voice`) — SFU session bookkeeping; same Neon DB as API. */
   await q(`
     CREATE TABLE IF NOT EXISTS voice_realtime_sessions (
@@ -766,6 +1254,52 @@ async function runMigrations() {
     CREATE INDEX IF NOT EXISTS idx_voice_realtime_sessions_active
       ON voice_realtime_sessions (ended_at)
       WHERE ended_at IS NULL
+  `);
+  await q(`ALTER TABLE voice_realtime_sessions ADD COLUMN IF NOT EXISTS max_participants INT NOT NULL DEFAULT 50`);
+  await q(`ALTER TABLE voice_realtime_sessions ADD COLUMN IF NOT EXISTS visibility TEXT NOT NULL DEFAULT 'circle'`);
+  await q(`ALTER TABLE voice_realtime_sessions ADD COLUMN IF NOT EXISTS waiting_room INT NOT NULL DEFAULT 0`);
+
+  await q(`ALTER TABLE voice_rooms ADD COLUMN IF NOT EXISTS description TEXT`);
+  await q(`ALTER TABLE voice_rooms ADD COLUMN IF NOT EXISTS visibility TEXT NOT NULL DEFAULT 'public'`);
+  await q(`ALTER TABLE voice_rooms ADD COLUMN IF NOT EXISTS language TEXT`);
+  await q(`ALTER TABLE voice_rooms ADD COLUMN IF NOT EXISTS low_data_mode INT NOT NULL DEFAULT 0`);
+  await q(`ALTER TABLE voice_rooms ADD COLUMN IF NOT EXISTS waiting_room INT NOT NULL DEFAULT 0`);
+  await q(`ALTER TABLE voice_rooms ADD COLUMN IF NOT EXISTS scheduled_at BIGINT`);
+  await q(`ALTER TABLE voice_rooms ADD COLUMN IF NOT EXISTS max_participants INT NOT NULL DEFAULT 50`);
+  await q(`ALTER TABLE voice_rooms ADD COLUMN IF NOT EXISTS invite_token TEXT`);
+  await q(
+    `CREATE UNIQUE INDEX IF NOT EXISTS idx_voice_rooms_invite_token ON voice_rooms(invite_token) WHERE invite_token IS NOT NULL`
+  );
+
+  await q(`
+    CREATE TABLE IF NOT EXISTS call_history (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      kind TEXT NOT NULL,
+      room_id TEXT,
+      meeting_id TEXT,
+      peer_user_id TEXT,
+      circle_id TEXT,
+      started_at BIGINT NOT NULL,
+      ended_at BIGINT,
+      outcome TEXT NOT NULL DEFAULT 'completed',
+      duration_seconds INT NOT NULL DEFAULT 0
+    )
+  `);
+  await q(
+    `CREATE INDEX IF NOT EXISTS idx_call_history_user_started ON call_history(user_id, started_at DESC)`
+  );
+
+  await q(`
+    CREATE TABLE IF NOT EXISTS web_push_subscriptions (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      endpoint TEXT NOT NULL,
+      p256dh TEXT NOT NULL,
+      auth TEXT NOT NULL,
+      created_at BIGINT NOT NULL,
+      UNIQUE(user_id, endpoint)
+    )
   `);
 
   await q(`
@@ -1098,6 +1632,171 @@ async function runMigrations() {
     )
   `);
   await q(`CREATE INDEX IF NOT EXISTS idx_user_groups_chat ON user_groups (chat_id)`);
+
+  await q(`
+    CREATE TABLE IF NOT EXISTS private_circles (
+      id TEXT PRIMARY KEY,
+      community_circle_id TEXT NOT NULL UNIQUE,
+      owner_user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      title TEXT NOT NULL,
+      description TEXT NOT NULL DEFAULT '',
+      icon_url TEXT,
+      banner_url TEXT,
+      group_type TEXT NOT NULL DEFAULT 'friend_group',
+      category TEXT NOT NULL DEFAULT 'general',
+      primary_language TEXT NOT NULL DEFAULT 'en',
+      languages_json TEXT NOT NULL DEFAULT '[]',
+      visibility TEXT NOT NULL DEFAULT 'private'
+        CHECK (visibility IN ('private','invite_only','public_discoverable')),
+      circle_kind TEXT NOT NULL DEFAULT 'private'
+        CHECK (circle_kind IN ('private','public')),
+      age_restriction TEXT NOT NULL DEFAULT 'none'
+        CHECK (age_restriction IN ('none','13+','16+','18+')),
+      ai_moderation_enabled SMALLINT NOT NULL DEFAULT 1,
+      invite_policy TEXT NOT NULL DEFAULT 'owner_approval'
+        CHECK (invite_policy IN ('open','owner_approval','admins_only','link_only')),
+      message_permissions TEXT NOT NULL DEFAULT 'all_members'
+        CHECK (message_permissions IN ('all_members','verified_up','admins_only')),
+      voice_rooms_enabled SMALLINT NOT NULL DEFAULT 1,
+      member_count BIGINT NOT NULL DEFAULT 1,
+      trust_score DOUBLE PRECISION NOT NULL DEFAULT 50,
+      spam_score DOUBLE PRECISION NOT NULL DEFAULT 0,
+      upgraded_circle_id TEXT REFERENCES circles(id) ON DELETE SET NULL,
+      onboarding_completed SMALLINT NOT NULL DEFAULT 0,
+      created_at BIGINT NOT NULL,
+      updated_at BIGINT NOT NULL
+    )
+  `);
+  await q(`CREATE INDEX IF NOT EXISTS idx_private_circles_owner ON private_circles (owner_user_id, created_at DESC)`);
+  await q(`CREATE INDEX IF NOT EXISTS idx_private_circles_discover ON private_circles (circle_kind, visibility, member_count DESC)
+    WHERE circle_kind = 'public' AND visibility = 'public_discoverable'`);
+
+  await q(`
+    CREATE TABLE IF NOT EXISTS private_circle_channels (
+      id TEXT PRIMARY KEY,
+      private_circle_id TEXT NOT NULL REFERENCES private_circles(id) ON DELETE CASCADE,
+      chat_id TEXT NOT NULL UNIQUE REFERENCES chats(id) ON DELETE CASCADE,
+      channel_kind TEXT NOT NULL,
+      title TEXT NOT NULL,
+      sort_order INTEGER NOT NULL DEFAULT 100,
+      is_locked SMALLINT NOT NULL DEFAULT 0,
+      slow_mode_seconds INTEGER NOT NULL DEFAULT 0,
+      posting_permission TEXT NOT NULL DEFAULT 'all_members',
+      created_at BIGINT NOT NULL
+    )
+  `);
+  await q(`CREATE INDEX IF NOT EXISTS idx_pc_channels_circle ON private_circle_channels (private_circle_id, sort_order ASC)`);
+
+  await q(`
+    CREATE TABLE IF NOT EXISTS private_circle_members (
+      private_circle_id TEXT NOT NULL REFERENCES private_circles(id) ON DELETE CASCADE,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      role_key TEXT NOT NULL DEFAULT 'verified_member',
+      joined_at BIGINT NOT NULL,
+      muted_until BIGINT,
+      restricted_until BIGINT,
+      warn_count INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (private_circle_id, user_id)
+    )
+  `);
+  await q(`CREATE INDEX IF NOT EXISTS idx_pc_members_user ON private_circle_members (user_id, joined_at DESC)`);
+
+  await q(`
+    CREATE TABLE IF NOT EXISTS private_circle_teams (
+      id TEXT PRIMARY KEY,
+      private_circle_id TEXT NOT NULL REFERENCES private_circles(id) ON DELETE CASCADE,
+      name TEXT NOT NULL,
+      team_kind TEXT NOT NULL DEFAULT 'general',
+      internal_chat_id TEXT REFERENCES chats(id) ON DELETE SET NULL,
+      created_at BIGINT NOT NULL
+    )
+  `);
+
+  await q(`
+    CREATE TABLE IF NOT EXISTS private_circle_team_members (
+      team_id TEXT NOT NULL REFERENCES private_circle_teams(id) ON DELETE CASCADE,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      role_label TEXT NOT NULL DEFAULT 'member',
+      joined_at BIGINT NOT NULL,
+      PRIMARY KEY (team_id, user_id)
+    )
+  `);
+
+  await q(`
+    CREATE TABLE IF NOT EXISTS private_circle_events (
+      id TEXT PRIMARY KEY,
+      private_circle_id TEXT NOT NULL REFERENCES private_circles(id) ON DELETE CASCADE,
+      title TEXT NOT NULL,
+      description TEXT NOT NULL DEFAULT '',
+      starts_at BIGINT NOT NULL,
+      ends_at BIGINT,
+      channel_id TEXT REFERENCES private_circle_channels(id) ON DELETE SET NULL,
+      created_by_user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+      reminder_sent SMALLINT NOT NULL DEFAULT 0,
+      created_at BIGINT NOT NULL
+    )
+  `);
+  await q(`CREATE INDEX IF NOT EXISTS idx_pc_events_circle ON private_circle_events (private_circle_id, starts_at ASC)`);
+
+  await q(`
+    CREATE TABLE IF NOT EXISTS private_circle_notes (
+      id TEXT PRIMARY KEY,
+      private_circle_id TEXT NOT NULL REFERENCES private_circles(id) ON DELETE CASCADE,
+      author_user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      title TEXT NOT NULL DEFAULT '',
+      body TEXT NOT NULL,
+      is_pinned SMALLINT NOT NULL DEFAULT 0,
+      created_at BIGINT NOT NULL,
+      updated_at BIGINT NOT NULL
+    )
+  `);
+
+  await q(`
+    CREATE TABLE IF NOT EXISTS private_circle_invites (
+      id TEXT PRIMARY KEY,
+      private_circle_id TEXT NOT NULL REFERENCES private_circles(id) ON DELETE CASCADE,
+      invite_code TEXT NOT NULL UNIQUE,
+      created_by_user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+      max_uses INTEGER,
+      use_count INTEGER NOT NULL DEFAULT 0,
+      expires_at BIGINT,
+      created_at BIGINT NOT NULL
+    )
+  `);
+
+  await q(`
+    CREATE TABLE IF NOT EXISTS private_circle_upgrade_applications (
+      id TEXT PRIMARY KEY,
+      private_circle_id TEXT NOT NULL REFERENCES private_circles(id) ON DELETE CASCADE,
+      applicant_user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      status TEXT NOT NULL DEFAULT 'pending'
+        CHECK (status IN ('pending','approved','rejected')),
+      trust_score DOUBLE PRECISION NOT NULL DEFAULT 0,
+      moderation_score DOUBLE PRECISION NOT NULL DEFAULT 0,
+      activity_score DOUBLE PRECISION NOT NULL DEFAULT 0,
+      review_notes TEXT,
+      created_at BIGINT NOT NULL,
+      reviewed_at BIGINT
+    )
+  `);
+
+  await q(`
+    CREATE TABLE IF NOT EXISTS private_circle_reports (
+      id TEXT PRIMARY KEY,
+      private_circle_id TEXT NOT NULL REFERENCES private_circles(id) ON DELETE CASCADE,
+      reporter_user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      target_user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+      message_id TEXT,
+      reason TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'open'
+        CHECK (status IN ('open','reviewing','resolved','dismissed')),
+      created_at BIGINT NOT NULL
+    )
+  `);
+
+  await q(`ALTER TABLE voice_rooms ADD COLUMN IF NOT EXISTS private_circle_id TEXT REFERENCES private_circles(id) ON DELETE CASCADE`);
+  await q(`ALTER TABLE voice_rooms ALTER COLUMN circle_id DROP NOT NULL`);
+  await q(`CREATE INDEX IF NOT EXISTS idx_voice_rooms_private_circle ON voice_rooms (private_circle_id, started_at DESC) WHERE private_circle_id IS NOT NULL AND ended_at IS NULL`);
 
   await q(`
     CREATE TABLE IF NOT EXISTS drop_poll_votes (
@@ -1467,9 +2166,7 @@ async function initDb() {
   if (!url || url.trim().length < 8) {
     if (isDev) {
       console.log('[db] No DATABASE_URL set, using SQLite for local development');
-      isSQLite = true;
-      await runSQLiteMigrations();
-      return { mode: 'sqlite', db: sqliteDb };
+      return initSqliteDevOnly();
     }
     throw new Error(
       'DATABASE_URL is required in production (PostgreSQL connection string, e.g. Neon). Set it in server/.env'
@@ -1479,24 +2176,45 @@ async function initDb() {
   // Check if URL points to a SQLite file
   if (url.startsWith('sqlite:')) {
     console.log('[db] Using SQLite database file');
-    isSQLite = true;
-    await runSQLiteMigrations();
-    return { mode: 'sqlite', db: sqliteDb };
+    return initSqliteDevOnly();
   }
   
   if (pool) return pool;
-  pool = new Pool({
-    connectionString: url.trim(),
-    ssl: { rejectUnauthorized: true },
-    max: 16,
-    idleTimeoutMillis: 20_000,
-    connectionTimeoutMillis: 15_000,
-  });
-  pool.on('error', (err) => {
-    console.error('[pg] pool error', err);
-  });
-  await runMigrations();
-  return pool;
+
+  const connectPostgres = async () => {
+    const nextPool = new Pool({
+      connectionString: url.trim(),
+      ssl: { rejectUnauthorized: true },
+      max: 16,
+      idleTimeoutMillis: 20_000,
+      connectionTimeoutMillis: isDev ? 45_000 : 15_000,
+    });
+    nextPool.on('error', (err) => {
+      console.error('[pg] pool error', err);
+    });
+    await nextPool.query('SELECT 1');
+    pool = nextPool;
+    await runMigrations();
+    return pool;
+  };
+
+  if (isDev) {
+    try {
+      return await connectPostgres();
+    } catch (e) {
+      if (isTransientPgError(e) || String(e?.code || '').toUpperCase() === 'ECONNREFUSED') {
+        console.warn(
+          '[db] PostgreSQL unreachable in development — falling back to SQLite:',
+          e?.message || e
+        );
+        pool = null;
+        return initSqliteDevOnly();
+      }
+      throw e;
+    }
+  }
+
+  return connectPostgres();
 }
 
 function getPool() {

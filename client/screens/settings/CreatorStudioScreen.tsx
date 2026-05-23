@@ -2,6 +2,7 @@ import * as ImagePicker from 'expo-image-picker';
 import { Briefcase, User } from 'lucide-react-native';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Alert, Animated, Easing, Image, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { settingsPageBackground } from '../../components/profile/youPageColors';
 import type { ShellTheme } from '../../lib/shellTheme';
 import {
   createCreatorStudioCircle,
@@ -21,6 +22,8 @@ type Props = {
   userId: string;
   theme: ShellTheme;
   onBack: () => void;
+  /** When true, hides back row (used inside You profile shell). */
+  embedded?: boolean;
 };
 
 const PURPOSE_USE_OPTIONS = [
@@ -64,7 +67,7 @@ const COUNTRY_OPTIONS = [
   'Other',
 ] as const;
 
-export default function CreatorStudioScreen({ userId, theme, onBack }: Props) {
+export default function CreatorStudioScreen({ userId, theme, onBack, embedded = false }: Props) {
   const [busy, setBusy] = useState(true);
   const [saving, setSaving] = useState(false);
   const [canOpen, setCanOpen] = useState(false);
@@ -365,33 +368,51 @@ export default function CreatorStudioScreen({ userId, theme, onBack }: Props) {
 
   if (busy) {
     return (
-      <View style={[styles.center, { backgroundColor: theme.bg }]}>
+      <View style={[styles.center, { backgroundColor: settingsPageBackground(theme.mode) }]}>
         <ActivityIndicator color={theme.accent} />
       </View>
     );
   }
 
   return (
-    <View style={{ flex: 1, backgroundColor: theme.bg }}>
-    <ScrollView ref={scrollRef} style={{ flex: 1, backgroundColor: theme.bg }} contentContainerStyle={styles.wrap}>
-      <View style={styles.topRow}>
-        <Pressable onPress={onBack} style={({ pressed }) => [styles.backBtn, styles.sideSlot, pressed && { opacity: 0.8 }]}>
-          <Text style={{ color: theme.accent, fontWeight: '700' }}>{'< Back'}</Text>
-        </Pressable>
-        <View style={styles.topTitleWrap}>
-          <Text style={styles.topTitle}>
-            <Text style={{ color: theme.text }}>Creator </Text>
-            <Text style={{ color: theme.accent }}>Studio</Text>
-          </Text>
-        </View>
-        {!canOpen ? (
-          <View style={styles.sideSlot}>
-            <Text style={[styles.topStep, { color: theme.textMuted }]}>{`Step ${wizardStep} · ${progressPct}%`}</Text>
+    <View style={{ flex: 1, backgroundColor: settingsPageBackground(theme.mode) }}>
+    <ScrollView ref={scrollRef} style={{ flex: 1, backgroundColor: settingsPageBackground(theme.mode) }} contentContainerStyle={styles.wrap}>
+      {!embedded ? (
+        <View style={styles.topRow}>
+          <Pressable onPress={onBack} style={({ pressed }) => [styles.backBtn, styles.sideSlot, pressed && { opacity: 0.8 }]}>
+            <Text style={{ color: theme.accent, fontWeight: '700' }}>{'< Back'}</Text>
+          </Pressable>
+          <View style={styles.topTitleWrap}>
+            <Text style={styles.topTitle}>
+              <Text style={{ color: theme.text }}>Creator </Text>
+              <Text style={{ color: theme.accent }}>Studio</Text>
+            </Text>
           </View>
-        ) : (
-          <View style={styles.sideSlot} />
-        )}
-      </View>
+          {!canOpen ? (
+            <View style={styles.sideSlot}>
+              <Text style={[styles.topStep, { color: theme.textMuted }]}>{`Step ${wizardStep} · ${progressPct}%`}</Text>
+            </View>
+          ) : (
+            <View style={styles.sideSlot} />
+          )}
+        </View>
+      ) : (
+        <View style={styles.topRow}>
+          <View style={styles.topTitleWrap}>
+            <Text style={styles.topTitle}>
+              <Text style={{ color: theme.text }}>Creator </Text>
+              <Text style={{ color: theme.accent }}>Studio</Text>
+            </Text>
+          </View>
+          {!canOpen ? (
+            <View style={styles.sideSlot}>
+              <Text style={[styles.topStep, { color: theme.textMuted }]}>{`Step ${wizardStep} · ${progressPct}%`}</Text>
+            </View>
+          ) : (
+            <View style={styles.sideSlot} />
+          )}
+        </View>
+      )}
       {!canOpen ? (
         <View style={[styles.topProgressTrack, { backgroundColor: theme.borderSubtle }]}>
           <View style={[styles.progressFill, { backgroundColor: theme.accent, width: `${progressPct}%` }]} />

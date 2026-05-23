@@ -27,12 +27,24 @@ export function messagePlainTextForTranslate(m: ChatListMessage): string | null 
     return t.length > 0 ? t : null;
   }
   if (m.kind === 'image' || m.kind === 'image_pending') return null;
-  if (m.kind === 'video' || m.kind === 'video_pending') return null;
-  if (m.kind === 'voice' || m.kind === 'voice_pending') {
+  if (m.kind === 'video' || m.kind === 'video_pending') {
+    const meta = 'voiceTranscriptMeta' in m ? m.voiceTranscriptMeta : undefined;
     const t =
-      'voiceTranscript' in m && typeof m.voiceTranscript === 'string'
+      meta?.enhancedTranscript?.trim() ||
+      meta?.originalTranscript?.trim() ||
+      ('voiceTranscript' in m && typeof m.voiceTranscript === 'string'
         ? m.voiceTranscript.trim()
-        : '';
+        : '');
+    return t.length > 0 ? t : null;
+  }
+  if (m.kind === 'voice' || m.kind === 'voice_pending') {
+    const meta = 'voiceTranscriptMeta' in m ? m.voiceTranscriptMeta : undefined;
+    const t =
+      meta?.enhancedTranscript?.trim() ||
+      meta?.originalTranscript?.trim() ||
+      ('voiceTranscript' in m && typeof m.voiceTranscript === 'string'
+        ? m.voiceTranscript.trim()
+        : '');
     return t.length > 0 ? t : 'Voice message';
   }
   return null;

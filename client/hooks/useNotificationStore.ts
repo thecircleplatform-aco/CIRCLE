@@ -4,7 +4,7 @@ import type { DiscoverCircle, PrivateDmChat, UserGroupListItem } from '../lib/ci
 
 export type ChatUnreadType = 'circle' | 'private' | 'group';
 
-type NotificationState = {
+export type NotificationState = {
   unreadCircleChats: Record<string, number>;
   unreadPrivateChats: Record<string, number>;
   /** Key = group chat UUID (not `group:` prefix). */

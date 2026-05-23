@@ -1,8 +1,9 @@
 import React, { memo, useMemo, useRef, useState } from 'react';
 import { Image, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
-import { BellOff, Pin } from 'lucide-react-native';
+import { BellOff, Lock, Pin } from 'lucide-react-native';
+import { BlurView } from 'expo-blur';
 import { useShellTheme } from '../contexts/ShellThemeContext';
-import { useNotificationStore } from '../hooks/useNotificationStore';
+import { useNotificationStore, type NotificationState } from '../hooks/useNotificationStore';
 import { avatarStyleForGender } from '../lib/userGender';
 import { UnreadBadge } from './UnreadBadge';
 
@@ -24,6 +25,8 @@ type Props = {
   onAvatarPress?: (id: string, anchor: ChatListAvatarAnchorRect) => void;
   isPinned?: boolean;
   isMuted?: boolean;
+  isSecureLocked?: boolean;
+  isSecureBlurred?: boolean;
   /** Long-press / web context menu — stable callback preferred (pass `id`). */
   onRequestRowActions?: (id: string) => void;
 };
@@ -39,6 +42,8 @@ function ChatListRowInner({
   onAvatarPress,
   isPinned = false,
   isMuted = false,
+  isSecureLocked = false,
+  isSecureBlurred = false,
   onRequestRowActions,
 }: Props) {
   const { theme } = useShellTheme();
@@ -46,7 +51,7 @@ function ChatListRowInner({
   const [imgFailed, setImgFailed] = useState(false);
   const privatePeerId = useMemo(() => (id.startsWith('dm:') ? id.slice(3) : null), [id]);
   const groupChatId = useMemo(() => (id.startsWith('group:') ? id.slice(6) : null), [id]);
-  const unreadCount = useNotificationStore((s) => {
+  const unreadCount = useNotificationStore((s: NotificationState) => {
     if (privatePeerId != null) return s.unreadPrivateChats[privatePeerId] ?? 0;
     if (groupChatId != null) return s.unreadGroupChats[groupChatId] ?? 0;
     return s.unreadCircleChats[id] ?? 0;
@@ -110,17 +115,31 @@ function ChatListRowInner({
       <View style={styles.mid}>
         <View style={styles.titleRow}>
           {isPinned ? <Pin size={13} color={theme.accent} strokeWidth={2.2} style={styles.pinIcon} /> : null}
+          {isSecureLocked ? (
+            <Lock size={12} color={theme.securityPositive} strokeWidth={2.4} style={styles.pinIcon} />
+          ) : null}
           <Text style={[styles.title, { color: theme.text }]} numberOfLines={1}>
             {title}
           </Text>
         </View>
-        <Text
-          style={[styles.subtitle, { color: theme.textMuted }, isMuted && styles.subtitleMuted]}
-          numberOfLines={1}
-        >
-          {isMuted ? 'Muted · ' : ''}
-          {subtitle}
-        </Text>
+        <View style={styles.subtitleWrap}>
+          {isSecureBlurred && Platform.OS === 'ios' ? (
+            <BlurView intensity={28} tint={theme.mode === 'dark' ? 'dark' : 'light'} style={styles.subtitleBlur} />
+          ) : null}
+          <Text
+            style={[
+              styles.subtitle,
+              { color: theme.textMuted },
+              isMuted && styles.subtitleMuted,
+              isSecureBlurred && styles.subtitleBlurred,
+            ]}
+            numberOfLines={1}
+          >
+            {isSecureLocked ? 'Secure chat · ' : ''}
+            {isMuted ? 'Muted · ' : ''}
+            {isSecureBlurred ? 'Protected message' : subtitle}
+          </Text>
+        </View>
       </View>
       <View style={styles.right}>
         {!!timestampLabel ? (
@@ -178,7 +197,10 @@ const styles = StyleSheet.create({
   titleRow: { flexDirection: 'row', alignItems: 'center', gap: 5, minWidth: 0 },
   pinIcon: { marginTop: 0 },
   title: { flex: 1, fontSize: 15, fontWeight: '700', minWidth: 0, lineHeight: 19 },
-  subtitle: { marginTop: 1, fontSize: 12, fontWeight: '500', lineHeight: 15 },
+  subtitleWrap: { marginTop: 1, position: 'relative', overflow: 'hidden', borderRadius: 4 },
+  subtitleBlur: { ...StyleSheet.absoluteFillObject },
+  subtitle: { fontSize: 12, fontWeight: '500', lineHeight: 15 },
+  subtitleBlurred: { opacity: 0.55 },
   subtitleMuted: { opacity: 0.85 },
   right: { alignItems: 'flex-end', gap: 4, minWidth: 48 },
   badgeRow: { flexDirection: 'row', alignItems: 'center', gap: 4 },

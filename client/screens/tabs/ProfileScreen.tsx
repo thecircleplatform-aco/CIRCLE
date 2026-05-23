@@ -1,44 +1,51 @@
 import {
-  Bell,
-  Bookmark,
   ChevronRight,
   Flag,
-  HardDrive,
   KeyRound,
+  LogOut,
   Moon,
   Phone,
   Shield,
   Sparkles,
   Sun,
-  Trash2,
-  Users,
 } from 'lucide-react-native';
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
-  FlatList,
+  BackHandler,
   Image,
+  InteractionManager,
   Platform,
   Pressable,
   ScrollView,
   StyleSheet,
   Switch,
   Text,
+  useWindowDimensions,
   View,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { ShellTheme } from '../../lib/shellTheme';
 import Constants from 'expo-constants';
 import * as ImagePicker from 'expo-image-picker';
 import AppUiLanguagePickerModal from '../../components/AppUiLanguagePickerModal';
-import { AppPreferenceSections } from '../../components/AppPreferenceSections';
-import ProfileHeader from '../../components/ProfileHeader';
+import ProfileYouBody from '../../components/profile/ProfileYouBody';
+import ProfileYouShell from '../../components/profile/ProfileYouShell';
+import { pickYouProfileMedia } from '../../components/profile/profileMediaUri';
+import type { YouProfileSection } from '../../components/profile/ProfileYouFooter';
+import PremiumSectionHeader from '../../components/premium/PremiumSectionHeader';
+import PremiumSurface from '../../components/premium/PremiumSurface';
+import { CircleAccountStatusSection, deriveCircleStatusDemo } from '../../components/CircleAccountStatusSection';
+import { fetchAccountTrust } from '../../lib/accountTrustApi';
+import { subscribeAccountTrustRefresh } from '../../lib/accountTrustEvents';
 import { useAppUiLocale } from '../../contexts/AppUiLocaleContext';
 import { useShellTheme } from '../../contexts/ShellThemeContext';
 import {
   fetchAccountCenter,
   fetchActiveSessions,
   fetchSavedDrops,
+  deleteAccountApi,
   logoutAllDevices,
   revokeSession,
   updateAccountEmail,
@@ -46,10 +53,21 @@ import {
   updateAccountProfile,
   updateNotificationSettings,
   updatePrivacySettings,
+  accountCenterSnapshotFromSession,
   type AccountCenterSnapshot,
+  type UpdateAccountProfileBody,
 } from '../../lib/accountCenterApi';
 import type { AuthSuccess } from '../../lib/authApi';
-import { useAuthStore, setAuthSession } from '../../hooks/useAuthStore';
+import { fetchNotesStatsApi } from '../../lib/notesApi';
+import { getAuthSnapshot, setAuthSession, useAuthStore } from '../../hooks/useAuthStore';
+import {
+  getTabBeforeYou,
+  registerYouSubPageBackHandler,
+  setActiveTab,
+  setShellBottomNavHidden,
+  setYouSubPageDepth,
+} from '../../hooks/useNavigationStore';
+import { shellScrollPaddingBottom } from '../../lib/shellLayout';
 import { getRefreshTokenSessionId, loadStoredAuth, saveAuthBundle, setMemoryAccessToken } from '../../lib/circleSession';
 import { compressAndUploadPickedImage, pickImageAsset } from '../../lib/imageSend';
 import type { AppUiLang } from '../../lib/appUiLang';
@@ -61,18 +79,37 @@ import EditProfileScreen from '../settings/EditProfileScreen';
 import ProfileConnectionsScreen, { type ProfileConnectionsSegment } from '../settings/ProfileConnectionsScreen';
 import SavedDropsScreen from '../settings/SavedDropsScreen';
 import PrivacySettingsScreen from '../settings/PrivacySettingsScreen';
+import AppearanceSettingsScreen from '../settings/AppearanceSettingsScreen';
+import ChatAppearanceSettingsScreen from '../settings/ChatAppearanceSettingsScreen';
+import SecureChatSettingsScreen from '../settings/SecureChatSettingsScreen';
 import NotificationsScreen from '../settings/NotificationsScreen';
 import AccountCenterScreen from '../settings/AccountCenterScreen';
 import DevicesSessionsScreen from '../settings/DevicesSessionsScreen';
 import WhatsNewScreen from '../settings/WhatsNewScreen';
+import CallHistoryScreen from '../CallHistoryScreen';
 import AdminContactScreen from '../settings/AdminContactScreen';
+import CrewScreen from '../settings/CrewScreen';
 import FaqScreen from '../settings/FaqScreen';
+import CircleGuideScreen from '../settings/CircleGuideScreen';
+import { useGuide } from '../../contexts/GuideContext';
 import AdminModerationReportsScreen from '../AdminModerationReportsScreen';
 import CreatorStudioAdminReviewScreen from '../CreatorStudioAdminReviewScreen';
 import PrivacyPolicyScreen from '../PrivacyPolicyScreen';
 import StorageManagementScreen from '../settings/StorageManagementScreen';
+import SettingsScreenShell from '../../components/settings/SettingsScreenShell';
+import SettingsHubScreen from '../settings/SettingsHubScreen';
+import DeleteAccountConfirmModal from '../../components/settings/DeleteAccountConfirmModal';
+import CallSettingsScreen from '../settings/CallSettingsScreen';
 import CreatorStudioScreen from '../settings/CreatorStudioScreen';
+import { fetchPowerSavingEnabled, savePowerSavingEnabled } from '../../lib/powerSavingPrefsApi';
+import {
+  canAddAnotherAccountOnDevice,
+  canRegisterAnotherPersonAccount,
+  prepareNewAccountOnDevice,
+  showAccountLimitAlert,
+} from '../../lib/circleMultiAccount';
 import { fetchAdminMe } from '../../lib/adminApi';
+import SignOutConfirmModal from '../../components/SignOutConfirmModal';
 import { humanizeCircleFetchError } from '../../lib/circleNetworkError';
 import { CIRCLE_PUBLIC_PRIVACY_POLICY_URL } from '../../lib/circlePublicLinks';
 import { SAVED_DROPS_PATH } from '../../lib/chatRoute';
@@ -83,12 +120,15 @@ import { useRevenueCat } from '../../hooks/useRevenueCat';
 
 type Props = {
   onSignOut: () => void;
+  onBeginNewAccount?: () => void | Promise<void>;
   onOpenAdminLiveChat: () => void;
   onOpenAiSupportFullScreen: () => void;
   /** Open another member’s full profile (stack / web route). */
   onOpenUserProfile?: (userId: string) => void;
   /** Increment to force-open Creator Studio from elsewhere (e.g. Explore header icon). */
   openCreatorStudioTrigger?: number;
+  onOpenNoteComposer?: () => void;
+  onOpenFriendsNotesFeed?: () => void;
 };
 
 type Page =
@@ -97,6 +137,9 @@ type Page =
   | 'saved'
   | 'connections'
   | 'privacy'
+  | 'secureChat'
+  | 'appearance'
+  | 'chatAppearance'
   | 'notifications'
   | 'devices'
   | 'account'
@@ -106,8 +149,36 @@ type Page =
   | 'creatorStudioAdminReview'
   | 'privacyPolicy'
   | 'whatsNew'
+  | 'crew'
   | 'storage'
-  | 'creatorStudio';
+  | 'creatorStudio'
+  | 'callHistory'
+  | 'circleGuide'
+  | 'settings'
+  | 'callSettings'
+  | 'circleStatus';
+
+/** Nested settings screens opened from the settings hub. */
+const SETTINGS_SUB_PAGES: ReadonlySet<Page> = new Set([
+  'privacy',
+  'secureChat',
+  'appearance',
+  'chatAppearance',
+  'notifications',
+  'account',
+  'adminContact',
+  'faq',
+  'privacyPolicy',
+  'whatsNew',
+  'crew',
+  'circleGuide',
+  'callHistory',
+  'circleStatus',
+  'callSettings',
+  'storage',
+  'adminModeration',
+  'creatorStudioAdminReview',
+]);
 
 const SQUIRCLE = 34;
 const S_RADIUS = 7;
@@ -167,18 +238,32 @@ const squircleStyles = StyleSheet.create({
 
 export default function ProfileScreen({
   onSignOut,
+  onBeginNewAccount,
   onOpenAdminLiveChat,
   onOpenAiSupportFullScreen,
   onOpenUserProfile,
   openCreatorStudioTrigger = 0,
+  onOpenNoteComposer,
+  onOpenFriendsNotesFeed,
 }: Props) {
   const { mode, theme, toggleTheme } = useShellTheme();
   const { t, setLang } = useAppUiLocale();
+  const insets = useSafeAreaInsets();
+  const { width: windowWidth } = useWindowDimensions();
+  const desktopYouColumn = Platform.OS === 'web' && windowWidth >= 768;
+  const desktopSidebar = Platform.OS === 'web' && windowWidth >= 1024;
+  const scrollBottomInset = desktopSidebar
+    ? insets.bottom + 24
+    : shellScrollPaddingBottom('floatingNav', insets.bottom);
+  const { setGuideOpenHandler } = useGuide();
   const [appLangModalOpen, setAppLangModalOpen] = useState(false);
   const { session } = useAuthStore();
   const [page, setPage] = useState<Page>('home');
-  const [snapshot, setSnapshot] = useState<AccountCenterSnapshot | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [youSection, setYouSection] = useState<YouProfileSection>('drops');
+  const [snapshot, setSnapshot] = useState<AccountCenterSnapshot | null>(() =>
+    accountCenterSnapshotFromSession(session)
+  );
+  const [loading, setLoading] = useState(() => !accountCenterSnapshotFromSession(session));
   const [error, setError] = useState<string | null>(null);
   const [savedLoading, setSavedLoading] = useState(false);
   const [savedError, setSavedError] = useState<string | null>(null);
@@ -198,11 +283,145 @@ export default function ProfileScreen({
   const [isModerator, setIsModerator] = useState<boolean | null>(null);
   const [isSuperAdmin, setIsSuperAdmin] = useState<boolean>(false);
   const [selfPublicProfile, setSelfPublicProfile] = useState<PublicUserProfile | null>(null);
+  const [notesCount, setNotesCount] = useState(0);
+  const [signOutModalOpen, setSignOutModalOpen] = useState(false);
+  const [deleteAccountModalOpen, setDeleteAccountModalOpen] = useState(false);
+  const [signingOut, setSigningOut] = useState(false);
   const [connectionsInitialSegment, setConnectionsInitialSegment] = useState<ProfileConnectionsSegment>('following');
   const [callPrefs, setCallPrefs] = useState<CircleCallPrefsApi | null>(null);
+  const [powerSavingEnabled, setPowerSavingEnabled] = useState(false);
+  const [circleStatusHealthPercent, setCircleStatusHealthPercent] = useState<number | null>(null);
+  const profileScrollRef = useRef<ScrollView>(null);
+  const profileScrollOffsets = useRef({ settings: 0, status: 0 });
+  const settingsSubReturnRef = useRef<Page>('home');
+
+  const openSettingsSub = useCallback((next: Page) => {
+    settingsSubReturnRef.current = 'settings';
+    setPage(next);
+  }, []);
+
+  const backFromSettingsSub = useCallback(() => {
+    setPage(settingsSubReturnRef.current);
+  }, []);
+
+  const handleYouNavigateBack = useCallback(() => {
+    if (page !== 'home') {
+      if (page === 'settings') {
+        setPage('home');
+        pushYouPath(YOU_ROOT_PATH);
+        return;
+      }
+      if (
+        page === 'edit' ||
+        page === 'saved' ||
+        page === 'connections' ||
+        page === 'devices' ||
+        page === 'creatorStudio'
+      ) {
+        setPage('home');
+        pushYouPath(YOU_ROOT_PATH);
+        return;
+      }
+      if (SETTINGS_SUB_PAGES.has(page)) {
+        backFromSettingsSub();
+        return;
+      }
+      setPage('home');
+      pushYouPath(YOU_ROOT_PATH);
+      return;
+    }
+    if (youSection !== 'drops') {
+      setYouSection('drops');
+      return;
+    }
+    setActiveTab(getTabBeforeYou());
+  }, [backFromSettingsSub, page, youSection]);
+  const patchLocalSessionRef = useRef<
+    (next: {
+      displayName?: string;
+      avatarUrl?: string | null;
+      profileBannerUrl?: string | null;
+      bio?: string;
+      email?: string | null;
+    }) => Promise<void>
+  >(async () => {});
 
   const userId = session?.userId || null;
   const appVersion = Constants.nativeAppVersion || Constants.expoConfig?.version || '1.0.0';
+  const youMedia = useMemo(
+    () =>
+      snapshot
+        ? pickYouProfileMedia(snapshot.user, selfPublicProfile, session)
+        : { avatarUrl: null as string | null, profileBannerUrl: null as string | null },
+    [snapshot, selfPublicProfile, session]
+  );
+
+  useEffect(() => {
+    setShellBottomNavHidden(page === 'crew');
+    return () => setShellBottomNavHidden(false);
+  }, [page]);
+
+  useEffect(() => {
+    setYouSubPageDepth(page === 'home' ? 'root' : 'subpage');
+    return () => setYouSubPageDepth('root');
+  }, [page]);
+
+  useEffect(() => {
+    registerYouSubPageBackHandler(handleYouNavigateBack);
+    return () => registerYouSubPageBackHandler(null);
+  }, [handleYouNavigateBack]);
+
+  useEffect(() => {
+    if (Platform.OS !== 'android') return undefined;
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      handleYouNavigateBack();
+      return true;
+    });
+    return () => sub.remove();
+  }, [handleYouNavigateBack]);
+
+  const scrollProfileTo = useCallback((offsetY: number) => {
+    profileScrollRef.current?.scrollTo({ y: Math.max(0, offsetY - 12), animated: true });
+  }, []);
+
+  useEffect(() => {
+    setGuideOpenHandler(() => {
+      settingsSubReturnRef.current = 'home';
+      setPage('circleGuide');
+    });
+    return () => setGuideOpenHandler(null);
+  }, [setGuideOpenHandler]);
+
+  useEffect(() => {
+    void fetchPowerSavingEnabled().then(setPowerSavingEnabled);
+  }, []);
+
+  const circleStatusSeed = userId ?? snapshot?.user.circleId ?? snapshot?.user.displayName ?? null;
+
+  const loadCircleStatusHealth = useCallback(async () => {
+    const uid = userId?.trim();
+    if (!uid) {
+      setCircleStatusHealthPercent(deriveCircleStatusDemo(circleStatusSeed).health);
+      return;
+    }
+    try {
+      const trust = await fetchAccountTrust(uid);
+      setCircleStatusHealthPercent(trust.healthPercent);
+    } catch {
+      setCircleStatusHealthPercent(deriveCircleStatusDemo(circleStatusSeed).health);
+    }
+  }, [userId, circleStatusSeed]);
+
+  useEffect(() => {
+    void loadCircleStatusHealth();
+  }, [loadCircleStatusHealth]);
+
+  useEffect(() => {
+    return subscribeAccountTrustRefresh(() => {
+      void loadCircleStatusHealth();
+    });
+  }, [loadCircleStatusHealth]);
+
   const {
     supported: revenueCatSupported,
     loading: revenueCatLoading,
@@ -238,55 +457,62 @@ export default function ProfileScreen({
   useEffect(() => {
     if (!userId) {
       setIsModerator(null);
-      return;
+      return undefined;
     }
     let cancelled = false;
-    (async () => {
-      try {
-        const me = await fetchAdminMe(userId);
-        if (!cancelled) {
-          setIsModerator(me != null);
-          setIsSuperAdmin(Boolean(me?.isSuperAdmin));
+    const task = InteractionManager.runAfterInteractions(() => {
+      void (async () => {
+        try {
+          const me = await fetchAdminMe(userId);
+          if (!cancelled) {
+            setIsModerator(me != null);
+            setIsSuperAdmin(Boolean(me?.isSuperAdmin));
+          }
+        } catch {
+          if (!cancelled) {
+            setIsModerator(false);
+            setIsSuperAdmin(false);
+          }
         }
-      } catch {
-        if (!cancelled) {
-          setIsModerator(false);
-          setIsSuperAdmin(false);
-        }
-      }
-    })();
+      })();
+    });
     return () => {
       cancelled = true;
+      task.cancel();
     };
   }, [userId]);
 
   useEffect(() => {
-    if (!userId || page !== 'home') return;
+    if (!userId || page !== 'home') return undefined;
     let cancelled = false;
-    void (async () => {
-      try {
-        const local = await loadLocalCallPrefs(userId);
-        if (!cancelled) setCallPrefs(local);
-        const next = await syncCallPrefsFromServer(userId);
-        if (!cancelled) setCallPrefs(next);
-      } catch {
-        if (!cancelled) {
-          try {
-            setCallPrefs(await loadLocalCallPrefs(userId));
-          } catch {
-            setCallPrefs(null);
+    const task = InteractionManager.runAfterInteractions(() => {
+      void (async () => {
+        try {
+          const local = await loadLocalCallPrefs(userId);
+          if (!cancelled) setCallPrefs(local);
+          const next = await syncCallPrefsFromServer(userId);
+          if (!cancelled) setCallPrefs(next);
+        } catch {
+          if (!cancelled) {
+            try {
+              setCallPrefs(await loadLocalCallPrefs(userId));
+            } catch {
+              setCallPrefs(null);
+            }
           }
         }
-      }
-    })();
+      })();
+    });
     return () => {
       cancelled = true;
+      task.cancel();
     };
   }, [userId, page]);
 
   useEffect(() => {
     if (!openCreatorStudioTrigger) return;
-    setPage('creatorStudio');
+    setPage('home');
+    setYouSection('status');
   }, [openCreatorStudioTrigger]);
 
   const refreshAll = useCallback(async () => {
@@ -294,27 +520,87 @@ export default function ProfileScreen({
       setLoading(false);
       return;
     }
-    setLoading(true);
     setError(null);
     try {
       const out = await fetchAccountCenter(userId);
-      setSnapshot(out);
-      try {
-        const prof = await fetchUserPublicProfileApi(userId, userId);
-        setSelfPublicProfile(prof);
-      } catch {
-        setSelfPublicProfile(null);
+      setSnapshot((prev) => {
+        const mergedUser = {
+          ...out.user,
+          avatarUrl: out.user.avatarUrl?.trim() || prev?.user.avatarUrl?.trim() || null,
+          profileBannerUrl: out.user.profileBannerUrl?.trim() || prev?.user.profileBannerUrl?.trim() || null,
+        };
+        return { ...out, user: mergedUser };
+      });
+      setLoading(false);
+
+      void (async () => {
+        const prof = await fetchUserPublicProfileApi(userId, userId).catch(() => null);
+        if (prof) {
+          setSelfPublicProfile(prof);
+          setSnapshot((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  user: {
+                    ...prev.user,
+                    avatarUrl: prev.user.avatarUrl?.trim() || prof.avatarUrl?.trim() || null,
+                    profileBannerUrl:
+                      prev.user.profileBannerUrl?.trim() || prof.bannerUrl?.trim() || null,
+                  },
+                }
+              : prev
+          );
+        }
+      })();
+
+      void fetchNotesStatsApi(userId, userId)
+        .then((noteStats) => setNotesCount(Math.max(0, Number(noteStats.total ?? 0))))
+        .catch(() => setNotesCount(0));
+
+      const authSnap = getAuthSnapshot().session;
+      const mergedBanner = out.user.profileBannerUrl?.trim() || null;
+      const mergedAvatar = out.user.avatarUrl?.trim() || null;
+      if (authSnap && (mergedAvatar || mergedBanner)) {
+        if (mergedBanner) {
+          setAuthSession({ ...authSnap, profileBannerUrl: mergedBanner });
+        }
+        void patchLocalSessionRef.current({
+          avatarUrl: mergedAvatar ?? undefined,
+          profileBannerUrl: mergedBanner ?? undefined,
+        });
       }
     } catch (e) {
       setError(humanizeCircleFetchError(e, t));
-    } finally {
       setLoading(false);
     }
   }, [userId, t]);
 
   useEffect(() => {
-    void refreshAll();
-  }, [refreshAll]);
+    const seeded = accountCenterSnapshotFromSession(session);
+    if (!seeded) return;
+    setSnapshot((prev) => {
+      if (!prev) return seeded;
+      return {
+        ...prev,
+        user: {
+          ...prev.user,
+          avatarUrl: prev.user.avatarUrl ?? seeded.user.avatarUrl,
+          profileBannerUrl: prev.user.profileBannerUrl ?? seeded.user.profileBannerUrl,
+        },
+      };
+    });
+  }, [session]);
+
+  useEffect(() => {
+    if (!userId) {
+      setLoading(false);
+      return undefined;
+    }
+    const task = InteractionManager.runAfterInteractions(() => {
+      void refreshAll();
+    });
+    return () => task.cancel();
+  }, [userId, refreshAll]);
 
   const loadSaved = useCallback(async () => {
     if (!userId) return;
@@ -334,7 +620,7 @@ export default function ProfileScreen({
     void loadSaved();
     const timer = setInterval(() => {
       void loadSaved();
-    }, 8000);
+    }, 30000);
     return () => clearInterval(timer);
   }, [page, loadSaved]);
 
@@ -474,6 +760,59 @@ export default function ProfileScreen({
     [userId, setLang]
   );
 
+  const runSignOut = useCallback(async () => {
+    setSigningOut(true);
+    try {
+      await Promise.resolve(onSignOut());
+      setSignOutModalOpen(false);
+    } catch (e) {
+      console.warn('[profile] sign out', e);
+      Alert.alert(t('settings.signOut'), e instanceof Error ? e.message : String(e));
+    } finally {
+      setSigningOut(false);
+    }
+  }, [onSignOut, t]);
+
+  const handleAddAccountFromSettings = useCallback(async () => {
+    const device = await canAddAnotherAccountOnDevice();
+    if (!device.ok) {
+      showAccountLimitAlert(device.reason);
+      return;
+    }
+    const person = await canRegisterAnotherPersonAccount();
+    if (!person.ok) {
+      showAccountLimitAlert(person.reason);
+      return;
+    }
+    const gate = await prepareNewAccountOnDevice();
+    if (!gate.ok) {
+      showAccountLimitAlert(gate.reason);
+      return;
+    }
+    await onBeginNewAccount?.();
+    setPage('home');
+    setYouSection('drops');
+  }, [onBeginNewAccount]);
+
+  const handleDeleteAccountFromSettings = useCallback(() => {
+    if (!userId) return;
+    setDeleteAccountModalOpen(true);
+  }, [userId]);
+
+  const runDeleteAccountConfirmed = useCallback(async () => {
+    if (!userId) return;
+    setSigningOut(true);
+    try {
+      await deleteAccountApi(userId);
+      setDeleteAccountModalOpen(false);
+      await Promise.resolve(onSignOut());
+    } catch (e) {
+      Alert.alert(t('settings.deleteAccount'), e instanceof Error ? e.message : String(e));
+    } finally {
+      setSigningOut(false);
+    }
+  }, [onSignOut, t, userId]);
+
   const reloadSentMedia = useCallback(async () => {
     if (!userId) return;
     setLoadingMedia(true);
@@ -526,7 +865,13 @@ export default function ProfileScreen({
   );
 
   const patchLocalSession = useCallback(
-    async (next: { displayName?: string; avatarUrl?: string | null; bio?: string; email?: string | null }) => {
+    async (next: {
+      displayName?: string;
+      avatarUrl?: string | null;
+      profileBannerUrl?: string | null;
+      bio?: string;
+      email?: string | null;
+    }) => {
       if (!session) return;
       const stored = await loadStoredAuth();
       await saveAuthBundle({
@@ -541,6 +886,7 @@ export default function ProfileScreen({
         requiresCompletion: session.requiresCompletion,
         needsOnboarding: session.needsOnboarding,
         avatarUrl: next.avatarUrl ?? session.avatarUrl ?? null,
+        profileBannerUrl: next.profileBannerUrl ?? session.profileBannerUrl ?? null,
         gender: session.gender,
         country: session.country ?? stored.country ?? null,
       });
@@ -549,10 +895,15 @@ export default function ProfileScreen({
         displayName: next.displayName ?? session.displayName,
         email: next.email ?? session.email,
         avatarUrl: next.avatarUrl ?? session.avatarUrl ?? null,
+        profileBannerUrl: next.profileBannerUrl ?? session.profileBannerUrl ?? null,
       });
     },
     [session]
   );
+
+  useEffect(() => {
+    patchLocalSessionRef.current = patchLocalSession;
+  }, [patchLocalSession]);
 
   const onChangeAvatar = useCallback(async () => {
     if (!userId || !snapshot) return;
@@ -675,56 +1026,26 @@ export default function ProfileScreen({
         profileRelationship: snapshot.user.profileRelationship ?? '',
         profileWebsite: snapshot.user.profileWebsite ?? '',
       });
+      const nextBanner = out.profileBannerUrl ?? uploaded.publicUrl;
       setSnapshot((prev) =>
         prev
           ? {
               ...prev,
               user: {
                 ...prev.user,
-                profileBannerUrl: out.profileBannerUrl ?? uploaded.publicUrl,
+                profileBannerUrl: nextBanner,
               },
             }
           : prev
       );
+      if (session) {
+        setAuthSession({ ...session, profileBannerUrl: nextBanner });
+      }
+      await patchLocalSession({ profileBannerUrl: nextBanner });
     } catch (e) {
       Alert.alert('Cover photo', e instanceof Error ? e.message : String(e));
     }
-  }, [userId, snapshot]);
-
-  const menuRows = useMemo(
-    () =>
-      [
-        {
-          id: 'saved' as const,
-          label: t('menu.saved.label'),
-          desc: t('menu.saved.desc'),
-          squircleBg: mode === 'dark' ? 'rgba(34,158,217,0.18)' : 'rgba(34,158,217,0.12)',
-          glyph: <Bookmark size={18} color={mode === 'dark' ? '#7dd3fc' : '#075985'} strokeWidth={2} />,
-        },
-        {
-          id: 'privacy' as const,
-          label: t('menu.privacy.label'),
-          desc: t('menu.privacy.desc'),
-          squircleBg: mode === 'dark' ? 'rgba(16,185,129,0.16)' : '#d1fae5',
-          glyph: <Shield size={18} color={mode === 'dark' ? '#6ee7b7' : '#047857'} strokeWidth={2} />,
-        },
-        {
-          id: 'notifications' as const,
-          label: t('menu.notify.label'),
-          desc: t('menu.notify.desc'),
-          squircleBg: mode === 'dark' ? 'rgba(244,63,94,0.16)' : '#ffe4e6',
-          glyph: <Bell size={18} color={mode === 'dark' ? '#fda4af' : '#be123c'} strokeWidth={2} />,
-        },
-        {
-          id: 'account' as const,
-          label: t('menu.account.label'),
-          desc: t('menu.account.desc'),
-          squircleBg: mode === 'dark' ? 'rgba(124,58,237,0.2)' : '#ede9fe',
-          glyph: <KeyRound size={18} color={mode === 'dark' ? '#ddd6fe' : '#5b21b6'} strokeWidth={2} />,
-        },
-      ] as const,
-    [t, mode]
-  );
+  }, [userId, snapshot, session, patchLocalSession]);
 
   const cardShell = useMemo(
     () => [
@@ -741,7 +1062,10 @@ export default function ProfileScreen({
 
   if (!snapshot) {
     return (
-      <ScrollView style={{ flex: 1, backgroundColor: theme.bg }} contentContainerStyle={styles.wrap}>
+      <ScrollView
+        style={{ flex: 1, backgroundColor: theme.bg }}
+        contentContainerStyle={[styles.wrap, { paddingBottom: scrollBottomInset }]}
+      >
         <View style={styles.topThemeBar}>
           <Pressable
             accessibilityRole="button"
@@ -784,11 +1108,15 @@ export default function ProfileScreen({
   }
 
   if (page === 'privacyPolicy') {
-    return <PrivacyPolicyScreen onBack={() => setPage('home')} theme={theme} />;
+    return <PrivacyPolicyScreen onBack={backFromSettingsSub} theme={theme} />;
   }
 
   if (page === 'whatsNew') {
-    return <WhatsNewScreen onBack={() => setPage('home')} theme={theme} />;
+    return <WhatsNewScreen onBack={backFromSettingsSub} theme={theme} />;
+  }
+
+  if (page === 'crew') {
+    return <CrewScreen onBack={backFromSettingsSub} theme={theme} />;
   }
 
   if (page === 'edit') {
@@ -890,10 +1218,22 @@ export default function ProfileScreen({
     );
   }
 
+  if (page === 'secureChat') {
+    return <SecureChatSettingsScreen onBack={backFromSettingsSub} />;
+  }
+
+  if (page === 'appearance') {
+    return <AppearanceSettingsScreen onBack={backFromSettingsSub} />;
+  }
+
+  if (page === 'chatAppearance') {
+    return <ChatAppearanceSettingsScreen theme={theme} onBack={backFromSettingsSub} />;
+  }
+
   if (page === 'privacy') {
     return (
       <PrivacySettingsScreen
-        onBack={() => setPage('home')}
+        onBack={backFromSettingsSub}
         value={snapshot.privacy}
         savingKey={savingPrivacyKey}
         onChangeAudience={(key, value) => {
@@ -923,7 +1263,7 @@ export default function ProfileScreen({
   if (page === 'notifications') {
     return (
       <NotificationsScreen
-        onBack={() => setPage('home')}
+        onBack={backFromSettingsSub}
         value={snapshot.notifications}
         savingKey={savingNotifyKey}
         onToggle={(key, enabled) => {
@@ -944,8 +1284,10 @@ export default function ProfileScreen({
     return (
       <DevicesSessionsScreen
         onBack={() => {
-          if (Platform.OS === 'web') pushYouPath(YOU_ROOT_PATH);
-          setPage('home');
+          if (settingsSubReturnRef.current === 'home' && Platform.OS === 'web') {
+            pushYouPath(YOU_ROOT_PATH);
+          }
+          backFromSettingsSub();
         }}
         userId={userId}
         sessions={sessions}
@@ -972,7 +1314,7 @@ export default function ProfileScreen({
   if (page === 'account') {
     return (
       <AccountCenterScreen
-        onBack={() => setPage('home')}
+        onBack={backFromSettingsSub}
         email={snapshot.user.email}
         onChangeEmail={async (next) => {
           if (!userId) return;
@@ -991,7 +1333,7 @@ export default function ProfileScreen({
   if (page === 'adminContact') {
     return (
       <AdminContactScreen
-        onBack={() => setPage('home')}
+        onBack={backFromSettingsSub}
         onStartLiveChat={() => {
           onOpenAdminLiveChat();
           setPage('home');
@@ -1003,8 +1345,16 @@ export default function ProfileScreen({
     );
   }
 
+  if (page === 'callHistory') {
+    return <CallHistoryScreen onBack={backFromSettingsSub} />;
+  }
+
   if (page === 'faq') {
-    return <FaqScreen theme={theme} onBack={() => setPage('home')} />;
+    return <FaqScreen theme={theme} onBack={backFromSettingsSub} />;
+  }
+
+  if (page === 'circleGuide') {
+    return <CircleGuideScreen theme={theme} onBack={backFromSettingsSub} />;
   }
 
   if (page === 'adminModeration') {
@@ -1029,7 +1379,7 @@ export default function ProfileScreen({
     return (
       <StorageManagementScreen
         userId={userId}
-        onBack={() => setPage('home')}
+        onBack={backFromSettingsSub}
         onRemoteMediaDeleted={() => void reloadSentMedia()}
       />
     );
@@ -1039,536 +1389,289 @@ export default function ProfileScreen({
     return <CreatorStudioScreen userId={userId} theme={theme} onBack={() => setPage('home')} />;
   }
 
+  if (page === 'circleStatus') {
+    return (
+      <SettingsScreenShell title={t('pref.circleStatus.section')} onBack={backFromSettingsSub}>
+        <ScrollView
+          style={{ flex: 1 }}
+          contentContainerStyle={{ paddingHorizontal: 14, paddingTop: 8, paddingBottom: 32 }}
+          showsVerticalScrollIndicator={false}
+        >
+          <CircleAccountStatusSection
+            theme={theme}
+            accountSeed={session?.circleId ?? session?.userId ?? null}
+            trustSessionUserId={session?.userId ?? null}
+          />
+        </ScrollView>
+      </SettingsScreenShell>
+    );
+  }
+
+  if (page === 'callSettings') {
+    return (
+      <CallSettingsScreen
+        onBack={() => setPage('settings')}
+        callPrefs={callPrefs}
+        onPatch={(patch) => void persistCallPrefsPatch(patch)}
+        onOpenCallHistory={() => {
+          settingsSubReturnRef.current = 'callSettings';
+          setPage('callHistory');
+        }}
+      />
+    );
+  }
+
+  if (page === 'settings') {
+    return (
+      <>
+        <SettingsHubScreen
+          onBack={() => setPage('home')}
+          appVersion={appVersion}
+          signedIn={Boolean(userId)}
+          logoutBusy={signingOut}
+          onSignOutThisDevice={userId ? () => setSignOutModalOpen(true) : undefined}
+          onLogoutAllDevices={
+            userId
+              ? async () => {
+                  setSigningOut(true);
+                  try {
+                    await logoutAllDevices(userId);
+                    await Promise.resolve(onSignOut());
+                    setSignOutModalOpen(false);
+                  } catch (e) {
+                    Alert.alert(
+                      t('settings.signOutAllDevices'),
+                      e instanceof Error ? e.message : String(e),
+                    );
+                  } finally {
+                    setSigningOut(false);
+                  }
+                }
+              : undefined
+          }
+          powerSavingEnabled={powerSavingEnabled}
+          onTogglePowerSaving={(next) => {
+            setPowerSavingEnabled(next);
+            void savePowerSavingEnabled(next);
+          }}
+          onOpenAppLanguage={() => setAppLangModalOpen(true)}
+          onAccountCenterNavigate={() => openSettingsSub('account')}
+          onPrivacyNavigate={() => openSettingsSub('privacy')}
+          onSecureChatNavigate={() => openSettingsSub('secureChat')}
+          onNotificationsNavigate={() => openSettingsSub('notifications')}
+          onAppearanceNavigate={() => openSettingsSub('appearance')}
+          onChatAppearanceNavigate={() => openSettingsSub('chatAppearance')}
+          onCallSettingsNavigate={() => openSettingsSub('callSettings')}
+          onDataStorageNavigate={() => {
+            if (!userId) {
+              Alert.alert(t('settings.storage'), t('settings.storageSignIn'));
+              return;
+            }
+            openSettingsSub('storage');
+          }}
+          onDevicesNavigate={userId ? () => openSettingsSub('devices') : undefined}
+          onCircleGuideNavigate={() => openSettingsSub('circleGuide')}
+          onAdminContactNavigate={() => openSettingsSub('adminContact')}
+          onFaqNavigate={() => openSettingsSub('faq')}
+          onWhatsNewNavigate={() => openSettingsSub('whatsNew')}
+          onCrewNavigate={() => openSettingsSub('crew')}
+          onPrivacyPolicyNavigate={() => openSettingsSub('privacyPolicy')}
+          onCircleStatusNavigate={() => openSettingsSub('circleStatus')}
+          onAddAccount={userId && onBeginNewAccount ? () => handleAddAccountFromSettings() : undefined}
+          onDeleteAccount={userId ? handleDeleteAccountFromSettings : undefined}
+        />
+        <SignOutConfirmModal
+          visible={signOutModalOpen}
+          title={t('settings.signOutConfirmTitle')}
+          message={t('settings.signOutConfirmBody')}
+          confirmLabel={t('settings.signOutThisDevice')}
+          cancelLabel={t('settings.cancel')}
+          busy={signingOut}
+          onCancel={() => {
+            if (!signingOut) setSignOutModalOpen(false);
+          }}
+          onConfirm={() => void runSignOut()}
+        />
+        <DeleteAccountConfirmModal
+          visible={deleteAccountModalOpen}
+          busy={signingOut}
+          onClose={() => {
+            if (!signingOut) setDeleteAccountModalOpen(false);
+          }}
+          onConfirmDelete={() => void runDeleteAccountConfirmed()}
+        />
+        <AppUiLanguagePickerModal
+          visible={appLangModalOpen}
+          onClose={() => setAppLangModalOpen(false)}
+          onSelect={(lang) => void onPickAppUiLang(lang)}
+        />
+      </>
+    );
+  }
+
+  const saveEditProfile = async (body: UpdateAccountProfileBody) => {
+    if (!userId) return;
+    const out = await updateAccountProfile(userId, {
+      ...body,
+      avatarUrl: body.avatarUrl ?? snapshot.user.avatarUrl,
+      gender: snapshot.user.gender,
+    });
+    setSnapshot((prev) =>
+      prev
+        ? {
+            ...prev,
+            user: {
+              ...prev.user,
+              displayName: out.displayName,
+              bio: out.bio,
+              avatarUrl: out.avatarUrl,
+              gender: out.gender,
+              profileBannerUrl: out.profileBannerUrl ?? null,
+              profileAccent: out.profileAccent ?? null,
+              profileLocation: out.profileLocation ?? '',
+              profileLanguages: out.profileLanguages ?? '',
+              profileInterests: out.profileInterests ?? '',
+              profilePurpose: out.profilePurpose ?? '',
+              profileOccupation: out.profileOccupation ?? '',
+              profileRelationship: out.profileRelationship ?? '',
+              profileWebsite: out.profileWebsite ?? '',
+              profilePrivacy: out.profilePrivacy ?? prev.user.profilePrivacy ?? {},
+            },
+          }
+        : prev
+    );
+    await patchLocalSession({ displayName: out.displayName, bio: out.bio });
+  };
+
+  const shell = (
+    <ProfileYouShell activeSection={youSection} onSectionChange={setYouSection}>
+      <ProfileYouBody
+        section={youSection}
+        userId={userId}
+        theme={theme}
+        topBar={{
+          displayName: snapshot.user.displayName,
+          avatarUrl: youMedia.avatarUrl,
+          gender: snapshot.user.gender,
+          onBack: handleYouNavigateBack,
+          onOpenSettings: () => setPage('settings'),
+          onOpenAccountCenter: () => {
+            settingsSubReturnRef.current = 'home';
+            setPage('account');
+          },
+          onOpenConnections: userId ? () => openConnections('following') : undefined,
+          onOpenNotifications: () => {
+            settingsSubReturnRef.current = 'home';
+            setPage('notifications');
+          },
+          hasNotificationDot: Boolean(snapshot.notifications.messages || snapshot.notifications.mentions),
+          onPreviewPublicProfile:
+            userId && onOpenUserProfile ? () => onOpenUserProfile(userId) : undefined,
+          onBeginNewAccount,
+          onAccountContextChanged: () => {
+            setPage('home');
+            setYouSection('drops');
+            void refreshAll();
+          },
+        }}
+        secondaryHeader={{
+          displayName: snapshot.user.displayName,
+          circleId: snapshot.user.circleId,
+          isVerified: snapshot.user.isVerified,
+          circleStatusHealthPercent,
+          circlingCount: Math.max(0, Number(selfPublicProfile?.stats?.followingCount ?? 0)),
+          circledByCount: Math.max(0, Number(selfPublicProfile?.stats?.followersCount ?? 0)),
+          avatarUrl: youMedia.avatarUrl,
+          profileBannerUrl: youMedia.profileBannerUrl,
+          profileAccent: snapshot.user.profileAccent,
+          gender: snapshot.user.gender,
+          onChangeAvatar: () => void onChangeAvatar(),
+          onChangeCover: () => void onChangeCover(),
+          onPressCircling: userId ? () => openConnections('following') : undefined,
+          onPressCircledBy: userId ? () => openConnections('followers') : undefined,
+        }}
+        statusAccountSeed={circleStatusSeed}
+        onOpenNoteComposer={onOpenNoteComposer}
+        onOpenFriendsNotesFeed={onOpenFriendsNotesFeed}
+        onRequestSavedDrops={loadSaved}
+        edit={{
+          displayName: snapshot.user.displayName,
+          bio: snapshot.user.bio,
+          avatarUrl: snapshot.user.avatarUrl,
+          profileBannerUrl: snapshot.user.profileBannerUrl ?? '',
+          profileAccent: snapshot.user.profileAccent ?? '',
+          profileLocation: snapshot.user.profileLocation ?? '',
+          profileLanguages: snapshot.user.profileLanguages ?? '',
+          profileInterests: snapshot.user.profileInterests ?? '',
+          profilePurpose: snapshot.user.profilePurpose ?? '',
+          profileOccupation: snapshot.user.profileOccupation ?? '',
+          profileRelationship: snapshot.user.profileRelationship ?? '',
+          profileWebsite: snapshot.user.profileWebsite ?? '',
+          onSave: saveEditProfile,
+        }}
+        savedDrops={{
+          loading: savedLoading,
+          error: savedError,
+          items: savedDrops,
+          userId,
+          viewerDisplayName: snapshot.user.displayName || 'Circle user',
+          viewerAvatarUrl: snapshot.user.avatarUrl || null,
+          onToggleSave: async (postId) => {
+            if (!userId) return;
+            const saved = await toggleDropSaveApi(userId, postId);
+            if (!saved) {
+              setSavedDrops((prev) => prev.filter((p) => p.id !== postId));
+            } else {
+              setSavedDrops((prev) =>
+                prev.map((p) => (p.id === postId ? { ...p, savedByMe: true } : p))
+              );
+            }
+          },
+        }}
+      />
+    </ProfileYouShell>
+  );
+
   return (
     <>
-    <ScrollView
-      style={{ flex: 1, backgroundColor: theme.bg }}
-      contentContainerStyle={styles.wrap}
-    >
-      <View style={styles.profileHeaderEdgeToEdge}>
-        <ProfileHeader
-          displayName={snapshot.user.displayName}
-          circleId={snapshot.user.circleId}
-          email={snapshot.user.email}
-          circlingCount={Math.max(0, Number(selfPublicProfile?.stats?.followingCount ?? 0))}
-          circledByCount={Math.max(0, Number(selfPublicProfile?.stats?.followersCount ?? 0))}
-          onPressCircling={userId ? () => openConnections('following') : undefined}
-          onPressCircledBy={userId ? () => openConnections('followers') : undefined}
-          bio={snapshot.user.bio}
-          avatarUrl={snapshot.user.avatarUrl}
-          profileBannerUrl={snapshot.user.profileBannerUrl}
-          profileAccent={snapshot.user.profileAccent}
-          gender={snapshot.user.gender}
-          onEditProfile={() => setPage('edit')}
-          onChangeCover={() => void onChangeCover()}
-          onChangeAvatar={() => void onChangeAvatar()}
-          showThemeOnCover
-          themeToggleAccessibilityLabel={`${t('profile.theme')}: ${mode === 'dark' ? t('profile.themeDark') : t('profile.themeLight')}. ${t('profile.themeSub')}`}
-        />
-      </View>
-
-      <View
-        pointerEvents="none"
-        style={[styles.sectionLabelWrap, Platform.OS === 'web' && styles.sectionLabelWrapWeb]}
-      >
-        <Text style={[styles.sectionLabel, { color: theme.accent }]}>
-          {`Calls · ${t('common.comingSoon')}`}
-          <Text style={[styles.sectionLabelSup, { color: theme.accent }]}>{'\u00a9'}</Text>
-        </Text>
-      </View>
-      <View style={cardShell}>
-        {!callPrefs ? (
-          <View style={{ paddingVertical: 18, alignItems: 'center' }}>
-            <ActivityIndicator size="small" color={theme.accent} />
-          </View>
-        ) : (
-          <>
-            <Pressable
-              style={({ pressed }) => [
-                styles.menuRow,
-                { borderBottomColor: theme.borderSubtle },
-                pressed && { opacity: 0.92 },
-              ]}
-              onPress={() => {
-                Alert.alert('Who can call you', 'Voice and video calls from other people.', [
-                  { text: 'Everyone', onPress: () => void persistCallPrefsPatch({ incomingPolicy: 'everyone' }) },
-                  {
-                    text: 'Circle only',
-                    onPress: () => void persistCallPrefsPatch({ incomingPolicy: 'circles_only' }),
-                  },
-                  {
-                    text: 'Nobody',
-                    style: 'destructive',
-                    onPress: () => void persistCallPrefsPatch({ incomingPolicy: 'nobody' }),
-                  },
-                  { text: 'Cancel', style: 'cancel' },
-                ]);
-              }}
-            >
-              <Squircle backgroundColor={mode === 'dark' ? 'rgba(34,197,94,0.18)' : '#dcfce7'}>
-                <Phone size={18} color={mode === 'dark' ? '#86efac' : '#15803d'} strokeWidth={2} />
-              </Squircle>
-              <View style={styles.rowBody}>
-                <Text style={[styles.rowTitle, { color: theme.text }]}>Incoming calls</Text>
-                <Text style={[styles.rowSub, { color: theme.textMuted }]}>
-                  {callPrefs.incomingPolicy === 'everyone'
-                    ? 'Everyone on Circle'
-                    : callPrefs.incomingPolicy === 'circles_only'
-                      ? 'People you Circling or Circled By'
-                      : 'Nobody'}
-                </Text>
-              </View>
-              <ChevronRight size={18} color={theme.profileChevron} strokeWidth={2} />
-            </Pressable>
-
-            <View
-              style={[
-                styles.menuRow,
-                styles.callsSwitchRow,
-                { borderBottomColor: theme.borderSubtle },
-              ]}
-            >
-              <View style={styles.rowBody}>
-                <Text style={[styles.rowTitle, { color: theme.text }]}>Low data mode</Text>
-                <Text style={[styles.rowSub, { color: theme.textMuted }]}>Lower video quality and bitrate</Text>
-              </View>
-              <Switch
-                value={callPrefs.lowData}
-                onValueChange={(v) => void persistCallPrefsPatch({ lowData: v })}
-                trackColor={{ false: theme.borderSubtle, true: theme.accent }}
-              />
-            </View>
-
-            <View
-              style={[
-                styles.menuRow,
-                styles.callsSwitchRow,
-                { borderBottomColor: theme.borderSubtle },
-              ]}
-            >
-              <View style={styles.rowBody}>
-                <Text style={[styles.rowTitle, { color: theme.text }]}>Speaker preference</Text>
-                <Text style={[styles.rowSub, { color: theme.textMuted }]}>
-                  Prefer loudspeaker on calls (when supported)
-                </Text>
-              </View>
-              <Switch
-                value={callPrefs.autoSpeaker}
-                onValueChange={(v) => void persistCallPrefsPatch({ autoSpeaker: v })}
-                trackColor={{ false: theme.borderSubtle, true: theme.accent }}
-              />
-            </View>
-
-            <View
-              style={[
-                styles.menuRow,
-                styles.callsSwitchRow,
-                { borderBottomColor: theme.borderSubtle },
-              ]}
-            >
-              <View style={styles.rowBody}>
-                <Text style={[styles.rowTitle, { color: theme.text }]}>Camera on for video calls</Text>
-                <Text style={[styles.rowSub, { color: theme.textMuted }]}>
-                  Turn off to join video calls with the camera muted until you enable it
-                </Text>
-              </View>
-              <Switch
-                value={callPrefs.cameraDefaultOn}
-                onValueChange={(v) => void persistCallPrefsPatch({ cameraDefaultOn: v })}
-                trackColor={{ false: theme.borderSubtle, true: theme.accent }}
-              />
-            </View>
-
-            <View style={[styles.menuRow, styles.callsSwitchRow, styles.menuRowLast]}>
-              <View style={styles.rowBody}>
-                <Text style={[styles.rowTitle, { color: theme.text }]}>Call history in chat</Text>
-                <Text style={[styles.rowSub, { color: theme.textMuted }]}>
-                  System lines for missed calls and duration (both people must keep this on)
-                </Text>
-              </View>
-              <Switch
-                value={callPrefs.saveCallHistory}
-                onValueChange={(v) => void persistCallPrefsPatch({ saveCallHistory: v })}
-                trackColor={{ false: theme.borderSubtle, true: theme.accent }}
-              />
-            </View>
-          </>
-        )}
-      </View>
-
-      <View
-        pointerEvents="none"
-        style={[styles.sectionLabelWrap, Platform.OS === 'web' && styles.sectionLabelWrapWeb]}
-      >
-        <Text style={[styles.sectionLabel, { color: theme.accent }]}>
-          {`Circle Pro · ${t('common.comingSoon')}`}
-          <Text style={[styles.sectionLabelSup, { color: theme.accent }]}>{'\u00a9'}</Text>
-        </Text>
-      </View>
-      <View style={cardShell}>
-        <View style={[styles.menuRow, { borderBottomColor: theme.borderSubtle }]}>
-          <Squircle backgroundColor={mode === 'dark' ? 'rgba(234,179,8,0.2)' : '#fef3c7'}>
-            <Sparkles size={18} color={mode === 'dark' ? '#facc15' : '#b45309'} strokeWidth={2} />
-          </Squircle>
-          <View style={styles.rowBody}>
-            <Text style={[styles.rowTitle, { color: theme.text }]}>Subscription status</Text>
-            <Text style={[styles.rowSub, { color: hasCirclePro ? '#22c55e' : theme.textMuted }]}>
-              {revenueCatSupported
-                ? hasCirclePro
-                  ? 'Circle Pro active'
-                  : offeringReady
-                    ? 'Free plan'
-                    : 'Offerings not ready'
-                : 'Subscriptions available on iOS/Android builds'}
-            </Text>
-          </View>
-          {revenueCatLoading ? <ActivityIndicator color={theme.accent} /> : null}
-        </View>
-
-        <Pressable
-          style={({ pressed }) => [
-            styles.menuRow,
-            { borderBottomColor: theme.borderSubtle },
-            pressed && { opacity: 0.92 },
-          ]}
-          onPress={() => {
-            void (async () => {
-              const result = await presentPaywall();
-              if (result === 'error') Alert.alert('Circle Pro', 'Unable to open paywall right now.');
-              await refreshRevenueCat();
-            })();
-          }}
-        >
-          <Squircle backgroundColor={mode === 'dark' ? 'rgba(59,130,246,0.2)' : '#dbeafe'}>
-            <KeyRound size={18} color={mode === 'dark' ? '#93c5fd' : '#1d4ed8'} strokeWidth={2} />
-          </Squircle>
-          <View style={styles.rowBody}>
-            <Text style={[styles.rowTitle, { color: theme.text }]}>Upgrade with paywall</Text>
-            <Text style={[styles.rowSub, { color: theme.textMuted }]}>Present RevenueCat paywall for Circle Pro</Text>
-          </View>
-          <ChevronRight size={18} color={theme.profileChevron} strokeWidth={2} />
-        </Pressable>
-
-        <Pressable
-          style={({ pressed }) => [
-            styles.menuRow,
-            { borderBottomColor: theme.borderSubtle },
-            pressed && { opacity: 0.92 },
-          ]}
-          onPress={() => {
-            void (async () => {
-              try {
-                await purchaseProduct('monthly');
-                Alert.alert('Circle Pro', 'Monthly subscription purchase completed.');
-              } catch (e) {
-                Alert.alert('Circle Pro', e instanceof Error ? e.message : String(e));
-              }
-            })();
-          }}
-        >
-          <Squircle backgroundColor={mode === 'dark' ? 'rgba(16,185,129,0.2)' : '#d1fae5'}>
-            <Text style={{ color: mode === 'dark' ? '#6ee7b7' : '#047857', fontWeight: '900' }}>M</Text>
-          </Squircle>
-          <View style={styles.rowBody}>
-            <Text style={[styles.rowTitle, { color: theme.text }]}>Direct buy monthly</Text>
-            <Text style={[styles.rowSub, { color: theme.textMuted }]}>
-              Uses product id `monthly` from current offering
-            </Text>
-          </View>
-          <ChevronRight size={18} color={theme.profileChevron} strokeWidth={2} />
-        </Pressable>
-
-        <Pressable
-          style={({ pressed }) => [
-            styles.menuRow,
-            { borderBottomColor: theme.borderSubtle },
-            pressed && { opacity: 0.92 },
-          ]}
-          onPress={() => {
-            void (async () => {
-              try {
-                await restoreRevenueCat();
-                Alert.alert('Circle Pro', 'Restore completed.');
-              } catch (e) {
-                Alert.alert('Circle Pro', e instanceof Error ? e.message : String(e));
-              }
-            })();
-          }}
-        >
-          <Squircle backgroundColor={mode === 'dark' ? 'rgba(168,85,247,0.2)' : '#f3e8ff'}>
-            <Text style={{ color: mode === 'dark' ? '#d8b4fe' : '#7e22ce', fontWeight: '900' }}>R</Text>
-          </Squircle>
-          <View style={styles.rowBody}>
-            <Text style={[styles.rowTitle, { color: theme.text }]}>Restore purchases</Text>
-            <Text style={[styles.rowSub, { color: theme.textMuted }]}>Recover previous App Store / Play subscriptions</Text>
-          </View>
-          <ChevronRight size={18} color={theme.profileChevron} strokeWidth={2} />
-        </Pressable>
-
-        <Pressable
-          style={({ pressed }) => [styles.menuRow, styles.menuRowLast, pressed && { opacity: 0.92 }]}
-          onPress={() => {
-            void (async () => {
-              try {
-                await openCustomerCenter();
-              } catch (e) {
-                Alert.alert('Customer Center', e instanceof Error ? e.message : String(e));
-              } finally {
-                await refreshRevenueCat();
-              }
-            })();
-          }}
-        >
-          <Squircle backgroundColor={mode === 'dark' ? 'rgba(244,114,182,0.2)' : '#fce7f3'}>
-            <Text style={{ color: mode === 'dark' ? '#f9a8d4' : '#be185d', fontWeight: '900' }}>CC</Text>
-          </Squircle>
-          <View style={styles.rowBody}>
-            <Text style={[styles.rowTitle, { color: theme.text }]}>Manage subscription</Text>
-            <Text style={[styles.rowSub, { color: theme.textMuted }]}>
-              Open RevenueCat Customer Center to manage billing
-            </Text>
-          </View>
-          <ChevronRight size={18} color={theme.profileChevron} strokeWidth={2} />
-        </Pressable>
-      </View>
-      {revenueCatError ? <Text style={[styles.errorText, { marginTop: 8 }]}>{revenueCatError}</Text> : null}
-
-      <Text style={[styles.sectionLabel, { color: theme.accent }]}>{t('profile.yourCircle')}</Text>
-      <View style={cardShell}>
-        <Pressable
-          style={({ pressed }) => [
-            styles.menuRow,
-            { borderBottomColor: theme.borderSubtle },
-            pressed && { opacity: 0.92 },
-          ]}
-          onPress={() => setPage('creatorStudio')}
-        >
-          <Squircle backgroundColor={mode === 'dark' ? 'rgba(245,158,11,0.2)' : '#fef3c7'}>
-            <Sparkles size={18} color={mode === 'dark' ? '#fcd34d' : '#b45309'} strokeWidth={2} />
-          </Squircle>
-          <View style={styles.rowBody}>
-            <Text style={[styles.rowTitle, { color: theme.text }]}>Creator Studio</Text>
-            <Text style={[styles.rowSub, { color: theme.textMuted }]}>Apply or manage your creator circles</Text>
-          </View>
-          <ChevronRight size={18} color={theme.profileChevron} strokeWidth={2} />
-        </Pressable>
-        <Pressable
-          style={({ pressed }) => [
-            styles.menuRow,
-            { borderBottomColor: theme.borderSubtle },
-            pressed && { opacity: 0.92 },
-          ]}
-          onPress={() => openConnections('following')}
-        >
-          <Squircle backgroundColor={mode === 'dark' ? 'rgba(14,116,144,0.22)' : '#e0f2fe'}>
-            <Users size={18} color={mode === 'dark' ? '#67e8f9' : '#0e7490'} strokeWidth={2} />
-          </Squircle>
-          <View style={styles.rowBody}>
-            <Text style={[styles.rowTitle, { color: theme.text }]}>People & blocked</Text>
-            <Text style={[styles.rowSub, { color: theme.textMuted }]}>
-              {`Circling ${Math.max(0, Number(selfPublicProfile?.stats?.followingCount ?? 0))} · Circled by ${Math.max(
-                0,
-                Number(selfPublicProfile?.stats?.followersCount ?? 0)
-              )} · Blocked ${Math.max(0, Number(snapshot.privacy.blockedUsersCount ?? 0))}`}
-            </Text>
-          </View>
-          <ChevronRight size={18} color={theme.profileChevron} strokeWidth={2} />
-        </Pressable>
-        {menuRows.map((item, index) => (
-          <Pressable
-            key={item.id}
-            style={({ pressed }) => [
-              styles.menuRow,
-              { borderBottomColor: theme.borderSubtle },
-              index === menuRows.length - 1 && styles.menuRowLast,
-              pressed && { opacity: 0.92 },
-            ]}
-            onPress={() => {
-              if (item.id === 'saved') {
-                pushYouPath(SAVED_DROPS_PATH);
-                void loadSaved();
-              }
-              setPage(item.id);
-            }}
-          >
-            <Squircle backgroundColor={item.squircleBg}>{item.glyph}</Squircle>
-            <View style={styles.rowBody}>
-              <Text style={[styles.rowTitle, { color: theme.text }]}>{item.label}</Text>
-              <Text style={[styles.rowSub, { color: theme.textMuted }]}>{item.desc}</Text>
-            </View>
-            <ChevronRight size={18} color={theme.profileChevron} strokeWidth={2} />
-          </Pressable>
-        ))}
-      </View>
-
-      <AppPreferenceSections
-        theme={theme}
-        variant="profile"
-        translationLanguageLabel="English"
-        onOpenTranslationLanguagePicker={undefined}
-        onOpenAppLanguage={() => setAppLangModalOpen(true)}
-        onPrivacyNavigate={() => setPage('privacy')}
-        onNotificationsNavigate={() => setPage('notifications')}
-        onDevicesNavigate={() => {
-          if (Platform.OS === 'web') pushYouPath(YOU_DEVICES_PATH);
-          void loadSessions();
-          setPage('devices');
+      <View style={[styles.youShellWrap, desktopYouColumn && styles.wrapDesktopColumn]}>{shell}</View>
+      <SignOutConfirmModal
+        visible={signOutModalOpen}
+        title={t('settings.signOutConfirmTitle')}
+        message={t('settings.signOutConfirmBody')}
+        confirmLabel={t('settings.signOut')}
+        cancelLabel={t('settings.cancel')}
+        busy={signingOut}
+        onCancel={() => {
+          if (!signingOut) setSignOutModalOpen(false);
         }}
-        onAdminContactNavigate={() => setPage('adminContact')}
-        onFaqNavigate={() => setPage('faq')}
-        onDataStorageNavigate={() => setPage('storage')}
-        onPrivacyPolicyPress={() => setPage('privacyPolicy')}
-        privacyPolicySubtitleOverride={CIRCLE_PUBLIC_PRIVACY_POLICY_URL}
-        circleAccountStatusSeed={session?.circleId ?? session?.userId ?? null}
-        circleTrustSessionUserId={session?.userId ?? null}
-        onWhatsNewPress={() => setPage('whatsNew')}
+        onConfirm={() => void runSignOut()}
       />
-
-      {isModerator ? (
-        <>
-          <Text style={[styles.sectionLabel, { color: theme.accent }]}>Circle team</Text>
-          <View style={cardShell}>
-            {isSuperAdmin ? (
-              <Pressable
-                style={({ pressed }) => [
-                  styles.menuRow,
-                  { borderBottomColor: theme.borderSubtle },
-                  pressed && { opacity: 0.92 },
-                ]}
-                onPress={() => setPage('creatorStudioAdminReview')}
-              >
-                <Squircle backgroundColor={mode === 'dark' ? 'rgba(251,191,36,0.2)' : '#fef3c7'}>
-                  <Sparkles size={18} color={mode === 'dark' ? '#fcd34d' : '#b45309'} strokeWidth={2} />
-                </Squircle>
-                <View style={styles.rowBody}>
-                  <Text style={[styles.rowTitle, { color: theme.text }]}>Creator Studio approvals</Text>
-                  <Text style={[styles.rowSub, { color: theme.textMuted }]}>
-                    Review and approve creator applications
-                  </Text>
-                </View>
-                <ChevronRight size={18} color={theme.profileChevron} strokeWidth={2} />
-              </Pressable>
-            ) : null}
-            <Pressable
-              style={({ pressed }) => [
-                styles.menuRow,
-                { borderBottomColor: theme.borderSubtle },
-                styles.menuRowLast,
-                pressed && { opacity: 0.92 },
-              ]}
-              onPress={() => setPage('adminModeration')}
-            >
-              <Squircle backgroundColor={mode === 'dark' ? 'rgba(220,38,38,0.18)' : '#fee2e2'}>
-                <Flag size={18} color="#b91c1c" strokeWidth={2} />
-              </Squircle>
-              <View style={styles.rowBody}>
-                <Text style={[styles.rowTitle, { color: theme.text }]}>Moderation reports</Text>
-                <Text style={[styles.rowSub, { color: theme.textMuted }]}>
-                  Review and resolve moderation queue
-                </Text>
-              </View>
-              <ChevronRight size={18} color={theme.profileChevron} strokeWidth={2} />
-            </Pressable>
-          </View>
-        </>
-      ) : null}
-
-      <Text style={[styles.sectionLabel, { color: theme.accent }]}>{t('profile.storageTitle')}</Text>
-      <View style={cardShell}>
-        <Pressable
-          style={({ pressed }) => [
-            styles.menuRow,
-            { borderBottomColor: theme.borderSubtle },
-            pressed && { opacity: 0.92 },
-          ]}
-          onPress={() => setPage('storage')}
-        >
-          <Squircle backgroundColor={mode === 'dark' ? 'rgba(2,132,199,0.2)' : '#e0f2fe'}>
-            <HardDrive size={18} color={mode === 'dark' ? '#7dd3fc' : '#0369a1'} strokeWidth={2} />
-          </Squircle>
-          <View style={styles.rowBody}>
-            <Text style={[styles.rowTitle, { color: theme.text }]}>{t('profile.openStorageTools')}</Text>
-            <Text style={[styles.rowSub, { color: theme.textMuted }]}>{t('profile.openStorageToolsSub')}</Text>
-          </View>
-          <ChevronRight size={18} color={theme.profileChevron} strokeWidth={2} />
-        </Pressable>
-
-        <View style={[styles.mediaListWrap, styles.menuRowLast, { borderTopColor: theme.borderSubtle }]}>
-          <View style={styles.mediaListHeader}>
-            <Text style={[styles.mediaListTitle, { color: theme.text }]}>{t('profile.mediaSent')}</Text>
-            <View style={styles.mediaListHeaderActions}>
-              <Pressable
-                style={({ pressed }) => [styles.reloadMediaBtn, pressed && { opacity: 0.75 }]}
-                onPress={() => setPage('storage')}
-              >
-                <Text style={[styles.reloadMediaBtnText, { color: theme.accent }]}>{t('profile.allUploadTypes')}</Text>
-              </Pressable>
-              <Pressable
-                style={({ pressed }) => [styles.reloadMediaBtn, pressed && { opacity: 0.75 }]}
-                onPress={() => void reloadSentMedia()}
-                disabled={loadingMedia}
-              >
-                <Text style={[styles.reloadMediaBtnText, { color: theme.accent }]}>{t('profile.refresh')}</Text>
-              </Pressable>
-            </View>
-          </View>
-          {loadingMedia || !sentMediaFetched ? (
-            <View style={styles.mediaSentBody}>
-              <ActivityIndicator size="small" color={theme.accent} />
-              <Text style={[styles.mediaSentStatus, { color: theme.textMuted }]}>Loading…</Text>
-            </View>
-          ) : sentMediaError ? (
-            <Text style={[styles.mediaSentStatus, { color: theme.errorText }]}>{sentMediaError}</Text>
-          ) : mediaItems.length === 0 ? (
-            <Text style={[styles.mediaSentStatus, { color: theme.textMuted }]}>
-              Nothing here yet — no sent images in storage.
-            </Text>
-          ) : (
-            <FlatList
-              data={mediaItems}
-              horizontal
-              keyExtractor={(item) => item.messageId}
-              showsHorizontalScrollIndicator={false}
-              contentContainerStyle={styles.mediaFlatContent}
-              renderItem={({ item }) => (
-                <View style={styles.mediaTile}>
-                  <Image source={{ uri: item.thumbnailUrl || item.mediaUrl }} style={styles.mediaThumb} resizeMode="cover" />
-                  <Pressable
-                    style={({ pressed }) => [
-                      styles.mediaDeleteBtn,
-                      { backgroundColor: mode === 'dark' ? 'rgba(239,68,68,0.25)' : 'rgba(239,68,68,0.14)' },
-                      pressed && { opacity: 0.8 },
-                    ]}
-                    onPress={() => deleteMediaItem(item)}
-                    disabled={deletingMediaId === item.messageId}
-                  >
-                    <Trash2 size={14} color="#dc2626" />
-                  </Pressable>
-                </View>
-              )}
-            />
-          )}
-        </View>
-      </View>
-
-      <View style={styles.appVersionFooter}>
-        <Text style={[styles.appVersionMeta, { color: theme.textMuted }]}>Circle {appVersion}</Text>
-      </View>
-    </ScrollView>
-    <AppUiLanguagePickerModal
-      visible={appLangModalOpen}
-      onClose={() => setAppLangModalOpen(false)}
-      onSelect={(lang) => void onPickAppUiLang(lang)}
-    />
+      <AppUiLanguagePickerModal
+        visible={appLangModalOpen}
+        onClose={() => setAppLangModalOpen(false)}
+        onSelect={(lang) => void onPickAppUiLang(lang)}
+      />
     </>
   );
 }
 
 const styles = StyleSheet.create({
   /** Align with top safe area: no extra top padding; tab label covers “You”. */
-  wrap: { paddingTop: 0, paddingHorizontal: 14, paddingBottom: 120, gap: 6 },
+  wrap: { paddingTop: 0, paddingHorizontal: 0, gap: 0 },
+  youShellWrap: { flex: 1 },
+  youHomeBody: {
+    paddingHorizontal: 16,
+  },
+  wrapDesktopColumn: {
+    maxWidth: 560,
+    width: '100%',
+    alignSelf: 'center',
+  },
+  sectionAfterHeader: { marginTop: 16 },
   /** Cancel page horizontal padding so profile hero spans full viewport width. */
-  profileHeaderEdgeToEdge: { marginHorizontal: -14 },
+  profileHeaderEdgeToEdge: { marginHorizontal: 0, width: '100%' },
+  profileHeaderDesktop: { maxWidth: 560, alignSelf: 'center', width: '100%' },
   topThemeBar: {
     width: '100%',
     flexDirection: 'row',
@@ -1700,6 +1803,21 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: '600',
     marginHorizontal: 4,
+  },
+  signOutBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 10,
+    borderRadius: 10,
+    paddingVertical: 16,
+    marginTop: 8,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  signOutText: {
+    fontSize: 16,
+    fontWeight: '800',
+    color: '#b91c1c',
   },
   appVersionFooter: {
     marginTop: 8,

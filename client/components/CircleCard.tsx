@@ -1,5 +1,7 @@
 import { Image } from 'expo-image';
 import { Info } from 'lucide-react-native';
+import { CircleVerifiedBadge } from './circle/CircleVerifiedBadge';
+import { isCircleVerified } from '../lib/circleVerified';
 import React, { useMemo } from 'react';
 import { ActivityIndicator, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useCircleLiveSnapshot } from '../contexts/CircleLiveContext';
@@ -103,12 +105,20 @@ function themedStyles(theme: ShellTheme) {
       backgroundColor: theme.avatarFallbackBg,
     },
     discoverTextCol: { flex: 1, minWidth: 0 },
+    discoverTitleRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 5,
+      minWidth: 0,
+      flexShrink: 1,
+    },
     discoverTitle: {
       color: theme.text,
       fontSize: 17,
       fontWeight: '800',
       letterSpacing: -0.3,
       lineHeight: 22,
+      flexShrink: 1,
     },
     discoverSubtitle: {
       marginTop: 3,
@@ -304,6 +314,7 @@ export default function CircleCard({
   const watchers =
     showLiveDiscoverStats && typeof live?.previewViewers === 'number' ? live.previewViewers : 0;
 
+  const verified = isCircleVerified({ isVerified: item.isVerified });
   const subtitle = item.rulesText?.trim() || `#${item.slug} · community`;
   const ctaLabel = joining ? 'Joining…' : item.isMember ? 'Open' : 'Join & open';
   const a11yLabel = `${item.title}. ${formatCount(memberDisplay)} members. ${formatLastActivity(
@@ -331,9 +342,12 @@ export default function CircleCard({
               contentFit="cover"
             />
             <View style={styles.discoverTextCol}>
-              <Text style={styles.discoverTitle} numberOfLines={1}>
-                {item.title}
-              </Text>
+              <View style={styles.discoverTitleRow}>
+                <Text style={styles.discoverTitle} numberOfLines={1}>
+                  {item.title}
+                </Text>
+                {verified ? <CircleVerifiedBadge size={17} /> : null}
+              </View>
               <Text style={styles.discoverSubtitle} numberOfLines={1}>
                 {subtitle}
               </Text>
@@ -434,9 +448,12 @@ export default function CircleCard({
             accessibilityIgnoresInvertColors
           />
           <View style={styles.textCol}>
-            <Text style={styles.title} numberOfLines={2}>
-              {item.title}
-            </Text>
+            <View style={styles.discoverTitleRow}>
+              <Text style={styles.title} numberOfLines={2}>
+                {item.title}
+              </Text>
+              {verified ? <CircleVerifiedBadge size={16} /> : null}
+            </View>
             <Text style={styles.subtitle} numberOfLines={2}>
               {subtitle}
             </Text>

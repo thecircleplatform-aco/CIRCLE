@@ -24,7 +24,7 @@ function wantsSmallChart(query) {
 }
 
 const DEFAULT_EDDIE_AGENT_SYSTEM =
-  'You are Eddie, a natural companion for Circle communities. Sound human and conversational. Do not repeatedly introduce yourself or repeat the user name every turn. Never invent data.';
+  'You are Eddie, a natural companion for Circle communities. Sound human and conversational. Do not repeatedly introduce yourself or repeat the user name every turn. Never invent data. When users ask about the Circle team or founders, use only the official Crew roster in context (Help → Crew in the app).';
 const DEFAULT_GHOST_AGENT_SYSTEM =
   'You are Ghost, a security + moderation companion for Circle communities. Sound direct and human, not robotic. Avoid repeating your own name. Never invent data.';
 const CHART_SUFFIX_EDDIE =
@@ -61,6 +61,7 @@ function buildCircleChartBlock(snapshot, opts = {}) {
 }
 
 const { getServerEnv } = require('./envConfig');
+const { fetchCrewRosterLinesForAgent, crewPromptBlock } = require('./circleCrewDefaults');
 
 function sanitizeDeepSeekApiKey(raw) {
   if (raw == null) return '';
@@ -86,6 +87,93 @@ function parseAgentCommand(rawText) {
 
 function isAgentCommand(rawText) {
   return parseAgentCommand(rawText) != null;
+}
+
+function extractEddieNaturalQuery(rawText) {
+  const text = String(rawText || '').trim();
+  let q = text.replace(/\beddie\b/gi, ' ').replace(/\s+/g, ' ').trim();
+  q = q.replace(/^(hey|hi|yo|sup|hello|okay|ok|hiya|howdy)[,!.\s]*/i, '').trim();
+  if (!q) return text.slice(0, MAX_QUERY_CHARS) || 'Continue this thread naturally.';
+  return q.slice(0, MAX_QUERY_CHARS);
+}
+
+/** Strip bot-style openers so thread replies feel like a normal person. */
+function humanizeEddieThreadReply(raw) {
+  let s = String(raw || '').replace(/\r\n/g, '\n').trim();
+  if (!s) return s;
+  for (let i = 0; i < 3; i++) {
+    const next = s
+      .replace(
+        /^(hey|hi|hello|yo|sup|hiya|howdy|okay|ok)[,!.\s]+(\w+[,!.\s]+)?/i,
+        ''
+      )
+      .replace(/^(eddie|friend|there)[,!.\s]+/i, '')
+      .trim();
+    if (next === s) break;
+    s = next;
+  }
+  return s || String(raw).trim();
+}
+
+function fallbackThreadResponse({ query, snapshot, transcriptLines }) {
+  const tail = transcriptLines.slice(-3).join(' ');
+  if (tail.length > 0) {
+    return `Makes sense — from what people said here, I'd keep it short and ask one clear follow-up about "${String(query || 'that').slice(0, 80)}".`;
+  }
+  const scope = snapshot.circle?.title || 'this circle';
+  return `Still getting context in ${scope} — what part of "${String(query || 'this').slice(0, 60)}" do you want to dig into first?`;
+}
+
+/** Natural "hey Eddie" / "eddie what's up" — not slash commands. */
+function parseEddieNaturalMention(rawText) {
+  const text = typeof rawText === 'string' ? rawText.trim() : '';
+  if (!text || !/\beddie\b/i.test(text)) return null;
+  if (/^\s*\/(ghost|ghist|eddie)\b/i.test(text)) return null;
+  return { command: '/eddie', query: extractEddieNaturalQuery(text) };
+}
+
+/**
+ * When to invoke Eddie/Ghost after a text message.
+ * @returns {{ command: '/eddie'|'/ghost', query: string, mode: 'slash'|'coach'|'agent' } | null}
+ */
+function resolveAgentInvoke(rawText, opts = {}) {
+  if (isDiscussionOpenCommand(rawText)) return null;
+  const slash = parseAgentCommand(rawText);
+  if (slash) {
+    if (slash.command === '/eddie' && /open(?:\s+a)?\s+discussion\b/i.test(slash.query)) {
+      return null;
+    }
+    const mode =
+      slash.command === '/ghost' ? 'agent' : opts.threadParentIsEddie ? 'thread' : 'agent';
+    return { ...slash, mode };
+  }
+  const { threadParentIsEddie = false, allowNaturalMention = true } = opts;
+  const text = typeof rawText === 'string' ? rawText.trim() : '';
+  if (!text) return null;
+  /** Any reply in an Eddie comment thread gets a public Eddie follow-up (no /eddie needed). */
+  if (threadParentIsEddie) {
+    const natural = parseEddieNaturalMention(rawText);
+    return { command: '/eddie', query: natural ? natural.query : text, mode: 'thread' };
+  }
+  const natural = parseEddieNaturalMention(rawText);
+  if (!natural) return null;
+  if (allowNaturalMention) return { ...natural, mode: 'coach' };
+  return null;
+}
+
+function isEddieSenderRow(row) {
+  if (!row) return false;
+  if (String(row.sender_id || '').trim() === EDDIE_USER_ID) return true;
+  const name = String(row.display_name || row.sender_display_name || '').toLowerCase();
+  return /\beddie\b/.test(name) && !/\bghost\b/.test(name);
+}
+
+function isAgentInvoke(rawText, opts = {}) {
+  return resolveAgentInvoke(rawText, opts) != null;
+}
+
+function isDiscussionOpenCommand(rawText) {
+  return /\/eddie\s+open(?:\s+a)?\s+discussion\b/i.test(String(rawText || '').trim());
 }
 
 async function ensureAgentIdentity(chatId, senderId, senderName) {
@@ -139,6 +227,16 @@ async function fetchCoachTranscriptLines(chatId, viewerUserId) {
     if (line) lines.push(line);
   }
   return lines;
+}
+
+async function loadEddieCrewContext() {
+  try {
+    const lines = await fetchCrewRosterLinesForAgent();
+    return crewPromptBlock(lines);
+  } catch (e) {
+    console.warn('[eddie crew]', e instanceof Error ? e.message : e);
+    return crewPromptBlock([]);
+  }
 }
 
 async function fetchCircleSnapshot(chatId) {
@@ -290,7 +388,7 @@ function normalizeCoachModelText(raw) {
   return s.trim();
 }
 
-async function requestEddieCoachModel({ query, requesterName, snapshot, transcriptLines }) {
+async function requestEddieCoachModel({ query, requesterName, snapshot, transcriptLines, crewContext }) {
   const ds = getServerEnv().deepseek;
   const key = sanitizeDeepSeekApiKey(ds.apiKey);
   if (!key) return null;
@@ -303,10 +401,11 @@ async function requestEddieCoachModel({ query, requesterName, snapshot, transcri
     ? transcriptLines.join('\n')
     : '(no recent messages in this excerpt)';
   try {
+    const crew = crewContext || (await loadEddieCrewContext());
     const systemPrompt =
       'You are Eddie, a private writing and social coach for ONE person in a live chat. You only see a chronological transcript excerpt plus light metadata. Be direct and easy to scan.\n' +
       'Rules: Use plain text only (no markdown **headings**, no # titles). You may use short numbered lists (1. 2. 3.) and line breaks. Start with one clear sentence that answers the user, then add detail if needed. ' +
-      'Never invent facts or names not in the transcript. If the transcript is empty or too thin, say so and suggest one simple opener. ' +
+      'Never invent facts or names not in the transcript or the Circle Crew roster. If the transcript is empty or too thin, say so and suggest one simple opener. ' +
       'Always finish complete sentences and list items — never stop mid-word or with an open "**". ' +
       'If minors or safety are involved, prioritise age-appropriate, cautious advice. ' +
       'Do not emit CHART_JSON. Keep total reply under about 220 words unless they explicitly ask for depth.';
@@ -315,6 +414,7 @@ async function requestEddieCoachModel({ query, requesterName, snapshot, transcri
         mode: 'coach',
         requesterName,
         userQuestion: promptQuery,
+        circleCrew: crew,
         circle: snapshot.circle
           ? {
               id: snapshot.circle.id,
@@ -382,7 +482,7 @@ function fallbackCoachResponse({ query, requesterName, snapshot, transcriptLines
   return `I’m running without live AI right now, ${requesterName}, but from the latest lines in ${scope} (“${tail.slice(0, 220)}${tail.length > 220 ? '…' : ''}”), try acknowledging what they said and asking one short follow-up that moves the topic forward.`;
 }
 
-async function requestAgentModel({ command, query, requesterName, snapshot }) {
+async function requestAgentModel({ command, query, requesterName, snapshot, crewContext }) {
   const ds = getServerEnv().deepseek;
   const key = sanitizeDeepSeekApiKey(ds.apiKey);
   if (!key) return null;
@@ -394,12 +494,14 @@ async function requestAgentModel({ command, query, requesterName, snapshot }) {
     query || (command === '/eddie' ? 'Give me a useful live update and greeting.' : 'Give me security status.')
   ).slice(0, MAX_QUERY_CHARS);
   try {
+    const crew = crewContext || (await loadEddieCrewContext());
     const systemPrompt = await resolveAgentSystemPrompt(command);
     const userPrompt = JSON.stringify(
       {
         agent: command === '/ghost' ? 'ghost' : 'eddie',
         requesterName,
         command: promptQuery,
+        circleCrew: crew,
         circle: snapshot.circle
           ? {
               id: snapshot.circle.id,
@@ -466,15 +568,17 @@ async function coachEddieInChat({ chatId, requesterUserId, query }) {
   }
   const requester = await one('SELECT display_name FROM users WHERE id = ? LIMIT 1', [requesterUserId]);
   const requesterName = String(requester?.display_name || 'friend').trim() || 'friend';
-  const [snapshot, transcriptLines] = await Promise.all([
+  const [snapshot, transcriptLines, crewContext] = await Promise.all([
     fetchCircleSnapshot(chatId),
     fetchCoachTranscriptLines(chatId, requesterUserId),
+    loadEddieCrewContext(),
   ]);
   const aiText = await requestEddieCoachModel({
     query: q,
     requesterName,
     snapshot,
     transcriptLines,
+    crewContext,
   });
   const text =
     aiText ||
@@ -487,7 +591,160 @@ async function coachEddieInChat({ chatId, requesterUserId, query }) {
   return { text };
 }
 
-async function buildAndCreateReply({ chatId, requesterUserId, commandText, replyToMessageId }) {
+async function requestEddieThreadModel({ query, requesterName, snapshot, transcriptLines, crewContext }) {
+  const ds = getServerEnv().deepseek;
+  const key = sanitizeDeepSeekApiKey(ds.apiKey);
+  if (!key) return null;
+
+  const model = ds.companionModel;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), ds.timeoutMs);
+  const transcriptBlock = transcriptLines.length
+    ? transcriptLines.join('\n')
+    : '(thread just started)';
+  try {
+    const crew = crewContext || (await loadEddieCrewContext());
+    const systemPrompt =
+      'You are Eddie in a public comment thread under one of your posts. Reply like a real person in chat: warm, direct, and specific. ' +
+      'Never open with "Hey", "Hi", "Hello", or the user\'s name. Do not introduce yourself. No markdown. 1-4 short sentences unless they asked for detail.';
+    const userPrompt = JSON.stringify(
+      {
+        mode: 'thread_comment',
+        requesterName,
+        userMessage: query.slice(0, MAX_COACH_QUERY_CHARS),
+        circleCrew: crew,
+        circle: snapshot.circle
+          ? { title: snapshot.circle.title, memberCount: snapshot.memberCount }
+          : null,
+        threadTranscript: transcriptBlock,
+        outputRules: [
+          'Answer the latest message directly',
+          'No greeting lines or "Hey {name}"',
+          'Sound like a teammate, not a bot',
+          'If unsure, ask one short clarifying question',
+        ],
+      },
+      null,
+      2
+    );
+    const res = await fetch('https://api.deepseek.com/v1/chat/completions', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${key}`,
+      },
+      signal: controller.signal,
+      body: JSON.stringify({
+        model,
+        temperature: 0.55,
+        max_tokens: 500,
+        messages: [
+          { role: 'system', content: systemPrompt },
+          { role: 'user', content: userPrompt },
+        ],
+      }),
+    });
+    if (!res.ok) return null;
+    const data = await res.json();
+    const out = data?.choices?.[0]?.message?.content;
+    if (typeof out !== 'string') return null;
+    return humanizeEddieThreadReply(normalizeCoachModelText(out)) || null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Public reply in a Telegram-style Eddie comment thread (visible to everyone in the thread). */
+async function createEddieThreadReply({ chatId, requesterUserId, query, replyToMessageId }) {
+  const q = typeof query === 'string' ? query.trim() : '';
+  if (!q) return null;
+  await ensureAgentIdentity(chatId, EDDIE_USER_ID, EDDIE_NAME);
+  const requester = await one('SELECT display_name FROM users WHERE id = ? LIMIT 1', [requesterUserId]);
+  const requesterName = String(requester?.display_name || 'friend').trim() || 'friend';
+  const [snapshot, transcriptLines, crewContext] = await Promise.all([
+    fetchCircleSnapshot(chatId),
+    fetchCoachTranscriptLines(chatId, requesterUserId),
+    loadEddieCrewContext(),
+  ]);
+  const aiText = await requestEddieThreadModel({
+    query: q,
+    requesterName,
+    snapshot,
+    transcriptLines,
+    crewContext,
+  });
+  let text =
+    aiText ||
+    humanizeEddieThreadReply(
+      fallbackThreadResponse({
+        query: q,
+        snapshot,
+        transcriptLines,
+      })
+    ) ||
+    humanizeEddieThreadReply(
+      fallbackCoachResponse({
+        query: q,
+        requesterName,
+        snapshot,
+        transcriptLines,
+      })
+    );
+  text = String(text || '').trim();
+  if (!text) return null;
+  return messageService.createMessage({
+    chatId,
+    senderId: EDDIE_USER_ID,
+    body: {
+      type: 'text',
+      text,
+      clientUploadId: `eddie-thread-${crypto.randomUUID()}`,
+      ...(replyToMessageId
+        ? { threadAnchorMessageId: replyToMessageId, replyToMessageId }
+        : {}),
+    },
+  });
+}
+
+async function createEddieCoachReply({
+  chatId,
+  requesterUserId,
+  query,
+  replyToMessageId,
+  publicThreadReply = false,
+}) {
+  const q = typeof query === 'string' ? query.trim() : '';
+  if (!q) return null;
+  const out = await coachEddieInChat({ chatId, requesterUserId, query: q });
+  const text = typeof out.text === 'string' ? out.text.trim() : '';
+  if (!text) return null;
+  await ensureAgentIdentity(chatId, EDDIE_USER_ID, EDDIE_NAME);
+  return messageService.createMessage({
+    chatId,
+    senderId: EDDIE_USER_ID,
+    body: {
+      type: 'text',
+      text,
+      clientUploadId: `eddie-coach-${crypto.randomUUID()}`,
+      ...(replyToMessageId
+        ? publicThreadReply
+          ? { threadAnchorMessageId: replyToMessageId, replyToMessageId }
+          : { replyToMessageId }
+        : {}),
+      ...(publicThreadReply ? {} : { ghostRequesterId: requesterUserId }),
+    },
+  });
+}
+
+async function buildAndCreateReply({
+  chatId,
+  requesterUserId,
+  commandText,
+  replyToMessageId,
+  publicThreadReply = false,
+}) {
   const parsed = parseAgentCommand(commandText);
   if (parsed == null) return null;
   const isGhost = parsed.command === '/ghost';
@@ -497,7 +754,10 @@ async function buildAndCreateReply({ chatId, requesterUserId, commandText, reply
 
   const requester = await one('SELECT display_name FROM users WHERE id = ? LIMIT 1', [requesterUserId]);
   const requesterName = String(requester?.display_name || 'friend').trim() || 'friend';
-  const snapshot = await fetchCircleSnapshot(chatId);
+  const [snapshot, crewContext] = await Promise.all([
+    fetchCircleSnapshot(chatId),
+    loadEddieCrewContext(),
+  ]);
   const reportId = isGhost
     ? await maybeCreateGhostReport({ requesterUserId, chatId, query: parsed.query })
     : null;
@@ -506,6 +766,7 @@ async function buildAndCreateReply({ chatId, requesterUserId, commandText, reply
     query: parsed.query,
     requesterName,
     snapshot,
+    crewContext,
   });
   let text =
     aiText ||
@@ -532,8 +793,81 @@ async function buildAndCreateReply({ chatId, requesterUserId, commandText, reply
       type: 'text',
       text,
       clientUploadId: `${isGhost ? 'ghost' : 'eddie'}-${crypto.randomUUID()}`,
-      ...(replyToMessageId ? { replyToMessageId } : {}),
-      ghostRequesterId: requesterUserId,
+      ...(replyToMessageId
+        ? publicThreadReply
+          ? { threadAnchorMessageId: replyToMessageId, replyToMessageId }
+          : { replyToMessageId }
+        : {}),
+      ...(publicThreadReply ? {} : { ghostRequesterId: requesterUserId }),
+    },
+  });
+}
+
+async function resolveDiscussionRootMessageId({ chatId, text, quoteMessageId, threadAnchorMessageId }) {
+  const raw = String(text || '').trim();
+  if (!/\/eddie\s+open(?:\s+a)?\s+discussion\b/i.test(raw)) return null;
+  const dm = await one('SELECT chat_id FROM private_chats WHERE chat_id = ? LIMIT 1', [chatId]);
+  if (dm) return null;
+  const rootId = String(quoteMessageId || threadAnchorMessageId || '').trim();
+  if (!rootId) return null;
+  const row = await one(
+    `SELECT sender_id FROM messages WHERE id = ? AND chat_id = ? AND deleted_at IS NULL LIMIT 1`,
+    [rootId, chatId]
+  );
+  if (!row) return null;
+  const sid = String(row.sender_id || '').trim();
+  if (!sid || sid === EDDIE_USER_ID || sid === GHOST_USER_ID) return null;
+  return { rootMessageId: rootId };
+}
+
+async function tryStartDiscussionPollFromUserCommand({
+  chatId,
+  requesterUserId,
+  text,
+  quoteMessageId,
+  threadAnchorMessageId,
+}) {
+  const rootSpec = await resolveDiscussionRootMessageId({
+    chatId,
+    text,
+    quoteMessageId,
+    threadAnchorMessageId,
+  });
+  if (!rootSpec) return null;
+  const { rootMessageId } = rootSpec;
+
+  await ensureAgentIdentity(chatId, EDDIE_USER_ID, EDDIE_NAME);
+  const opened = await messageService.openDiscussionSession({
+    chatId,
+    rootMessageId,
+    requesterUserId,
+  });
+  return seedDiscussionThreadWelcome({
+    chatId,
+    rootMessageId,
+    endsAt: opened.endsAt,
+    timeLeftLabel: opened.timeLeftLabel,
+  });
+}
+
+async function seedDiscussionThreadWelcome({ chatId, rootMessageId, endsAt, timeLeftLabel }) {
+  await ensureAgentIdentity(chatId, EDDIE_USER_ID, EDDIE_NAME);
+  const left =
+    typeof timeLeftLabel === 'string' && timeLeftLabel.trim()
+      ? timeLeftLabel.trim()
+      : messageService.formatDiscussionTimeLeft(endsAt);
+  const text = left
+    ? `Timed side discussion is open (${left}). Reply here about the earlier message — auto-closes when time is up, or the host can end early. Optional: what’s the one thing we should settle in this thread?`
+    : 'Timed side discussion is open. Reply here about the earlier message — it closes automatically after a few hours, or when the host ends it.';
+  return messageService.createMessage({
+    chatId,
+    senderId: EDDIE_USER_ID,
+    body: {
+      type: 'text',
+      text,
+      clientUploadId: `eddie-discussion-seed-${crypto.randomUUID()}`,
+      threadAnchorMessageId: rootMessageId,
+      replyToMessageId: rootMessageId,
     },
   });
 }
@@ -542,7 +876,16 @@ module.exports = {
   EDDIE_USER_ID,
   GHOST_USER_ID,
   isAgentCommand,
+  isAgentInvoke,
+  isDiscussionOpenCommand,
+  isEddieSenderRow,
   parseAgentCommand,
+  parseEddieNaturalMention,
+  resolveAgentInvoke,
   buildAndCreateReply,
+  createEddieCoachReply,
+  createEddieThreadReply,
   coachEddieInChat,
+  tryStartDiscussionPollFromUserCommand,
+  seedDiscussionThreadWelcome,
 };

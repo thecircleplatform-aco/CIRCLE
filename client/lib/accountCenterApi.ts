@@ -7,6 +7,60 @@ import type { DropPost } from './dropsApi';
 
 export type AudienceValue = 'everyone' | 'followers' | 'nobody';
 
+/** Instant You-tab shell from cached auth while `/account/center` loads. */
+export function accountCenterSnapshotFromSession(session: {
+  userId: string;
+  displayName?: string | null;
+  chatId?: string | null;
+  circleId?: string | null;
+  email?: string | null;
+  isVerified?: boolean;
+  avatarUrl?: string | null;
+  bio?: string | null;
+  gender?: string | null;
+  profileBannerUrl?: string | null;
+} | null | undefined): AccountCenterSnapshot | null {
+  const userId = session?.userId?.trim();
+  if (!userId) return null;
+  const gender = normalizeUserGender(session?.gender);
+  return {
+    user: {
+      userId,
+      displayName: session?.displayName?.trim() || 'Circle user',
+      circleId: session?.circleId?.trim() || null,
+      email: session?.email?.trim() || null,
+      isVerified: Boolean(session?.isVerified),
+      avatarUrl: session?.avatarUrl?.trim() || null,
+      bio: session?.bio?.trim() || '',
+      gender,
+      profileBannerUrl: session?.profileBannerUrl?.trim() || null,
+      profileAccent: null,
+      profileLocation: '',
+      profileLanguages: '',
+      profileInterests: '',
+      profilePurpose: '',
+      profileOccupation: '',
+      profileRelationship: '',
+      profileWebsite: '',
+      profilePrivacy: {},
+    },
+    privacy: {
+      whoCanMessage: 'everyone',
+      whoCanInvite: 'everyone',
+      profileVisibility: 'everyone',
+      readReceipts: true,
+      blockedUsersCount: 0,
+    },
+    notifications: {
+      messages: true,
+      circleActivity: true,
+      voiceRoomReminders: true,
+      mentions: true,
+      emailNotifications: false,
+    },
+  };
+}
+
 export type AccountCenterSnapshot = {
   user: {
     userId: string;

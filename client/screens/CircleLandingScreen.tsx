@@ -392,9 +392,7 @@ const styles = StyleSheet.create({
     letterSpacing: 0.8,
     textTransform: 'uppercase',
     marginRight: 8,
-    textShadowColor: 'rgba(0,0,0,0.35)',
-    textShadowOffset: { width: 0, height: 1 },
-    textShadowRadius: 4,
+    textShadow: '0 1px 4px rgba(0,0,0,0.35)',
   },
   sheet: {
     borderTopLeftRadius: 24,

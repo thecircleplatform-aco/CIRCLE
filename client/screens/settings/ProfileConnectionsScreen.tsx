@@ -14,6 +14,9 @@ import {
 } from 'react-native';
 import { useAppUiLocale } from '../../contexts/AppUiLocaleContext';
 import { useShellTheme } from '../../contexts/ShellThemeContext';
+import { SegmentTabs } from '../../components/SegmentTabs';
+import PremiumSurface from '../../components/premium/PremiumSurface';
+import { profileSpace } from '../../lib/premium/profileTokens';
 import { humanizeCircleFetchError } from '../../lib/circleNetworkError';
 import {
   fetchMyBlockedUsersApi,
@@ -22,6 +25,7 @@ import {
   type ProfileFollowUser,
 } from '../../lib/circleSpacesApi';
 import { avatarStyleForGender } from '../../lib/userGender';
+import { explorePageBackground } from '../../components/profile/youPageColors';
 
 export type ProfileConnectionsSegment = 'following' | 'followers' | 'blocked';
 
@@ -41,6 +45,7 @@ export default function ProfileConnectionsScreen({
   const { t } = useAppUiLocale();
   const { mode, theme } = useShellTheme();
   const dark = mode === 'dark';
+  const pageCanvas = explorePageBackground(mode);
   const [segment, setSegment] = useState<ProfileConnectionsSegment>(initialSegment);
   const [rows, setRows] = useState<ProfileFollowUser[]>([]);
   const [loading, setLoading] = useState(true);
@@ -111,11 +116,18 @@ export default function ProfileConnectionsScreen({
         ]);
       };
 
-      const avatarBlock = item.avatarUrl?.trim() ? (
-        <Image source={{ uri: item.avatarUrl.trim() }} style={styles.avatarImg} />
-      ) : (
-        <View style={[styles.avatarFallback, { backgroundColor: fb.bg || theme.borderSubtle }]}>
-          <Text style={[styles.avatarGlyph, { color: fb.fg || theme.text }]}>{fb.glyph}</Text>
+      const avatarBlock = (
+        <View style={styles.avatarWrap}>
+          {item.avatarUrl?.trim() ? (
+            <Image source={{ uri: item.avatarUrl.trim() }} style={styles.avatarImg} />
+          ) : (
+            <View style={[styles.avatarFallback, { backgroundColor: fb.bg || theme.borderSubtle }]}>
+              <Text style={[styles.avatarGlyph, { color: fb.fg || theme.text }]}>{fb.glyph}</Text>
+            </View>
+          )}
+          {segment !== 'blocked' ? (
+            <View style={[styles.presenceDot, { borderColor: theme.surface, backgroundColor: theme.accent }]} />
+          ) : null}
         </View>
       );
       const textBlock = (
@@ -131,55 +143,59 @@ export default function ProfileConnectionsScreen({
 
       if (segment === 'blocked') {
         return (
-          <View
-            style={[
-              styles.row,
-              { borderBottomColor: theme.borderSubtle, backgroundColor: theme.surface },
-            ]}
-          >
-            <Pressable
-              onPress={openProfile}
-              accessibilityRole="button"
-              accessibilityLabel={`${item.displayName} profile`}
-              style={({ pressed }) => [styles.rowMain, pressed && { opacity: 0.88 }]}
+          <PremiumSurface style={styles.cardRow} padded={false}>
+            <View
+              style={[
+                styles.row,
+                { borderBottomColor: 'transparent', backgroundColor: 'transparent' },
+              ]}
             >
-              {avatarBlock}
-              {textBlock}
-            </Pressable>
-            <Pressable
-              onPress={askUnblock}
-              style={({ pressed }) => [styles.unblockBtn, pressed && { opacity: 0.75 }]}
-              accessibilityRole="button"
-              accessibilityLabel={t('connections.unblock')}
-            >
-              <Text style={[styles.unblockBtnText, { color: theme.accent }]}>{t('connections.unblock')}</Text>
-            </Pressable>
-          </View>
+              <Pressable
+                onPress={openProfile}
+                accessibilityRole="button"
+                accessibilityLabel={`${item.displayName} profile`}
+                style={({ pressed }) => [styles.rowMain, pressed && { opacity: 0.88 }]}
+              >
+                {avatarBlock}
+                {textBlock}
+              </Pressable>
+              <Pressable
+                onPress={askUnblock}
+                style={({ pressed }) => [styles.unblockBtn, pressed && { opacity: 0.75 }]}
+                accessibilityRole="button"
+                accessibilityLabel={t('connections.unblock')}
+              >
+                <Text style={[styles.unblockBtnText, { color: theme.accent }]}>{t('connections.unblock')}</Text>
+              </Pressable>
+            </View>
+          </PremiumSurface>
         );
       }
 
       return (
-        <Pressable
-          onPress={openProfile}
-          accessibilityRole="button"
-          accessibilityLabel={`${item.displayName} profile`}
-          style={({ pressed }) => [
-            styles.row,
-            { borderBottomColor: theme.borderSubtle, backgroundColor: theme.surface },
-            pressed && { opacity: 0.88 },
-          ]}
-        >
-          {avatarBlock}
-          {textBlock}
-          <ChevronRight size={20} color={theme.textMuted} strokeWidth={2} />
-        </Pressable>
+        <PremiumSurface style={styles.cardRow} padded={false}>
+          <Pressable
+            onPress={openProfile}
+            accessibilityRole="button"
+            accessibilityLabel={`${item.displayName} profile`}
+            style={({ pressed }) => [
+              styles.row,
+              { borderBottomColor: 'transparent', backgroundColor: 'transparent' },
+              pressed && { opacity: 0.88 },
+            ]}
+          >
+            {avatarBlock}
+            {textBlock}
+            <ChevronRight size={20} color={theme.textMuted} strokeWidth={2} />
+          </Pressable>
+        </PremiumSurface>
       );
     },
     [load, onOpenUserProfile, segment, t, theme, userId]
   );
 
   return (
-    <View style={[styles.root, { backgroundColor: theme.bg }]}>
+    <View style={[styles.root, { backgroundColor: pageCanvas }]}>
       <StatusBar style={dark ? 'light' : 'dark'} />
       <View style={[styles.topBar, { backgroundColor: theme.surface, borderBottomColor: theme.border }]}>
         <Pressable style={({ pressed }) => [styles.iconBtn, pressed && { opacity: 0.7 }]} onPress={onBack}>
@@ -189,37 +205,17 @@ export default function ProfileConnectionsScreen({
         <View style={styles.spacer} />
       </View>
 
-      <View style={[styles.tabs, { backgroundColor: theme.surface, borderBottomColor: theme.border }]}>
-        {(
-          [
-            { id: 'following' as const, label: 'Circling' },
-            { id: 'followers' as const, label: 'Circled by' },
-            { id: 'blocked' as const, label: 'Blocked' },
-          ] as const
-        ).map((tab) => (
-          <Pressable
-            key={tab.id}
-            onPress={() => setSegment(tab.id)}
-            style={({ pressed }) => [
-              styles.tab,
-              {
-                backgroundColor: segment === tab.id ? theme.accentSoft : 'transparent',
-                borderColor: segment === tab.id ? theme.accent : theme.borderSubtle,
-              },
-              pressed && { opacity: 0.9 },
-            ]}
-          >
-            <Text
-              style={[
-                styles.tabText,
-                { color: segment === tab.id ? theme.accent : theme.textMuted },
-              ]}
-              numberOfLines={1}
-            >
-              {tab.label}
-            </Text>
-          </Pressable>
-        ))}
+      <View style={styles.pillTabsWrap}>
+        <SegmentTabs<ProfileConnectionsSegment>
+          variant="brand"
+          value={segment}
+          onChange={setSegment}
+          options={[
+            { key: 'following', label: 'Circling' },
+            { key: 'followers', label: 'Circled by' },
+            { key: 'blocked', label: 'Blocked' },
+          ]}
+        />
       </View>
 
       <Text style={[styles.sectionHint, { color: theme.textMuted }]}>{title}</Text>
@@ -264,22 +260,13 @@ const styles = StyleSheet.create({
   iconBtn: { padding: 8 },
   title: { flex: 1, textAlign: 'center', fontSize: 17, fontWeight: '700' },
   spacer: { width: 38 },
-  tabs: {
-    flexDirection: 'row',
-    gap: 8,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    borderBottomWidth: StyleSheet.hairlineWidth,
+  pillTabsWrap: {
+    paddingHorizontal: profileSpace.lg,
+    paddingVertical: profileSpace.sm,
+    alignSelf: 'center',
+    width: '100%',
+    maxWidth: 420,
   },
-  tab: {
-    flex: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingVertical: 8,
-    borderRadius: 10,
-    borderWidth: StyleSheet.hairlineWidth,
-  },
-  tabText: { fontSize: 12, fontWeight: '700' },
   sectionHint: {
     fontSize: 12,
     fontWeight: '600',
@@ -288,7 +275,8 @@ const styles = StyleSheet.create({
     paddingBottom: 6,
   },
   list: { flex: 1 },
-  listContent: { paddingBottom: 24 },
+  listContent: { paddingBottom: 24, paddingHorizontal: profileSpace.md, gap: profileSpace.sm },
+  cardRow: { marginBottom: 0 },
   row: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -298,6 +286,17 @@ const styles = StyleSheet.create({
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
   avatarImg: { width: 44, height: 44, borderRadius: 22 },
+  avatarWrap: { position: 'relative' },
+  presenceDot: {
+    position: 'absolute',
+    right: 0,
+    bottom: 0,
+    width: 12,
+    height: 12,
+    borderRadius: 6,
+    borderWidth: 2,
+    opacity: 0.85,
+  },
   avatarFallback: {
     width: 44,
     height: 44,

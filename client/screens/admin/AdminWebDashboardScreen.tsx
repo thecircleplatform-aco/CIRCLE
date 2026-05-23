@@ -101,6 +101,7 @@ import {
   type UserAdminRow,
 } from '../../lib/adminApi';
 import { pickWebImageFile, uploadWebImageFileToR2 } from '../../lib/cmsImageUpload';
+import { resolveCircleAvatarUrl } from '../../lib/circleAvatarUrl';
 import { DEFAULT_WEB_BLOG_CATEGORY, DEFAULT_WEB_DOWNLOAD_LINKS, DEFAULT_WEB_PRICING_PLANS } from './web/adminWebDefaults';
 import AdminWebAgentsScreen from './web/AdminWebAgentsScreen';
 import AdminWebFaqScreen from './web/AdminWebFaqScreen';
@@ -109,6 +110,8 @@ import AdminWebPostsListScreen from './web/AdminWebPostsListScreen';
 import AdminWebPricingScreen from './web/AdminWebPricingScreen';
 import AdminWebReleaseScreen from './web/AdminWebReleaseScreen';
 import AdminWebTeamScreen from './web/AdminWebTeamScreen';
+import AdminPrivateCircleUpgradesPanel from './AdminPrivateCircleUpgradesPanel';
+import CircleAdminRegistryPanel from './CircleAdminRegistryPanel';
 
 type Props = {
   darkMode?: boolean;
@@ -536,7 +539,7 @@ export default function AdminWebDashboardScreen({
 }: Props) {
   const colors = useMemo(
     () => ({
-      bg: '#f4f7fb',
+      bg: '#ffffff',
       card: '#ffffff',
       cardSoft: '#f8fafc',
       text: '#0f172a',
@@ -603,6 +606,8 @@ export default function AdminWebDashboardScreen({
   const [circleAdminBadgeLabel, setCircleAdminBadgeLabel] = useState('Circle Admin');
   const [circleBoundAdmins, setCircleBoundAdmins] = useState<CircleBoundAdmin[]>([]);
   const [circleAdminCandidates, setCircleAdminCandidates] = useState<CircleAdminCandidate[]>([]);
+  const [circleIconUrlDraft, setCircleIconUrlDraft] = useState('');
+  const [circleIconUploadBusy, setCircleIconUploadBusy] = useState(false);
   const [reportStatusFilter, setReportStatusFilter] = useState<'all' | 'pending' | 'resolved' | 'rejected'>('all');
   const [reportSortDir, setReportSortDir] = useState<SortDir>('desc');
   const [userStatusFilter, setUserStatusFilter] = useState<'all' | 'active' | 'suspended'>('all');
@@ -1207,6 +1212,37 @@ export default function AdminWebDashboardScreen({
     () => visibleCircles.find((c) => c.id === selectedCircleId) || null,
     [visibleCircles, selectedCircleId]
   );
+
+  useEffect(() => {
+    setCircleIconUrlDraft(selectedCircle?.icon_url?.trim() || '');
+  }, [selectedCircle?.icon_url, selectedCircle?.id]);
+
+  const handleCircleIconUpload = useCallback(async () => {
+    if (!sessionUserId || !selectedCircle) return;
+    if (Platform.OS !== 'web') {
+      Alert.alert('Web only', 'Upload a circle photo from the browser admin, or paste an image URL below.');
+      return;
+    }
+    let file: File | null = null;
+    try {
+      file = await pickWebImageFile();
+    } catch {
+      return;
+    }
+    if (!file) return;
+    setCircleIconUploadBusy(true);
+    try {
+      const publicUrl = await uploadWebImageFileToR2(file);
+      setCircleIconUrlDraft(publicUrl);
+      await updateAdminCircle(sessionUserId, selectedCircle.id, { iconUrl: publicUrl });
+      await loadCircles();
+    } catch (e) {
+      Alert.alert('Upload failed', e instanceof Error ? e.message : String(e));
+    } finally {
+      setCircleIconUploadBusy(false);
+    }
+  }, [loadCircles, selectedCircle, sessionUserId]);
+
   const userStats = useMemo(() => {
     const all = users;
     const admins = all.filter((u) => (u.roles || []).includes('admin')).length;
@@ -2131,6 +2167,7 @@ export default function AdminWebDashboardScreen({
           <View style={styles.stack}>
             {!isCircleDetailPage ? (
               <>
+                <AdminPrivateCircleUpgradesPanel darkMode={darkMode} />
                 <Text style={[styles.panelLabel, { color: colors.muted }]}>Circle directory</Text>
                 <View style={[styles.quickActionBar, { backgroundColor: colors.card, borderColor: colors.border }]}>
                   <View style={styles.searchRow}>
@@ -2217,8 +2254,57 @@ export default function AdminWebDashboardScreen({
                   </View>
                 </View>
                 <Text style={[styles.small, styles.listMeta, { color: colors.muted }]}>
-                  Dedicated page for assigning circle admins from normal users.
+                  Assign circle admins, and set the circle profile photo (icon) shown in Explore.
                 </Text>
+                <View style={[styles.quickActionBar, { backgroundColor: colors.cardSoft, borderColor: colors.border, marginTop: 10 }]}>
+                  <View style={styles.inlineRow}>
+                    <Image
+                      source={{
+                        uri: resolveCircleAvatarUrl({
+                          iconUrl: circleIconUrlDraft || selectedCircle.icon_url,
+                          title: selectedCircle.title,
+                          slug: selectedCircle.slug || selectedCircle.id,
+                        }),
+                      }}
+                      style={[styles.avatarSm, { width: 56, height: 56, borderRadius: 28 }] as ImageStyle}
+                    />
+                    <View style={{ flex: 1, gap: 8 }}>
+                      <Text style={[styles.small, { color: colors.muted }]}>Circle profile photo</Text>
+                      <TextInput
+                        placeholder="Icon image URL"
+                        placeholderTextColor={colors.muted}
+                        value={circleIconUrlDraft}
+                        onChangeText={setCircleIconUrlDraft}
+                        style={[styles.input, { color: colors.text, backgroundColor: colors.card, borderColor: colors.border }]}
+                      />
+                      <View style={[styles.actionsWrap, { marginTop: 0 }]}>
+                        {sessionUserId ? (
+                          <Pressable
+                            style={[styles.smallAction, { backgroundColor: colors.accent }]}
+                            onPress={() =>
+                              void withRefresh(async () => {
+                                await updateAdminCircle(sessionUserId, selectedCircle.id, {
+                                  iconUrl: circleIconUrlDraft.trim() || null,
+                                });
+                              })
+                            }
+                          >
+                            <Text style={styles.actionText}>Save icon URL</Text>
+                          </Pressable>
+                        ) : null}
+                        {Platform.OS === 'web' ? (
+                          <Pressable
+                            style={[styles.smallAction, { backgroundColor: colors.neutralBtn, opacity: circleIconUploadBusy ? 0.6 : 1 }]}
+                            disabled={circleIconUploadBusy}
+                            onPress={() => void handleCircleIconUpload()}
+                          >
+                            <Text style={styles.actionText}>{circleIconUploadBusy ? 'Uploading…' : 'Upload image'}</Text>
+                          </Pressable>
+                        ) : null}
+                      </View>
+                    </View>
+                  </View>
+                </View>
                 {isCircleDetailPage ? (
                   <Pressable
                     style={[styles.smallAction, { backgroundColor: colors.neutralBtn, alignSelf: 'flex-start', marginTop: 8 }]}
@@ -2229,6 +2315,14 @@ export default function AdminWebDashboardScreen({
                   >
                     <Text style={styles.actionText}>Back to circles table</Text>
                   </Pressable>
+                ) : null}
+                {sessionUserId && selectedCircle ? (
+                  <CircleAdminRegistryPanel
+                    sessionUserId={sessionUserId}
+                    circleId={selectedCircle.id}
+                    colors={colors}
+                    onSaved={() => void loadCircles()}
+                  />
                 ) : null}
                 <View style={[styles.quickActionBar, { backgroundColor: colors.cardSoft, borderColor: colors.border }]}>
                   <TextInput

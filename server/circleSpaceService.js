@@ -2,6 +2,7 @@ const crypto = require('crypto');
 const { one, many, q } = require('./db');
 const messageService = require('./messageService');
 const dmPrefsService = require('./dmPrefsService');
+const { buildDiscoverCircleSeeds, allDiscoverSlugs } = require('./data/exploreNetworkCatalog');
 
 async function seedCircles() {
   await messageService.ensureDefaultChat();
@@ -18,12 +19,7 @@ async function seedCircles() {
   );
 
   /** Default discoverable circles (topic rooms). Keep in sync with prune below. */
-  const seeds = [
-    { id: 'hatchcore', slug: 'hatchcore', title: 'Hatchcore', sortOrder: 1 },
-    { id: 'aco', slug: 'aco', title: 'ACO', sortOrder: 2 },
-    { id: 'splshpro', slug: 'splshpro', title: 'SplshPro', sortOrder: 3 },
-    { id: 'friends', slug: 'friends', title: 'Friends', sortOrder: 4 },
-  ];
+  const seeds = buildDiscoverCircleSeeds();
 
   for (const s of seeds) {
     const chatId = `circle-${s.id}`;
@@ -33,14 +29,15 @@ async function seedCircles() {
       [chatId, s.title, now]
     );
     await q(
-      `INSERT INTO circles (id, slug, title, chat_id, sort_order, member_count, created_at)
-       VALUES (?, ?, ?, ?, ?, 0, ?)
+      `INSERT INTO circles (id, slug, title, chat_id, sort_order, icon_url, banner_url, rules_text, member_count, created_at)
+       VALUES (?, ?, ?, ?, ?, NULL, NULL, ?, 0, ?)
        ON CONFLICT (id) DO UPDATE SET
         slug = EXCLUDED.slug,
         title = EXCLUDED.title,
         chat_id = EXCLUDED.chat_id,
-        sort_order = EXCLUDED.sort_order`,
-      [s.id, s.slug, s.title, chatId, s.sortOrder, now]
+        sort_order = EXCLUDED.sort_order,
+        rules_text = COALESCE(EXCLUDED.rules_text, circles.rules_text)`,
+      [s.id, s.slug, s.title, chatId, s.sortOrder, s.rulesText || null, now]
     );
   }
 
@@ -57,17 +54,28 @@ async function seedCircles() {
     allowedTopicChatIds
   );
 
+  const allowedFeedSlugs = ['main', 'general', 'aco', 'splshpro', 'friends', ...allDiscoverSlugs()];
   await q(
     `UPDATE feed_posts
-        SET circle_slug = 'hatchcore'
+        SET circle_slug = 'aco'
       WHERE circle_slug IS NOT NULL
-        AND circle_slug NOT IN (${['hatchcore', 'aco', 'splshpro', 'friends', 'main', 'general']
-          .map(() => '?')
-          .join(',')})`,
-    ['hatchcore', 'aco', 'splshpro', 'friends', 'main', 'general']
+        AND circle_slug NOT IN (${allowedFeedSlugs.map(() => '?').join(',')})`,
+    allowedFeedSlugs
   );
 
   await syncAllCircleMemberCounts();
+
+  try {
+    const issued = await require('./circleRegistryService').seedCompanyCircleCertificates();
+    const fresh = issued.filter((r) => !r.skipped);
+    if (fresh.length) {
+      console.log(
+        `[seed-circles] company certificates issued: ${fresh.map((r) => r.slug).join(', ')}`
+      );
+    }
+  } catch (e) {
+    console.warn('[seed-circles] company certificate seed skipped:', e?.message || e);
+  }
 }
 
 async function syncCircleMemberCount(chatId, circleId) {
@@ -118,6 +126,13 @@ async function getCircleContext(circleIdRaw, userId) {
     [chatId]
   );
   const memberCount = Number(countRow?.c ?? 0);
+  const circleRegistryService = require('./circleRegistryService');
+  let dossier = {};
+  try {
+    dossier = await circleRegistryService.getCircleDossierExtras(row.id);
+  } catch (e) {
+    if (e?.code !== 'NOT_FOUND') throw e;
+  }
   return {
     circleId: row.id,
     slug: row.slug,
@@ -128,12 +143,100 @@ async function getCircleContext(circleIdRaw, userId) {
     iconUrl: row.icon_url || null,
     bannerUrl: row.banner_url || null,
     rulesText: row.rules_text || null,
+    ...dossier,
+    isVerified: dossier.certificate?.status === 'approved',
   };
 }
 
+function mapDiscoverCircleRow(r) {
+  return {
+    circleId: r.id,
+    slug: r.slug,
+    title: r.title,
+    chatId: r.chat_id,
+    memberCount: Number(r.member_count || 0),
+    lastActivityAt: Number(r.last_activity_at || 0),
+    isMember: Boolean(r.is_member),
+    unreadCount: Number(r.unread_count || 0),
+    iconUrl: r.icon_url || null,
+    bannerUrl: r.banner_url || null,
+    rulesText: r.rules_text || null,
+    isVerified: String(r.cert_status || '') === 'approved',
+  };
+}
+
+async function fetchExplorePinnedCircles(userId, needle = '') {
+  const { EXPLORE_PINNED_SLUGS } = require('./data/companyCircles');
+  const n = String(needle || '').trim().toLowerCase();
+  const certSql = `(
+    SELECT cc.status FROM circle_certificates cc
+     WHERE cc.circle_id = c.id AND cc.status = 'approved'
+     ORDER BY cc.updated_at DESC
+     LIMIT 1
+  )`;
+  const unreadSql = `
+    CASE WHEN EXISTS (
+      SELECT 1 FROM chat_members cm0
+      WHERE cm0.chat_id = c.chat_id AND cm0.user_id = ?
+    ) THEN (
+      SELECT COUNT(*)::bigint FROM messages m2
+      WHERE m2.chat_id = c.chat_id
+        AND m2.deleted_at IS NULL
+        AND m2.sender_id <> ?
+        AND m2.created_at > COALESCE(
+          (SELECT COALESCE(NULLIF(cm.last_read_at, 0), cm.joined_at)
+             FROM chat_members cm
+            WHERE cm.chat_id = c.chat_id AND cm.user_id = ? LIMIT 1),
+          0
+        )
+    ) ELSE 0 END AS unread_count`;
+  const pinned = [];
+  for (const slug of EXPLORE_PINNED_SLUGS) {
+    const params = [userId, userId, userId, userId, slug];
+    let sql = `SELECT c.*,
+              EXISTS (
+                SELECT 1 FROM chat_members cm
+                WHERE cm.chat_id = c.chat_id AND cm.user_id = ?
+              ) AS is_member,
+              COALESCE(MAX(m.created_at), c.created_at)::bigint AS last_activity_at,
+              ${unreadSql},
+              ${certSql} AS cert_status
+         FROM circles c
+         LEFT JOIN messages m
+           ON m.chat_id = c.chat_id
+          AND m.deleted_at IS NULL
+        WHERE c.slug = ?`;
+    if (n) {
+      sql += ` AND (
+              LOWER(c.title) LIKE ?
+              OR LOWER(c.slug) LIKE ?
+              OR LOWER(COALESCE(c.rules_text, '')) LIKE ?
+            )`;
+      params.push(`%${n}%`, `%${n}%`, `%${n}%`);
+    }
+    sql += ' GROUP BY c.id LIMIT 1';
+    const row = await one(sql, params);
+    if (row) pinned.push(mapDiscoverCircleRow(row));
+  }
+  return pinned;
+}
+
+function mergeExplorePinnedFirst(list, pinned) {
+  if (!pinned.length) return list;
+  const seen = new Set(pinned.map((c) => c.circleId));
+  const rest = list.filter((c) => !seen.has(c.circleId));
+  return [...pinned, ...rest];
+}
+
 async function listDiscoverCircles(userId, { limit = 10, search = '' } = {}) {
-  const lim = Math.min(50, Math.max(1, Number(limit) || 10));
   const needle = String(search || '').trim().toLowerCase();
+  const lim = Math.min(needle ? 100 : 50, Math.max(1, Number(limit) || 10));
+  const certSql = `(
+    SELECT cc.status FROM circle_certificates cc
+     WHERE cc.circle_id = c.id AND cc.status = 'approved'
+     ORDER BY cc.updated_at DESC
+     LIMIT 1
+  )`;
   const unreadSql = `
                 CASE WHEN EXISTS (
                   SELECT 1 FROM chat_members cm0
@@ -158,17 +261,22 @@ async function listDiscoverCircles(userId, { limit = 10, search = '' } = {}) {
                   WHERE cm.chat_id = c.chat_id AND cm.user_id = ?
                 ) AS is_member,
                 COALESCE(MAX(m.created_at), c.created_at)::bigint AS last_activity_at,
-                ${unreadSql}
+                ${unreadSql},
+                ${certSql} AS cert_status
            FROM circles c
            LEFT JOIN messages m
              ON m.chat_id = c.chat_id
             AND m.deleted_at IS NULL
           WHERE c.id <> 'main'
-            AND (LOWER(c.title) LIKE ? OR LOWER(c.slug) LIKE ?)
+            AND (
+              LOWER(c.title) LIKE ?
+              OR LOWER(c.slug) LIKE ?
+              OR LOWER(COALESCE(c.rules_text, '')) LIKE ?
+            )
           GROUP BY c.id
           ORDER BY COALESCE(MAX(m.created_at), c.created_at) DESC, c.member_count DESC, c.title ASC
           LIMIT ?`,
-        [userId, `%${needle}%`, `%${needle}%`, userId, userId, userId, lim]
+        [userId, userId, userId, userId, `%${needle}%`, `%${needle}%`, `%${needle}%`, lim]
       )
     : await many(
         `SELECT c.*,
@@ -177,7 +285,8 @@ async function listDiscoverCircles(userId, { limit = 10, search = '' } = {}) {
                   WHERE cm.chat_id = c.chat_id AND cm.user_id = ?
                 ) AS is_member,
                 COALESCE(MAX(m.created_at), c.created_at)::bigint AS last_activity_at,
-                ${unreadSql}
+                ${unreadSql},
+                ${certSql} AS cert_status
            FROM circles c
            LEFT JOIN messages m
              ON m.chat_id = c.chat_id
@@ -188,19 +297,9 @@ async function listDiscoverCircles(userId, { limit = 10, search = '' } = {}) {
           LIMIT ?`,
         [userId, userId, userId, userId, lim]
       );
-  return rows.map((r) => ({
-    circleId: r.id,
-    slug: r.slug,
-    title: r.title,
-    chatId: r.chat_id,
-    memberCount: Number(r.member_count || 0),
-    lastActivityAt: Number(r.last_activity_at || 0),
-    isMember: Boolean(r.is_member),
-    unreadCount: Number(r.unread_count || 0),
-    iconUrl: r.icon_url || null,
-    bannerUrl: r.banner_url || null,
-    rulesText: r.rules_text || null,
-  }));
+  const list = rows.map((r) => mapDiscoverCircleRow(r));
+  const pinned = await fetchExplorePinnedCircles(userId, needle);
+  return mergeExplorePinnedFirst(list, pinned);
 }
 
 async function joinCircle(userId, circleIdRaw) {
@@ -244,7 +343,7 @@ async function listCircleReviews(circleIdRaw, { limit = 30 } = {}) {
   }
   const lim = Math.min(100, Math.max(1, Number(limit) || 30));
   const rows = await many(
-    `SELECT r.id, r.user_id, r.rating, r.body, r.created_at, u.display_name
+    `SELECT r.id, r.user_id, r.rating, r.body, r.created_at, r.updated_at, u.display_name
        FROM circle_reviews r
        JOIN users u ON u.id = r.user_id
       WHERE r.circle_id = ?
@@ -259,6 +358,7 @@ async function listCircleReviews(circleIdRaw, { limit = 30 } = {}) {
     rating: Number(r.rating || 0),
     body: String(r.body || ''),
     createdAt: Number(r.created_at || 0),
+    updatedAt: Number(r.updated_at || r.created_at || 0),
   }));
 }
 
@@ -270,20 +370,102 @@ async function createCircleReview(userId, circleIdRaw, input) {
     throw err;
   }
   const rating = Math.max(1, Math.min(5, Math.floor(Number(input?.rating) || 0)));
-  const body = String(input?.body || '').trim();
+  const body = safeReviewBody(input?.body);
   if (!rating || !body) {
     const err = new Error('BAD_REQUEST');
     err.code = 'BAD_REQUEST';
     throw err;
   }
-  const id = `cr-${crypto.randomUUID()}`;
-  const createdAt = Date.now();
-  await q(
-    `INSERT INTO circle_reviews (id, circle_id, user_id, rating, body, created_at)
-     VALUES (?, ?, ?, ?, ?, ?)`,
-    [id, row.id, userId, rating, body.slice(0, 1200), createdAt]
+  const existing = await one(
+    `SELECT id FROM circle_reviews WHERE circle_id = ? AND user_id = ? LIMIT 1`,
+    [row.id, userId]
   );
-  return { id, createdAt };
+  if (existing) {
+    const err = new Error('ALREADY_EXISTS');
+    err.code = 'ALREADY_EXISTS';
+    throw err;
+  }
+  const id = `cr-${crypto.randomUUID()}`;
+  const now = Date.now();
+  await q(
+    `INSERT INTO circle_reviews (id, circle_id, user_id, rating, body, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    [id, row.id, userId, rating, body, now, now]
+  );
+  return { id, createdAt: now, updatedAt: now };
+}
+
+async function updateCircleReviewByAuthor(userId, circleIdRaw, reviewIdRaw, input) {
+  const row = await getCircleRow(circleIdRaw);
+  if (!row) {
+    const err = new Error('NOT_FOUND');
+    err.code = 'NOT_FOUND';
+    throw err;
+  }
+  const reviewId = String(reviewIdRaw || '').trim();
+  if (!reviewId) {
+    const err = new Error('BAD_REQUEST');
+    err.code = 'BAD_REQUEST';
+    throw err;
+  }
+  const existing = await one(
+    `SELECT id, user_id, circle_id FROM circle_reviews WHERE id = ? LIMIT 1`,
+    [reviewId]
+  );
+  if (!existing || String(existing.circle_id) !== String(row.id)) {
+    const err = new Error('NOT_FOUND');
+    err.code = 'NOT_FOUND';
+    throw err;
+  }
+  if (String(existing.user_id) !== String(userId)) {
+    const err = new Error('FORBIDDEN');
+    err.code = 'FORBIDDEN';
+    throw err;
+  }
+  const rating = Math.max(1, Math.min(5, Math.floor(Number(input?.rating) || 0)));
+  const body = safeReviewBody(input?.body);
+  if (!rating || !body) {
+    const err = new Error('BAD_REQUEST');
+    err.code = 'BAD_REQUEST';
+    throw err;
+  }
+  const now = Date.now();
+  await q(
+    `UPDATE circle_reviews SET rating = ?, body = ?, updated_at = ? WHERE id = ?`,
+    [rating, body, now, reviewId]
+  );
+  return { ok: true, id: reviewId, updatedAt: now };
+}
+
+async function deleteCircleReview(userId, circleIdRaw, reviewIdRaw) {
+  const row = await getCircleRow(circleIdRaw);
+  if (!row) {
+    const err = new Error('NOT_FOUND');
+    err.code = 'NOT_FOUND';
+    throw err;
+  }
+  const reviewId = String(reviewIdRaw || '').trim();
+  if (!reviewId) {
+    const err = new Error('BAD_REQUEST');
+    err.code = 'BAD_REQUEST';
+    throw err;
+  }
+  const existing = await one(
+    `SELECT id, user_id, circle_id FROM circle_reviews WHERE id = ? LIMIT 1`,
+    [reviewId]
+  );
+  if (!existing || String(existing.circle_id) !== String(row.id)) {
+    const err = new Error('NOT_FOUND');
+    err.code = 'NOT_FOUND';
+    throw err;
+  }
+  if (String(existing.user_id) !== String(userId)) {
+    const err = new Error('FORBIDDEN');
+    err.code = 'FORBIDDEN';
+    throw err;
+  }
+  await q(`DELETE FROM circle_reviews WHERE id = ?`, [reviewId]);
+  return { ok: true, id: reviewId };
 }
 
 async function listCircleComments(circleIdRaw, { limit = 50 } = {}) {
@@ -346,7 +528,7 @@ async function listUserProfileReviews(viewerUserId, targetUserIdRaw, { limit = 2
   const lim = Math.max(1, Math.min(100, Number(limit) || 20));
   const off = Math.max(0, Number(offset) || 0);
   const rows = await many(
-    `SELECT r.id, r.reviewer_user_id, r.rating, r.body, r.created_at, u.display_name
+    `SELECT r.id, r.reviewer_user_id, r.rating, r.body, r.created_at, r.updated_at, u.display_name
        FROM user_profile_reviews r
        JOIN users u ON u.id = r.reviewer_user_id
       WHERE r.target_user_id = ?
@@ -363,7 +545,83 @@ async function listUserProfileReviews(viewerUserId, targetUserIdRaw, { limit = 2
     rating: Number(r.rating || 0),
     body: String(r.body || ''),
     createdAt: Number(r.created_at || 0),
+    updatedAt: Number(r.updated_at || r.created_at || 0),
   }));
+}
+
+async function updateUserProfileReviewByAuthor(reviewerUserId, targetUserIdRaw, reviewIdRaw, input) {
+  const targetUserId = String(targetUserIdRaw || '').trim();
+  const reviewId = String(reviewIdRaw || '').trim();
+  if (!targetUserId || !reviewId) {
+    const err = new Error('BAD_REQUEST');
+    err.code = 'BAD_REQUEST';
+    throw err;
+  }
+  const row = await one(
+    `SELECT id, target_user_id, reviewer_user_id
+       FROM user_profile_reviews
+      WHERE id = ?`,
+    [reviewId]
+  );
+  if (!row || String(row.target_user_id) !== targetUserId) {
+    const err = new Error('NOT_FOUND');
+    err.code = 'NOT_FOUND';
+    throw err;
+  }
+  if (String(row.reviewer_user_id) !== String(reviewerUserId)) {
+    const err = new Error('FORBIDDEN');
+    err.code = 'FORBIDDEN';
+    throw err;
+  }
+  const rating = Math.max(1, Math.min(5, Math.floor(Number(input?.rating) || 0)));
+  const body = safeReviewBody(input?.body);
+  if (!rating || !body) {
+    const err = new Error('BAD_REQUEST');
+    err.code = 'BAD_REQUEST';
+    throw err;
+  }
+  const now = Date.now();
+  await q(
+    `UPDATE user_profile_reviews
+        SET rating = ?,
+            body = ?,
+            moderation_state = 'visible',
+            updated_at = ?
+      WHERE id = ?`,
+    [rating, body, now, reviewId]
+  );
+  return { ok: true, id: reviewId, targetUserId, rating, body, updatedAt: now };
+}
+
+async function deleteUserProfileReview(actorUserId, targetUserIdRaw, reviewIdRaw) {
+  const targetUserId = String(targetUserIdRaw || '').trim();
+  const reviewId = String(reviewIdRaw || '').trim();
+  if (!targetUserId || !reviewId) {
+    const err = new Error('BAD_REQUEST');
+    err.code = 'BAD_REQUEST';
+    throw err;
+  }
+  const row = await one(
+    `SELECT id, target_user_id, reviewer_user_id
+       FROM user_profile_reviews
+      WHERE id = ?`,
+    [reviewId]
+  );
+  if (!row || String(row.target_user_id) !== targetUserId) {
+    const err = new Error('NOT_FOUND');
+    err.code = 'NOT_FOUND';
+    throw err;
+  }
+  const actor = String(actorUserId);
+  const isAuthor = String(row.reviewer_user_id) === actor;
+  const isProfileOwner = String(row.target_user_id) === actor;
+  if (!isAuthor && !isProfileOwner) {
+    const err = new Error('FORBIDDEN');
+    err.code = 'FORBIDDEN';
+    throw err;
+  }
+  await q(`DELETE FROM user_profile_reviews WHERE id = ?`, [reviewId]);
+  return { ok: true, id: reviewId };
 }
 
 async function createOrUpdateUserProfileReview(reviewerUserId, targetUserIdRaw, input) {
@@ -396,8 +654,8 @@ async function createOrUpdateUserProfileReview(reviewerUserId, targetUserIdRaw, 
     err.code = 'BAD_REQUEST';
     throw err;
   }
-  const tooSoon = await one(
-    `SELECT created_at
+  const existing = await one(
+    `SELECT id, created_at, updated_at
        FROM user_profile_reviews
       WHERE target_user_id = ?
         AND reviewer_user_id = ?
@@ -405,24 +663,31 @@ async function createOrUpdateUserProfileReview(reviewerUserId, targetUserIdRaw, 
     [targetUserId, reviewerUserId]
   );
   const now = Date.now();
-  if (tooSoon && now - Number(tooSoon.created_at || 0) < 30000) {
+  if (existing && now - Number(existing.updated_at || 0) < 3000) {
     const err = new Error('RATE_LIMIT');
     err.code = 'RATE_LIMIT';
     throw err;
   }
-  const id = `upr-${crypto.randomUUID()}`;
-  await q(
-    `INSERT INTO user_profile_reviews (id, target_user_id, reviewer_user_id, rating, body, moderation_state, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, 'visible', ?, ?)
-     ON CONFLICT (target_user_id, reviewer_user_id)
-     DO UPDATE SET
-       rating = EXCLUDED.rating,
-       body = EXCLUDED.body,
-       moderation_state = 'visible',
-       updated_at = EXCLUDED.updated_at`,
-    [id, targetUserId, reviewerUserId, rating, body, now, now]
-  );
-  return { ok: true, targetUserId, rating, body, updatedAt: now };
+  const id = existing?.id ? String(existing.id) : `upr-${crypto.randomUUID()}`;
+  const createdAt = existing ? Number(existing.created_at || now) : now;
+  if (existing) {
+    await q(
+      `UPDATE user_profile_reviews
+          SET rating = ?,
+              body = ?,
+              moderation_state = 'visible',
+              updated_at = ?
+        WHERE id = ?`,
+      [rating, body, now, id]
+    );
+  } else {
+    await q(
+      `INSERT INTO user_profile_reviews (id, target_user_id, reviewer_user_id, rating, body, moderation_state, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, 'visible', ?, ?)`,
+      [id, targetUserId, reviewerUserId, rating, body, now, now]
+    );
+  }
+  return { ok: true, id, targetUserId, rating, body, createdAt: existing ? createdAt : now, updatedAt: now };
 }
 
 async function openOrCreateDm(userId, peerUserIdRaw) {
@@ -673,6 +938,16 @@ function discoverScoreRowForViewer(row, viewerInterestTok, viewerLangTok, viewer
     score += 10;
   }
 
+  const reviewCount = Number(row.review_count || 0);
+  const avgRating = Number(row.avg_rating || 0);
+  if (reviewCount > 0 && avgRating > 0) {
+    score += Math.round(avgRating * 14);
+    score += Math.min(36, reviewCount * 6);
+    if (reviewCount >= 3 && avgRating >= 4.2) score += 42;
+    else if (reviewCount >= 2 && avgRating >= 4.0) score += 22;
+    if (reviewCount >= 3 && avgRating < 2.5) score -= 30;
+  }
+
   return score;
 }
 
@@ -702,7 +977,7 @@ async function listDiscoverableUsersForDm(
   ].slice(0, 32);
   const viewerCountryNorm = viewer?.country ? String(viewer.country).trim().toLowerCase() : '';
 
-  const params = [currentUserId, currentUserId];
+  const params = [currentUserId, currentUserId, currentUserId];
   let visibilityFilters = '';
 
   if (filterCountry) {
@@ -737,8 +1012,8 @@ async function listDiscoverableUsersForDm(
   }
 
   const fetchCap = needle
-    ? Math.min(320, Math.max(lim * 8, lim + 80))
-    : Math.min(420, Math.max(lim * 12, lim + 140));
+    ? Math.min(160, Math.max(lim * 4, lim + 40))
+    : Math.min(120, Math.max(lim * 4, lim + 40));
   params.push(fetchCap);
 
   const sql = `SELECT u.id,
@@ -752,8 +1027,24 @@ async function listDiscoverableUsersForDm(
         u.country,
         u.translation_lang,
         u.last_profile_active_at,
-        u.created_at
+        u.created_at,
+        u.age,
+        COALESCE(rv.review_count, 0) AS review_count,
+        COALESCE(rv.avg_rating, 0) AS avg_rating,
+        CASE WHEN EXISTS (
+          SELECT 1 FROM follows fw
+           WHERE fw.follower_user_id = ?
+             AND fw.target_user_id = u.id
+        ) THEN 1 ELSE 0 END AS is_following
        FROM users u
+       LEFT JOIN (
+         SELECT target_user_id,
+                COUNT(*)::bigint AS review_count,
+                COALESCE(AVG(rating), 0)::double precision AS avg_rating
+           FROM user_profile_reviews
+          WHERE moderation_state = 'visible'
+          GROUP BY target_user_id
+       ) rv ON rv.target_user_id = u.id
       WHERE u.id <> ?
         AND u.circle_id IS NOT NULL
         AND NOT EXISTS (
@@ -815,6 +1106,20 @@ async function listDiscoverableUsersForDm(
     let bio = typeof r.bio === 'string' ? r.bio.trim() : '';
     if (bio.length > 280) bio = `${bio.slice(0, 279)}…`;
     const createdAt = Number(r.created_at || 0) || 0;
+    const nativeLang =
+      r.translation_lang && String(r.translation_lang).trim()
+        ? String(r.translation_lang).trim().toLowerCase()
+        : null;
+    const langTokens = discoverProfileTokens(r.profile_languages);
+    let learningLang = null;
+    for (const tok of langTokens) {
+      if (nativeLang && tok === nativeLang) continue;
+      learningLang = tok.slice(0, 12);
+      break;
+    }
+    const ageRaw = Number(r.age);
+    const age =
+      Number.isFinite(ageRaw) && ageRaw >= 13 && ageRaw <= 120 ? Math.floor(ageRaw) : null;
     return {
       peerUserId: String(r.id),
       displayName:
@@ -827,17 +1132,63 @@ async function listDiscoverableUsersForDm(
       bio: bio || null,
       interests,
       country: r.country && String(r.country).trim() ? String(r.country).trim() : null,
-      translationLang: r.translation_lang && String(r.translation_lang).trim()
-        ? String(r.translation_lang).trim().toLowerCase()
-        : null,
+      translationLang: nativeLang,
       profileLanguages:
         r.profile_languages && String(r.profile_languages).trim()
           ? String(r.profile_languages).trim().slice(0, 160)
           : null,
       activeToday,
+      lastActiveAt: lastAt > 0 ? lastAt : null,
       createdAt,
+      isFollowing: Boolean(Number(r.is_following)),
+      reviewCount: Number(r.review_count || 0),
+      avgProfileRating: Number(r.review_count || 0) > 0 ? Number(r.avg_rating || 0) : null,
+      age,
+      nativeLang,
+      learningLang,
     };
   });
+}
+
+/**
+ * Send a wave (👋) into an existing or new DM thread. One wave per peer per 24h.
+ */
+async function waveDiscoverUserDm(viewerUserId, peerUserIdRaw) {
+  const peerId = String(peerUserIdRaw || '').trim();
+  if (!peerId || peerId === viewerUserId) {
+    const err = new Error('BAD_PEER');
+    err.code = 'BAD_PEER';
+    throw err;
+  }
+  const open = await openOrCreateDm(viewerUserId, peerId);
+  const dayMs = 86400000;
+  const now = Date.now();
+  const recent = await one(
+    `SELECT sent_at FROM user_dm_waves
+      WHERE sender_user_id = ? AND target_user_id = ?
+      LIMIT 1`,
+    [viewerUserId, peerId]
+  );
+  if (recent && now - Number(recent.sent_at || 0) < dayMs) {
+    const err = new Error('WAVE_RATE_LIMIT');
+    err.code = 'WAVE_RATE_LIMIT';
+    err.chatId = open.chatId;
+    err.peerUserId = peerId;
+    throw err;
+  }
+  await q(
+    `INSERT INTO user_dm_waves (sender_user_id, target_user_id, sent_at)
+     VALUES (?, ?, ?)
+     ON CONFLICT (sender_user_id, target_user_id) DO UPDATE SET sent_at = excluded.sent_at`,
+    [viewerUserId, peerId, now]
+  );
+  const messageService = require('./messageService');
+  await messageService.createMessage({
+    chatId: open.chatId,
+    senderId: viewerUserId,
+    body: { type: 'text', text: '👋' },
+  });
+  return { chatId: open.chatId, peerUserId: peerId, messageSent: true };
 }
 
 function parseProfilePrivacyJson(raw) {
@@ -921,42 +1272,56 @@ async function computeActivityBars(targetUserId, days = 7) {
   const bars = [];
   for (let i = total - 1; i >= 0; i -= 1) {
     const dayEnd = endTs - i * dayMs;
-    const dayStart = dayEnd - dayMs + 1;
-    const [postRow, messageRow, voiceRow] = await Promise.all([
-      one(
-        `SELECT COUNT(*)::bigint AS c
-           FROM posts
-          WHERE author_user_id = ?
-            AND moderation_state <> 'blocked'
-            AND created_at >= ?
-            AND created_at <= ?`,
-        [targetUserId, dayStart, dayEnd]
-      ),
-      one(
-        `SELECT COUNT(*)::bigint AS c
-           FROM messages
-          WHERE sender_id = ?
-            AND (deleted_at IS NULL OR deleted_at = 0)
-            AND created_at >= ?
-            AND created_at <= ?`,
-        [targetUserId, dayStart, dayEnd]
-      ),
-      one(
-        `SELECT COUNT(*)::bigint AS c
-           FROM voice_room_participants
-          WHERE user_id = ?
-            AND joined_at >= ?
-            AND joined_at <= ?`,
-        [targetUserId, dayStart, dayEnd]
-      ),
-    ]);
     bars.push({
-      dayStart,
-      posts: Number(postRow?.c || 0),
-      messages: Number(messageRow?.c || 0),
-      voiceJoins: Number(voiceRow?.c || 0),
+      dayStart: dayEnd - dayMs + 1,
+      posts: 0,
+      messages: 0,
+      voiceJoins: 0,
     });
   }
+  const rangeStart = bars[0].dayStart;
+
+  const bucketTimestamps = (rows, field) => {
+    for (const row of rows) {
+      const t = Number(row.ts ?? 0);
+      if (t < rangeStart || t > endTs) continue;
+      const idx = Math.floor((t - rangeStart) / dayMs);
+      if (idx >= 0 && idx < bars.length) bars[idx][field] += 1;
+    }
+  };
+
+  const [postRows, messageRows, voiceRows] = await Promise.all([
+    many(
+      `SELECT created_at AS ts
+         FROM posts
+        WHERE author_user_id = ?
+          AND moderation_state <> 'blocked'
+          AND created_at >= ?
+          AND created_at <= ?`,
+      [targetUserId, rangeStart, endTs]
+    ),
+    many(
+      `SELECT created_at AS ts
+         FROM messages
+        WHERE sender_id = ?
+          AND (deleted_at IS NULL OR deleted_at = 0)
+          AND created_at >= ?
+          AND created_at <= ?`,
+      [targetUserId, rangeStart, endTs]
+    ),
+    many(
+      `SELECT joined_at AS ts
+         FROM voice_room_participants
+        WHERE user_id = ?
+          AND joined_at >= ?
+          AND joined_at <= ?`,
+      [targetUserId, rangeStart, endTs]
+    ),
+  ]);
+
+  bucketTimestamps(postRows, 'posts');
+  bucketTimestamps(messageRows, 'messages');
+  bucketTimestamps(voiceRows, 'voiceJoins');
   return bars;
 }
 
@@ -995,7 +1360,7 @@ async function buildStatusInsights(targetUserId, activity) {
       [targetUserId]
     ),
     many(
-      `SELECT r.id, r.reviewer_user_id, r.rating, r.body, r.created_at, u.display_name
+      `SELECT r.id, r.reviewer_user_id, r.rating, r.body, r.created_at, r.updated_at, u.display_name
          FROM user_profile_reviews r
          JOIN users u ON u.id = r.reviewer_user_id
         WHERE r.target_user_id = ?
@@ -1016,9 +1381,12 @@ async function buildStatusInsights(targetUserId, activity) {
   );
   const persona = derivePersonaFromSignals({ posts, messages, voiceJoins, reviewsAvg: avgRating, reviewCount });
   const activityScore = Math.min(100, Math.round((posts * 3 + messages + voiceJoins * 4) / 2));
-  const reviewScore = reviewCount ? Math.round((avgRating / 5) * 100) : 50;
+  const reviewScore = reviewCount > 0 ? Math.round((avgRating / 5) * 100) : 0;
   const consistencyScore = Math.min(100, Math.round((activeDays / 7) * 100));
-  const composite = Math.round(activityScore * 0.45 + reviewScore * 0.35 + consistencyScore * 0.2);
+  const composite =
+    reviewCount > 0 || posts + messages + voiceJoins > 0
+      ? Math.round(activityScore * 0.45 + reviewScore * 0.35 + consistencyScore * 0.2)
+      : 0;
   const aiSuggestions = buildAiSuggestions({ posts, messages, voiceJoins, activeDays, reviewsAvg: avgRating, reviewCount });
   return {
     activityGraph: {
@@ -1031,6 +1399,8 @@ async function buildStatusInsights(targetUserId, activity) {
       activityScore,
       reviewScore,
       consistencyScore,
+      activeDays7: activeDays,
+      actions30d: posts + messages + voiceJoins,
     },
     reviewsSummary: {
       avgRating,
@@ -1047,6 +1417,7 @@ async function buildStatusInsights(targetUserId, activity) {
       rating: Number(r.rating || 0),
       body: String(r.body || ''),
       createdAt: Number(r.created_at || 0),
+      updatedAt: Number(r.updated_at || r.created_at || 0),
     })),
     lastActiveAt: Number(activity?.lastActiveAt || 0),
   };
@@ -1850,6 +2221,180 @@ async function startVoiceRoom(userId, circleIdRaw, kindRaw = 'voice') {
   };
 }
 
+/**
+ * Create a voice/video room with wizard metadata (title, caps, visibility, etc.).
+ * Ends any stale active room for the same circle+kind so a fresh session can start.
+ */
+async function createVoiceRoomDetailed(userId, payload = {}) {
+  const circleIdRaw = typeof payload.circleId === 'string' ? payload.circleId : 'main';
+  const roomKind = normalizeRoomKind(payload.kind);
+  const maxParticipants = Math.min(
+    roomKind === 'video' ? 12 : 50,
+    Math.max(2, Number(payload.maxParticipants) || (roomKind === 'video' ? 12 : 50))
+  );
+  const visibility = ['public', 'private', 'circle', 'event'].includes(String(payload.visibility))
+    ? String(payload.visibility)
+    : 'public';
+  const title =
+    typeof payload.title === 'string' && payload.title.trim()
+      ? payload.title.trim().slice(0, 120)
+      : roomKind === 'video'
+        ? 'Video room'
+        : 'Voice room';
+  const description =
+    typeof payload.description === 'string' ? payload.description.trim().slice(0, 500) : '';
+  const language = typeof payload.language === 'string' ? payload.language.trim().slice(0, 16) : null;
+  const lowDataMode = payload.lowDataMode ? 1 : 0;
+  const waitingRoom = payload.waitingRoom ? 1 : 0;
+  const scheduledAt =
+    payload.scheduledAt != null && Number.isFinite(Number(payload.scheduledAt))
+      ? Number(payload.scheduledAt)
+      : null;
+
+  let circle = await getCircleRow(circleIdRaw);
+  if (!circle) {
+    await seedCircles();
+    circle = await getCircleRow(circleIdRaw);
+  }
+  if (!circle) {
+    const err = new Error('NOT_FOUND');
+    err.code = 'NOT_FOUND';
+    throw err;
+  }
+  if (!(await messageService.isMember(userId, circle.chat_id))) {
+    if (circle.id === 'main') {
+      await messageService.addMember(circle.chat_id, userId);
+    } else {
+      const err = new Error('NOT_MEMBER');
+      err.code = 'NOT_MEMBER';
+      throw err;
+    }
+  }
+
+  await q(
+    `UPDATE voice_rooms SET ended_at = ?
+      WHERE circle_id = ? AND COALESCE(kind, 'voice') = ? AND ended_at IS NULL`,
+    [Date.now(), circle.id, roomKind]
+  );
+
+  const roomId = `vr-${crypto.randomUUID()}`;
+  const participantId = `vrp-${crypto.randomUUID()}`;
+  const inviteToken = `r-${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`;
+  const now = Date.now();
+  await q(
+    `INSERT INTO voice_rooms (
+      id, circle_id, chat_id, host_user_id, title, started_at, ended_at, kind,
+      description, visibility, language, low_data_mode, waiting_room, scheduled_at,
+      max_participants, invite_token
+    ) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      roomId,
+      circle.id,
+      circle.chat_id,
+      userId,
+      title,
+      now,
+      roomKind,
+      description || null,
+      visibility,
+      language,
+      lowDataMode,
+      waitingRoom,
+      scheduledAt,
+      maxParticipants,
+      inviteToken,
+    ]
+  );
+  await q(
+    `INSERT INTO voice_room_participants (id, room_id, user_id, joined_at, left_at)
+     VALUES (?, ?, ?, ?, NULL)`,
+    [participantId, roomId, userId, now]
+  );
+  const participantCount = await voiceRoomActiveParticipantCount(roomId);
+  return {
+    roomId,
+    circleId: circle.id,
+    slug: circle.slug,
+    circleTitle: circle.title,
+    title,
+    chatId: circle.chat_id,
+    hostUserId: userId,
+    startedAt: now,
+    kind: roomKind,
+    joinedByMe: true,
+    participantCount,
+    maxParticipants,
+    visibility,
+    inviteToken,
+    description: description || null,
+    language,
+    lowDataMode: Boolean(lowDataMode),
+    waitingRoom: Boolean(waitingRoom),
+    scheduledAt,
+  };
+}
+
+async function discoverVoiceRooms(userId, { limit = 30, language, kind } = {}) {
+  const cap = Math.min(50, Math.max(1, Number(limit) || 30));
+  const lang = typeof language === 'string' && language.trim() ? language.trim() : null;
+  const roomKind = kind ? normalizeRoomKind(kind) : null;
+  const params = [];
+  let where = `vr.ended_at IS NULL AND COALESCE(vr.visibility, 'public') IN ('public', 'circle')`;
+  if (lang) {
+    where += ` AND (vr.language IS NULL OR vr.language = ?)`;
+    params.push(lang);
+  }
+  if (roomKind) {
+    where += ` AND COALESCE(vr.kind, 'voice') = ?`;
+    params.push(roomKind);
+  }
+  params.push(cap);
+  const rows = await many(
+    `SELECT vr.id AS room_id, vr.circle_id, vr.title, vr.host_user_id, vr.started_at,
+            COALESCE(vr.kind, 'voice') AS kind, vr.max_participants, vr.visibility, vr.language,
+            c.title AS circle_title, c.slug
+       FROM voice_rooms vr
+       JOIN circles c ON c.id = vr.circle_id
+      WHERE ${where}
+      ORDER BY vr.started_at DESC
+      LIMIT ?`,
+    params
+  );
+  const out = [];
+  for (const r of rows) {
+    const participantCount = await voiceRoomActiveParticipantCount(r.room_id);
+    out.push({
+      roomId: String(r.room_id),
+      circleId: String(r.circle_id),
+      circleTitle: String(r.circle_title || 'Circle'),
+      slug: String(r.slug || ''),
+      title: String(r.title || 'Room'),
+      hostUserId: String(r.host_user_id || ''),
+      startedAt: Number(r.started_at || 0),
+      kind: String(r.kind || 'voice'),
+      participantCount,
+      maxParticipants: Number(r.max_participants || 50),
+      visibility: String(r.visibility || 'public'),
+      language: r.language ? String(r.language) : null,
+    });
+  }
+  return out;
+}
+
+async function getVoiceRoomByInviteToken(inviteToken) {
+  const tok = String(inviteToken || '').trim();
+  if (!tok) return null;
+  const row = await one(
+    `SELECT id, circle_id, chat_id, host_user_id, title, started_at, ended_at, kind, invite_token
+       FROM voice_rooms
+      WHERE invite_token = ?
+      LIMIT 1`,
+    [tok]
+  );
+  if (!row || row.ended_at != null) return null;
+  return row;
+}
+
 async function ensureAiCircleTestRoom(hostUserId) {
   const circle = await getCircleRow('hatchcore');
   if (!circle) {
@@ -2136,10 +2681,14 @@ async function moderateVoiceRoom(hostUserId, roomIdRaw, actionRaw, targetUserIdR
 
 module.exports = {
   seedCircles,
+  syncAllCircleMemberCounts,
   listDiscoverCircles,
   listLiveVoiceRooms,
   listActiveVoiceRooms,
   startVoiceRoom,
+  createVoiceRoomDetailed,
+  discoverVoiceRooms,
+  getVoiceRoomByInviteToken,
   ensureAiCircleTestRoom,
   joinVoiceRoom,
   leaveVoiceRoom,
@@ -2155,6 +2704,7 @@ module.exports = {
   listDmChats,
   hideDmFromList,
   listDiscoverableUsersForDm,
+  waveDiscoverUserDm,
   lookupUserByCircleId,
   getUserPublicProfile,
   listUserProfileFollows,
@@ -2164,8 +2714,12 @@ module.exports = {
   openPrivateChatByCircleId,
   listCircleReviews,
   createCircleReview,
+  updateCircleReviewByAuthor,
+  deleteCircleReview,
   listCircleComments,
   createCircleComment,
   listUserProfileReviews,
   createOrUpdateUserProfileReview,
+  updateUserProfileReviewByAuthor,
+  deleteUserProfileReview,
 };

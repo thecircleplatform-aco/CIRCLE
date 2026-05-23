@@ -3,6 +3,7 @@ import * as LegacyFileSystem from 'expo-file-system/legacy';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Platform } from 'react-native';
 
+import { registerExpoSound, safeUnloadExpoSound } from '../lib/safeExpoAudio';
 import { sanitizePublicMediaUrl } from '../lib/sanitizeMediaUrl';
 
 export type AudioSource =
@@ -59,11 +60,7 @@ export function useAudioPlayer(messageId: string, source: AudioSource | null, du
     const s = soundRef.current;
     soundRef.current = null;
     if (s) {
-      try {
-        await s.unloadAsync();
-      } catch {
-        /* */
-      }
+      await safeUnloadExpoSound(s);
     }
     const f = fileRef.current;
     fileRef.current = null;
@@ -90,9 +87,29 @@ export function useAudioPlayer(messageId: string, source: AudioSource | null, du
 
   useEffect(() => {
     return () => {
-      void cleanup();
+      clearTick();
+      const s = soundRef.current;
+      soundRef.current = null;
+      if (s) {
+        void safeUnloadExpoSound(s);
+      }
+      const f = fileRef.current;
+      fileRef.current = null;
+      if (f) {
+        void LegacyFileSystem.deleteAsync(f, { idempotent: true }).catch(() => {});
+      }
+      const a = webAudioRef.current;
+      webAudioRef.current = null;
+      if (a) {
+        try {
+          a.pause();
+          a.src = '';
+        } catch {
+          /* */
+        }
+      }
     };
-  }, [cleanup]);
+  }, [clearTick]);
 
   useEffect(() => {
     void cleanup();
@@ -205,6 +222,7 @@ export function useAudioPlayer(messageId: string, source: AudioSource | null, du
       throw e;
     }
     const { sound } = soundObj;
+    registerExpoSound(sound);
     soundRef.current = sound;
     clearTick();
     tickRef.current = setInterval(async () => {

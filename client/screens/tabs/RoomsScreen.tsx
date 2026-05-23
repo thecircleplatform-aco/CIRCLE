@@ -25,6 +25,8 @@ import {
   leaveVoiceRoomApi,
   listPrivateDmChatsApi,
   listUserGroupsApi,
+  createRoomDetailedApi,
+  fetchVoiceRoomByInviteApi,
   startVideoRoomApi,
   startVoiceRoomApi,
   type DiscoverCircle,
@@ -39,6 +41,7 @@ import {
   voiceSignalingRoomIdForCall,
 } from '../../lib/voiceRoomSignaling';
 import { AppScreenHeader } from '../../components/AppScreenHeader';
+import { BrandedHeaderMark } from '../../components/shell';
 import { AppListStateBlock } from '../../components/ui/AppListStateBlock';
 import VoiceRoomComponent from '../../components/voice/VoiceRoomComponent';
 import {
@@ -52,12 +55,13 @@ import {
 import { ringDmVoiceInvite } from '../../lib/dmVoiceApi';
 import { useShellTheme } from '../../contexts/ShellThemeContext';
 import { useAppUiLocale } from '../../contexts/AppUiLocaleContext';
-import { humanizeCircleFetchError } from '../../lib/circleNetworkError';
+import { mapVoiceError, type VoiceErrorAction } from '../../lib/voiceErrorMap';
 import { fetchMessages, type ServerMessage } from '../../lib/circleMessagesApi';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Bot, Home, Megaphone, Mic, Plus, Video } from 'lucide-react-native';
 import { useAuthStore } from '../../hooks/useAuthStore';
 import { resolveAbsoluteCircleMediaUrl } from '../../lib/circleApiEnv';
+import CreateRoomWizard, { type CreateRoomWizardPayload } from '../rooms/CreateRoomWizard';
 
 type Props = {
   /** Opens the circle’s text chat (not the voice call UI). */
@@ -77,8 +81,8 @@ type ActiveLiveCall = {
   callKind?: 'voice' | 'video';
 };
 
-const MAX_ROOM_PARTICIPANTS = 5;
-const MAX_VIDEO_ROOM_PARTICIPANTS = 8;
+const MAX_ROOM_PARTICIPANTS = 50;
+const MAX_VIDEO_ROOM_PARTICIPANTS = 12;
 const PENDING_VOICE_INVITE_SESSION_KEY = 'circle_pending_voice_invite_v1';
 const AVATAR_GRID_COLS = 4;
 const AVATAR_GRID_ROWS = 3;
@@ -233,6 +237,8 @@ export default function RoomsScreen({ onOpenCircleChat }: Props) {
   const [rooms, setRooms] = useState<LiveVoiceRoom[]>([]);
   const [videoRooms, setVideoRooms] = useState<LiveVideoRoom[]>([]);
   const [error, setError] = useState<string | null>(null);
+  const [errorAction, setErrorAction] = useState<VoiceErrorAction>(null);
+  const lastJoinRetryRef = useRef<(() => void) | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [busyRoomId, setBusyRoomId] = useState<string | null>(null);
   const [startBusy, setStartBusy] = useState(false);
@@ -293,6 +299,22 @@ export default function RoomsScreen({ onOpenCircleChat }: Props) {
     if (window.location.pathname !== nextPath) {
       window.history.pushState({}, '', nextPath);
     }
+  }, []);
+
+  const applyVoiceError = useCallback(
+    (e: unknown, retry?: () => void) => {
+      const mapped = mapVoiceError(e, t);
+      setError(mapped.message);
+      setErrorAction(mapped.action);
+      lastJoinRetryRef.current = retry ?? null;
+    },
+    [t]
+  );
+
+  const clearVoiceError = useCallback(() => {
+    setError(null);
+    setErrorAction(null);
+    lastJoinRetryRef.current = null;
   }, []);
 
   const load = useCallback(async () => {
@@ -414,12 +436,12 @@ export default function RoomsScreen({ onOpenCircleChat }: Props) {
         });
         await load();
       } catch (e) {
-        setError(humanizeCircleFetchError(e, t));
+        applyVoiceError(e, () => void beginVoiceRoom(callTitle, circleId));
       } finally {
         setStartBusy(false);
       }
     },
-    [load, voiceWorkerReady, activeCall, t, isZh]
+    [load, voiceWorkerReady, activeCall, applyVoiceError, isZh]
   );
 
   const beginVideoRoom = useCallback(
@@ -458,32 +480,64 @@ export default function RoomsScreen({ onOpenCircleChat }: Props) {
         });
         await load();
       } catch (e) {
-        setError(humanizeCircleFetchError(e, t));
+        applyVoiceError(e, () => void beginVideoRoom(callTitle, circleId));
       } finally {
         setStartBusy(false);
       }
     },
-    [load, voiceWorkerReady, activeCall, t, isZh]
+    [load, voiceWorkerReady, activeCall, applyVoiceError, isZh]
   );
 
-  const startRoomFromCreateForm = useCallback(
-    async () => {
-      const kind = selectedCreateRoomKind;
-      const circle =
-        createCircleChoices.find((entry) => entry.circleId === selectedCreateCircleId) ??
-        createCircleChoices[0] ??
-        null;
-      if (!circle) return;
-      closeCreateWizard();
-      const titleVoice = isZh ? `${circle.title || '圈子'} · 语音房` : `${circle.title || 'Circle'} voice room`;
-      const titleVideo = isZh ? `${circle.title || '圈子'} · 视频房` : `${circle.title || 'Circle'} video room`;
-      if (kind === 'video') {
-        await beginVideoRoom(titleVideo, circle.circleId);
-      } else {
-        await beginVoiceRoom(titleVoice, circle.circleId);
+  const startRoomFromWizard = useCallback(
+    async (payload: CreateRoomWizardPayload) => {
+      setStartBusy(true);
+      clearVoiceError();
+      try {
+        if (!voiceWorkerReady) throw new Error(VOICE_WORKER_SETUP_HINT);
+        if (activeCall) {
+          throw new Error(isZh ? '你已经在通话中，请先退出。' : 'You are already in a call. Leave it first.');
+        }
+        await refreshAccessTokenIfStale();
+        const s = await ensureSession();
+        setMemoryAccessToken(s.accessToken ?? null);
+        const created = await createRoomDetailedApi(s.userId, {
+          title: payload.title.trim() || (payload.kind === 'video' ? 'Video room' : 'Voice room'),
+          description: payload.description,
+          visibility: payload.visibility,
+          kind: payload.kind,
+          maxParticipants: payload.maxParticipants,
+          circleId: payload.circleId,
+          waitingRoom: payload.waitingRoom,
+          lowDataMode: payload.lowDataMode,
+          language: payload.language,
+        });
+        closeCreateWizard();
+        try {
+          await joinVoiceSignalingRoom(s.userId, created.roomId, s.accessToken ?? null);
+        } catch (e) {
+          console.warn('[voice rooms] signaling after create', e);
+        }
+        const live = await joinOrCreateCircleRealtimeSession({
+          title: created.title,
+          circleId: created.circleId,
+          kind: payload.kind,
+        });
+        setActiveCall({
+          roomId: created.roomId,
+          meetingId: live.meetingId,
+          authToken: live.authToken,
+          circleId: created.circleId,
+          hostUserId: created.hostUserId || s.userId,
+          callKind: payload.kind,
+        });
+        await load();
+      } catch (e) {
+        applyVoiceError(e);
+      } finally {
+        setStartBusy(false);
       }
     },
-    [beginVideoRoom, beginVoiceRoom, closeCreateWizard, createCircleChoices, selectedCreateCircleId, selectedCreateRoomKind, isZh]
+    [activeCall, applyVoiceError, clearVoiceError, closeCreateWizard, isZh, load, voiceWorkerReady]
   );
 
   const beginDmDirectCall = useCallback(
@@ -518,12 +572,12 @@ export default function RoomsScreen({ onOpenCircleChat }: Props) {
           hostUserId: s.userId,
         });
       } catch (e) {
-        setError(humanizeCircleFetchError(e, t));
+        applyVoiceError(e);
       } finally {
         setStartBusy(false);
       }
     },
-    [voiceWorkerReady, activeCall, t, isZh]
+    [voiceWorkerReady, activeCall, applyVoiceError, isZh]
   );
 
   const joinDmMeetingAsCallee = useCallback(
@@ -543,12 +597,12 @@ export default function RoomsScreen({ onOpenCircleChat }: Props) {
         const live = await joinRealtimeVoiceRoom(meetingId);
         setActiveCall({ roomId: '', meetingId: live.meetingId, authToken: live.authToken, hostUserId: null });
       } catch (e) {
-        setError(humanizeCircleFetchError(e, t));
+        applyVoiceError(e, () => void joinDmMeetingAsCallee(meetingId));
       } finally {
         setStartBusy(false);
       }
     },
-    [voiceWorkerReady, activeCall, t, isZh]
+    [voiceWorkerReady, activeCall, applyVoiceError, isZh]
   );
 
   const openCreateRoomWizard = useCallback((kind: 'voice' | 'video' = 'voice') => {
@@ -558,6 +612,48 @@ export default function RoomsScreen({ onOpenCircleChat }: Props) {
     setCreateWizardOpen(true);
     void prepareCreateCircles();
   }, [prepareCreateCircles]);
+
+  const renderVoiceErrorBanner = useCallback(() => {
+    if (!error) return null;
+    return (
+      <View
+        style={[
+          vodStyles.alertBox,
+          { borderColor: theme.errorBorder, backgroundColor: theme.errorBg },
+        ]}
+      >
+        <Text style={[vodStyles.alertText, { color: theme.errorText }]}>{error}</Text>
+        {errorAction === 'retry' || errorAction === 'start_new_room' ? (
+          <View style={vodStyles.alertActions}>
+            {errorAction === 'retry' && lastJoinRetryRef.current ? (
+              <Pressable
+                onPress={() => {
+                  clearVoiceError();
+                  lastJoinRetryRef.current?.();
+                }}
+                style={[vodStyles.alertBtn, { backgroundColor: theme.accent }]}
+                accessibilityRole="button"
+              >
+                <Text style={[vodStyles.alertBtnText, { color: theme.accentFg }]}>{t('rooms.error.retry')}</Text>
+              </Pressable>
+            ) : null}
+            {errorAction === 'start_new_room' ? (
+              <Pressable
+                onPress={() => {
+                  clearVoiceError();
+                  openCreateRoomWizard(roomMode === 'video' ? 'video' : 'voice');
+                }}
+                style={[vodStyles.alertBtn, { backgroundColor: theme.surface, borderColor: theme.border, borderWidth: 1 }]}
+                accessibilityRole="button"
+              >
+                <Text style={[vodStyles.alertBtnText, { color: theme.text }]}>{t('rooms.error.startNewRoom')}</Text>
+              </Pressable>
+            ) : null}
+          </View>
+        ) : null}
+      </View>
+    );
+  }, [clearVoiceError, error, errorAction, openCreateRoomWizard, roomMode, t, theme]);
 
   useEffect(() => {
     setImmersiveVoiceCall(Boolean(activeCall));
@@ -643,12 +739,12 @@ export default function RoomsScreen({ onOpenCircleChat }: Props) {
         });
         await load();
       } catch (e) {
-        setError(humanizeCircleFetchError(e, t));
+        applyVoiceError(e, () => void joinAndEnterCall(room));
       } finally {
         setBusyRoomId(null);
       }
     },
-    [load, voiceWorkerReady, t]
+    [load, voiceWorkerReady, applyVoiceError]
   );
 
   const joinFromInviteByCircle = useCallback(
@@ -674,18 +770,31 @@ export default function RoomsScreen({ onOpenCircleChat }: Props) {
         }
         await joinAndEnterCall(room);
       } catch (e) {
-        setError(humanizeCircleFetchError(e, t));
+        applyVoiceError(e, () => void joinFromInviteByCircle(circleId));
       } finally {
         setStartBusy(false);
       }
     },
-    [activeCall, isZh, joinAndEnterCall, t, voiceWorkerReady]
+    [activeCall, isZh, joinAndEnterCall, applyVoiceError, voiceWorkerReady]
   );
 
   const inviteFxLock = useRef(false);
 
   useEffect(() => {
     if (Platform.OS !== 'web' || typeof window === 'undefined') return;
+    const pathMatch = window.location.pathname.match(/^\/r\/([^/]+)\/?$/i);
+    if (pathMatch?.[1]) {
+      try {
+        sessionStorage.setItem(
+          PENDING_VOICE_INVITE_SESSION_KEY,
+          JSON.stringify({ inviteToken: pathMatch[1].trim() })
+        );
+        window.history.replaceState({}, '', '/rooms/voice');
+      } catch {
+        /* */
+      }
+      return;
+    }
     const params = new URLSearchParams(window.location.search);
     const voiceJoin = params.get('voiceJoin')?.trim();
     const voiceCircle = params.get('voiceCircle')?.trim();
@@ -734,7 +843,7 @@ export default function RoomsScreen({ onOpenCircleChat }: Props) {
       }
       return;
     }
-    if (!meeting && !circle) {
+    if (!meeting && !circle && !inviteToken) {
       try {
         sessionStorage.removeItem(PENDING_VOICE_INVITE_SESSION_KEY);
       } catch {
@@ -752,6 +861,14 @@ export default function RoomsScreen({ onOpenCircleChat }: Props) {
       try {
         if (meeting) {
           await joinDmMeetingAsCallee(meeting);
+        } else if (inviteToken) {
+          const s = await ensureSession();
+          const room = await fetchVoiceRoomByInviteApi(s.userId, inviteToken);
+          await load();
+          const list = await fetchActiveVoiceRoomsApi(s.userId);
+          const live = list.find((r) => r.roomId === room.roomId || r.circleId === room.circleId);
+          if (live) await joinAndEnterCall(live);
+          else await joinFromInviteByCircle(room.circleId);
         } else if (circle) {
           await joinFromInviteByCircle(circle);
         }
@@ -766,6 +883,8 @@ export default function RoomsScreen({ onOpenCircleChat }: Props) {
     busyRoomId,
     joinDmMeetingAsCallee,
     joinFromInviteByCircle,
+    load,
+    joinAndEnterCall,
   ]);
 
   useEffect(() => {
@@ -802,13 +921,13 @@ export default function RoomsScreen({ onOpenCircleChat }: Props) {
       try {
         await load();
       } catch (e) {
-        if (alive) setError(humanizeCircleFetchError(e, t));
+        if (alive) applyVoiceError(e, () => void load());
       }
     })();
     return () => {
       alive = false;
     };
-  }, [load, t]);
+  }, [load, applyVoiceError]);
 
   useEffect(() => {
     if (nav.activeTab !== 'rooms') return;
@@ -825,11 +944,11 @@ export default function RoomsScreen({ onOpenCircleChat }: Props) {
     try {
       await load();
     } catch (e) {
-      setError(humanizeCircleFetchError(e, t));
+      applyVoiceError(e, () => void load());
     } finally {
       setRefreshing(false);
     }
-  }, [load, t]);
+  }, [load, applyVoiceError]);
 
   useEffect(() => {
     if (Platform.OS !== 'web' || typeof window === 'undefined') return;
@@ -1341,7 +1460,11 @@ export default function RoomsScreen({ onOpenCircleChat }: Props) {
           contentContainerStyle={styles.comingSoonWrap}
           keyboardShouldPersistTaps="handled"
         >
-          <AppScreenHeader title={t('nav.rooms')} style={{ paddingBottom: 8 }} />
+          <AppScreenHeader
+            titleLeading={<BrandedHeaderMark />}
+            title={t('nav.rooms')}
+            style={{ paddingBottom: 8 }}
+          />
           {renderModeStrip('shell')}
           {renderCompanionBody()}
         </ScrollView>
@@ -1376,6 +1499,7 @@ export default function RoomsScreen({ onOpenCircleChat }: Props) {
       }
     >
       <AppScreenHeader
+        titleLeading={<BrandedHeaderMark />}
         title={t('nav.rooms')}
         subtitle={roomsTabIsVoice ? t('rooms.subtitle.voice') : t('rooms.subtitle.video')}
         end={
@@ -1438,16 +1562,7 @@ export default function RoomsScreen({ onOpenCircleChat }: Props) {
 
       {roomsTabIsVoice ? (
         <>
-          {error ? (
-            <View
-              style={[
-                vodStyles.alertBox,
-                { borderColor: theme.errorBorder, backgroundColor: theme.errorBg },
-              ]}
-            >
-              <Text style={[vodStyles.alertText, { color: theme.errorText }]}>{error}</Text>
-            </View>
-          ) : null}
+          {renderVoiceErrorBanner()}
           {!voiceWorkerReady && !error ? (
             <View
               style={[
@@ -1536,16 +1651,7 @@ export default function RoomsScreen({ onOpenCircleChat }: Props) {
         </>
       ) : (
         <>
-          {error ? (
-            <View
-              style={[
-                vodStyles.alertBox,
-                { borderColor: theme.errorBorder, backgroundColor: theme.errorBg },
-              ]}
-            >
-              <Text style={[vodStyles.alertText, { color: theme.errorText }]}>{error}</Text>
-            </View>
-          ) : null}
+          {renderVoiceErrorBanner()}
           {!voiceWorkerReady && !error ? (
             <View
               style={[
@@ -1635,139 +1741,14 @@ export default function RoomsScreen({ onOpenCircleChat }: Props) {
       )}
       </ScrollView>
 
-      <Modal
+      <CreateRoomWizard
         visible={createWizardOpen}
-        transparent
-        animationType="fade"
-        onRequestClose={closeCreateWizard}
-      >
-        <View style={vodStyles.createModalBackdrop}>
-          <View style={[vodStyles.createModalCard, { backgroundColor: theme.surface, borderColor: theme.border }]}>
-            <Text style={[vodStyles.createModalTitle, { color: theme.text }]}>
-              {isZh ? '创建房间' : 'Create room'}
-            </Text>
-            <Text style={[vodStyles.createModalSub, { color: theme.textSecondary }]}>
-              {selectedCreateRoomKind === 'video'
-                ? isZh
-                  ? '选择圈子并创建视频房。该房间会显示在对应圈子的直播列表中。'
-                  : 'Pick a circle and create a video room for that community.'
-                : isZh
-                  ? '选择圈子并创建语音房。该房间会显示在对应圈子的房间列表中。'
-                  : 'Pick a circle and create a voice room for that community.'}
-            </Text>
-            <View style={vodStyles.createKindRow}>
-              {(['voice', 'video'] as const).map((kind) => {
-                const selected = selectedCreateRoomKind === kind;
-                return (
-                  <Pressable
-                    key={kind}
-                    disabled={startBusy || createChoicesBusy}
-                    onPress={() => setSelectedCreateRoomKind(kind)}
-                    style={({ pressed }) => [
-                      vodStyles.createKindChip,
-                      {
-                        borderColor: selected ? theme.accent : theme.borderSubtle,
-                        backgroundColor: selected ? theme.accentSoft : theme.surfaceAlt,
-                        opacity: startBusy || createChoicesBusy ? 0.65 : pressed ? 0.9 : 1,
-                      },
-                    ]}
-                  >
-                    {kind === 'video' ? (
-                      <Video size={16} color={selected ? theme.accent : theme.textSecondary} strokeWidth={2.2} />
-                    ) : (
-                      <Mic size={16} color={selected ? theme.accent : theme.textSecondary} strokeWidth={2.2} />
-                    )}
-                    <Text
-                      style={[
-                        vodStyles.createKindChipText,
-                        { color: selected ? theme.accent : theme.textSecondary },
-                      ]}
-                    >
-                      {kind === 'video' ? (isZh ? '视频房' : 'Video room') : (isZh ? '语音房' : 'Voice room')}
-                    </Text>
-                  </Pressable>
-                );
-              })}
-            </View>
-            <ScrollView style={vodStyles.createCircleScroll} keyboardShouldPersistTaps="handled">
-              {createChoicesBusy ? (
-                <View style={vodStyles.createPickerBusy}>
-                  <ActivityIndicator color={theme.accent} />
-                </View>
-              ) : createCircleChoices.length === 0 ? (
-                <Text style={{ color: theme.textSecondary, paddingVertical: 12, fontSize: 13 }}>
-                  {isZh ? '请先加入圈子，再在圈子中开播。' : 'Join a circle first, then start a room for it.'}
-                </Text>
-              ) : (
-                createCircleChoices.map((c) => {
-                  const iconUri = c.iconUrl ? resolveAbsoluteCircleMediaUrl(c.iconUrl) : null;
-                  const selected = selectedCreateCircleId === c.circleId;
-                  return (
-                    <Pressable
-                      key={c.circleId}
-                      disabled={startBusy}
-                      onPress={() => setSelectedCreateCircleId(c.circleId)}
-                      style={({ pressed }) => [
-                        vodStyles.createCircleRow,
-                        {
-                          borderColor: selected ? theme.accent : theme.borderSubtle,
-                          backgroundColor: selected ? theme.accentSoft : theme.surfaceAlt,
-                          opacity: startBusy ? 0.55 : pressed ? 0.9 : 1,
-                        },
-                      ]}
-                    >
-                      <View style={[vodStyles.createCircleIcon, { borderColor: theme.border }]}>
-                        {iconUri ? (
-                          <Image source={{ uri: iconUri }} style={{ width: 40, height: 40, borderRadius: 10 }} />
-                        ) : (
-                          <Text style={{ fontWeight: '800', color: theme.accent, fontSize: 15 }}>
-                            {initialsFromDisplayName(c.title)}
-                          </Text>
-                        )}
-                      </View>
-                      <View style={{ flex: 1, minWidth: 0 }}>
-                        <Text style={[vodStyles.createCircleTitle, { color: theme.text }]} numberOfLines={2}>
-                          {c.title}
-                        </Text>
-                        {c.slug ? (
-                          <Text style={[vodStyles.createCircleSlug, { color: theme.textSecondary }]} numberOfLines={1}>
-                            {c.slug.startsWith('/') ? c.slug : `/${c.slug}`}
-                          </Text>
-                        ) : null}
-                      </View>
-                      {selectedCreateRoomKind === 'video' ? (
-                        <Video size={18} color={theme.textMuted} strokeWidth={2} />
-                      ) : (
-                        <Mic size={18} color={theme.textMuted} strokeWidth={2} />
-                      )}
-                    </Pressable>
-                  );
-                })
-              )}
-            </ScrollView>
-            <Pressable
-              onPress={() => void startRoomFromCreateForm()}
-              disabled={startBusy || createChoicesBusy || createCircleChoices.length === 0}
-              style={({ pressed }) => [
-                vodStyles.createModalPrimaryBtn,
-                { backgroundColor: theme.accent },
-                (startBusy || createChoicesBusy || createCircleChoices.length === 0) && { opacity: 0.55 },
-                pressed && { opacity: 0.85 },
-              ]}
-            >
-              {startBusy ? <ActivityIndicator color={theme.accentFg} /> : null}
-              <Text style={[vodStyles.createModalPrimaryBtnText, { color: theme.accentFg }]}>
-                {isZh ? '创建房间' : 'Create room'}
-              </Text>
-            </Pressable>
-            <Pressable onPress={closeCreateWizard} style={vodStyles.createModalDismiss}>
-              <Text style={[vodStyles.createModalDismissText, { color: theme.textSecondary }]}>
-                {isZh ? '取消' : 'Cancel'}
-              </Text>
-            </Pressable>
-          </View>
-        </View>
-      </Modal>
+        circles={createCircleChoices}
+        defaultKind={selectedCreateRoomKind}
+        busy={startBusy || createChoicesBusy}
+        onClose={closeCreateWizard}
+        onSubmit={(payload) => void startRoomFromWizard(payload)}
+      />
     </>
   );
 }
@@ -1938,6 +1919,9 @@ const vodStyles = StyleSheet.create({
     marginBottom: 12,
   },
   alertText: { fontWeight: '700', fontSize: 13, lineHeight: 18 },
+  alertActions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 10 },
+  alertBtn: { paddingHorizontal: 14, paddingVertical: 8, borderRadius: 10 },
+  alertBtnText: { fontSize: 13, fontWeight: '800' },
   emptyWrap: { marginTop: 8, marginBottom: 12 },
   roomCard: {
     borderRadius: 14,

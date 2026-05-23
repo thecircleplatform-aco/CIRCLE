@@ -32,7 +32,9 @@ import {
 import Animated, { FadeIn, FadeInUp } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useShellTheme } from '../../contexts/ShellThemeContext';
+import { settingsPageBackground, youPageBackground } from '../../components/profile/youPageColors';
 import type { UpdateAccountProfileBody } from '../../lib/accountCenterApi';
+import type { ShellTheme } from '../../lib/shellTheme';
 
 type Props = {
   displayName: string;
@@ -49,6 +51,8 @@ type Props = {
   profileWebsite?: string;
   onBack: () => void;
   onSave: (next: UpdateAccountProfileBody) => Promise<void>;
+  /** When true, hides top chrome (used inside You profile shell). */
+  embedded?: boolean;
 };
 
 const PRESET_ACCENTS = ['#6366f1', '#8b5cf6', '#ec4899', '#f59e0b', '#10b981', '#3b82f6', '#ef4444', '#14b8a6'];
@@ -56,19 +60,40 @@ const PRESET_ACCENTS = ['#6366f1', '#8b5cf6', '#ec4899', '#f59e0b', '#10b981', '
 const WEB_INPUT_NO_RING =
   Platform.OS === 'web' ? { outlineWidth: 0, outlineColor: 'transparent', boxShadow: 'none' } : {};
 
+function youCardShadow(theme: ShellTheme) {
+  if (theme.mode !== 'light') return {};
+  return Platform.OS === 'web'
+    ? { boxShadow: '0 1px 6px rgba(15, 23, 42, 0.06)' }
+    : {
+        shadowColor: '#0f172a',
+        shadowOffset: { width: 0, height: 1 },
+        shadowOpacity: 0.06,
+        shadowRadius: 6,
+        elevation: 2,
+      };
+}
+
 function SectionCard({
   children,
   theme,
   delay = 0,
+  embedded = false,
 }: {
   children: React.ReactNode;
-  theme: ReturnType<typeof useShellTheme>['theme'];
+  theme: ShellTheme;
   delay?: number;
+  embedded?: boolean;
 }) {
-  return (
-    <Animated.View
-      entering={FadeInUp.duration(400).delay(delay)}
-      style={{
+  const cardStyle = embedded
+    ? {
+        backgroundColor: theme.mode === 'dark' ? theme.surface : '#ffffff',
+        borderColor: theme.borderSubtle,
+        borderWidth: StyleSheet.hairlineWidth,
+        borderRadius: 16,
+        padding: 16,
+        ...youCardShadow(theme),
+      }
+    : {
         backgroundColor: theme.surface,
         borderColor: theme.border,
         borderWidth: 1,
@@ -84,20 +109,30 @@ function SectionCard({
             elevation: 3,
           },
         }),
-      }}
-    >
-      {children}
-    </Animated.View>
-  );
+      };
+
+  const body = <View style={cardStyle}>{children}</View>;
+  if (embedded) return body;
+  return <Animated.View entering={FadeInUp.duration(400).delay(delay)}>{body}</Animated.View>;
 }
 
-function SectionTitle({ icon: Icon, title, theme }: { icon: any; title: string; theme: any }) {
+function SectionTitle({
+  icon: Icon,
+  title,
+  theme,
+  embedded = false,
+}: {
+  icon: React.ComponentType<{ size?: number; color?: string; strokeWidth?: number }>;
+  title: string;
+  theme: ShellTheme;
+  embedded?: boolean;
+}) {
   return (
-    <View style={styles.sectionHeader}>
-      <View style={[styles.sectionIconWrap, { backgroundColor: theme.accentSoft }]}>
-        <Icon size={16} color={theme.accent} strokeWidth={2} />
+    <View style={[styles.sectionHeader, embedded && styles.sectionHeaderEmbedded]}>
+      <View style={[styles.sectionIconWrap, embedded && styles.sectionIconWrapEmbedded, { backgroundColor: theme.accentSoft }]}>
+        <Icon size={embedded ? 15 : 16} color={theme.accent} strokeWidth={2} />
       </View>
-      <Text style={[styles.sectionTitle, { color: theme.text }]}>{title}</Text>
+      <Text style={[styles.sectionTitle, embedded && styles.sectionTitleEmbedded, { color: theme.text }]}>{title}</Text>
     </View>
   );
 }
@@ -114,22 +149,24 @@ function InputField({
   editable = true,
   autoCapitalize = 'sentences',
   icon: Icon,
+  embedded = false,
 }: {
   label: string;
   value: string;
   onChangeText: (text: string) => void;
   placeholder: string;
-  theme: any;
+  theme: ShellTheme;
   multiline?: boolean;
   numberOfLines?: number;
   maxLength?: number;
   editable?: boolean;
   autoCapitalize?: 'none' | 'sentences' | 'words' | 'characters';
-  icon?: any;
+  icon?: React.ComponentType<{ size?: number; color?: string }>;
+  embedded?: boolean;
 }) {
   return (
-    <View style={styles.fieldWrap}>
-      <Text style={[styles.label, { color: theme.textSecondary }]}>{label}</Text>
+    <View style={[styles.fieldWrap, embedded && styles.fieldWrapEmbedded]}>
+      <Text style={[styles.label, embedded && styles.labelEmbedded, { color: theme.textSecondary }]}>{label}</Text>
       <View style={[styles.inputContainer, { borderColor: theme.inputBorder, backgroundColor: theme.inputBg }]}>
         {Icon && (
           <View style={styles.inputIcon}>
@@ -175,10 +212,12 @@ export default function EditProfileScreen({
   profileWebsite = '',
   onBack,
   onSave,
+  embedded = false,
 }: Props) {
   const { mode, theme } = useShellTheme();
   const insets = useSafeAreaInsets();
   const dark = mode === 'dark';
+  const pageBg = embedded ? youPageBackground(mode) : settingsPageBackground(mode);
   const [name, setName] = useState(displayName);
   const [bioText, setBioText] = useState(bio);
   const [banner, setBanner] = useState(profileBannerUrl);
@@ -252,7 +291,7 @@ export default function EditProfileScreen({
         profileRelationship: rel.trim(),
         profileWebsite: web.trim(),
       });
-      onBack();
+      if (!embedded) onBack();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -261,33 +300,66 @@ export default function EditProfileScreen({
   };
 
   return (
-    <View style={[styles.root, { backgroundColor: theme.bg }]}>
-      <StatusBar style={dark ? 'light' : 'dark'} />
-      
-      {/* Premium Header */}
-      <View style={[styles.header, { backgroundColor: theme.surface, borderBottomColor: theme.border }]}>
-        <Pressable style={({ pressed }) => [styles.headerBtn, pressed && { opacity: 0.7 }]} onPress={onBack}>
-          <ArrowLeft size={22} color={theme.icon} strokeWidth={2} />
-        </Pressable>
-        <Text style={[styles.headerTitle, { color: theme.text }]}>Edit Profile</Text>
-        <Pressable
-          style={({ pressed }) => [
-            styles.saveHeaderBtn,
-            { backgroundColor: theme.accent },
-            (pressed || saving) && { opacity: 0.85 },
-          ]}
-          onPress={() => void submit()}
-          disabled={saving}
-        >
-          {saving ? (
-            <ActivityIndicator color={theme.accentFg} size="small" />
-          ) : (
-            <Save size={18} color={theme.accentFg} strokeWidth={2} />
-          )}
-        </Pressable>
-      </View>
+    <View style={[styles.root, { backgroundColor: pageBg }]}>
+      {!embedded ? <StatusBar style={dark ? 'light' : 'dark'} /> : null}
 
-      <ScrollView contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + 40 }]} showsVerticalScrollIndicator={false}>
+      {!embedded ? (
+        <View style={[styles.header, { backgroundColor: theme.surface, borderBottomColor: theme.border }]}>
+          <Pressable style={({ pressed }) => [styles.headerBtn, pressed && { opacity: 0.7 }]} onPress={onBack}>
+            <ArrowLeft size={22} color={theme.icon} strokeWidth={2} />
+          </Pressable>
+          <Text style={[styles.headerTitle, { color: theme.text }]}>Edit Profile</Text>
+          <Pressable
+            style={({ pressed }) => [
+              styles.saveHeaderBtn,
+              { backgroundColor: theme.accent },
+              (pressed || saving) && { opacity: 0.85 },
+            ]}
+            onPress={() => void submit()}
+            disabled={saving}
+          >
+            {saving ? (
+              <ActivityIndicator color={theme.accentFg} size="small" />
+            ) : (
+              <Save size={18} color={theme.accentFg} strokeWidth={2} />
+            )}
+          </Pressable>
+        </View>
+      ) : (
+        <View style={styles.embeddedToolbar}>
+          <Text style={[styles.embeddedToolbarTitle, { color: theme.text }]}>Edit profile</Text>
+          <Pressable
+            style={({ pressed }) => [
+              styles.embeddedSaveChip,
+              { backgroundColor: theme.accent },
+              (pressed || saving) && { opacity: 0.85 },
+            ]}
+            onPress={() => void submit()}
+            disabled={saving}
+            accessibilityRole="button"
+            accessibilityLabel="Save profile"
+          >
+            {saving ? (
+              <ActivityIndicator color={theme.accentFg} size="small" />
+            ) : (
+              <>
+                <Save size={16} color={theme.accentFg} strokeWidth={2.2} />
+                <Text style={[styles.embeddedSaveChipText, { color: theme.accentFg }]}>Save</Text>
+              </>
+            )}
+          </Pressable>
+        </View>
+      )}
+
+      <ScrollView
+        style={embedded ? { flex: 1, backgroundColor: pageBg } : undefined}
+        contentContainerStyle={[
+          styles.content,
+          embedded && styles.contentEmbedded,
+          { paddingBottom: insets.bottom + (embedded ? 20 : 40) },
+        ]}
+        showsVerticalScrollIndicator={false}
+      >
         {/* Error Banner */}
         {error ? (
           <Animated.View entering={FadeIn} style={[styles.errorBanner, { backgroundColor: theme.errorBg, borderColor: theme.errorBorder }]}>
@@ -296,8 +368,8 @@ export default function EditProfileScreen({
         ) : null}
 
         {/* Visual Identity Section */}
-        <SectionCard theme={theme} delay={0}>
-          <SectionTitle icon={Sparkles} title="Visual Identity" theme={theme} />
+        <SectionCard theme={theme} delay={0} embedded={embedded}>
+          <SectionTitle icon={Sparkles} title="Visual Identity" theme={theme} embedded={embedded} />
           
           {/* Avatar Preview */}
           <View style={styles.avatarSection}>
@@ -459,14 +531,15 @@ export default function EditProfileScreen({
         </SectionCard>
 
         {/* Basic Info Section */}
-        <SectionCard theme={theme} delay={100}>
-          <SectionTitle icon={User} title="Basic Information" theme={theme} />
+        <SectionCard theme={theme} delay={100} embedded={embedded}>
+          <SectionTitle icon={User} title="Basic Information" theme={theme} embedded={embedded} />
           <InputField
             label="Display Name"
             value={name}
             onChangeText={setName}
             placeholder="How people see you"
             theme={theme}
+            embedded={embedded}
             icon={User}
             editable={!saving}
           />
@@ -476,6 +549,7 @@ export default function EditProfileScreen({
             onChangeText={setBioText}
             placeholder="Tell people about yourself"
             theme={theme}
+            embedded={embedded}
             multiline
             numberOfLines={3}
             maxLength={480}
@@ -485,14 +559,15 @@ export default function EditProfileScreen({
         </SectionCard>
 
         {/* Personal Details */}
-        <SectionCard theme={theme} delay={200}>
-          <SectionTitle icon={Briefcase} title="Personal Details" theme={theme} />
+        <SectionCard theme={theme} delay={200} embedded={embedded}>
+          <SectionTitle icon={Briefcase} title="Personal Details" theme={theme} embedded={embedded} />
           <InputField
             label="Occupation"
             value={occ}
             onChangeText={setOcc}
             placeholder="What do you do?"
             theme={theme}
+            embedded={embedded}
             icon={Briefcase}
             editable={!saving}
           />
@@ -502,6 +577,7 @@ export default function EditProfileScreen({
             onChangeText={setLoc}
             placeholder="City, Country"
             theme={theme}
+            embedded={embedded}
             icon={MapPin}
             editable={!saving}
           />
@@ -511,6 +587,7 @@ export default function EditProfileScreen({
             onChangeText={setLangs}
             placeholder="e.g. English, Spanish"
             theme={theme}
+            embedded={embedded}
             icon={Globe}
             editable={!saving}
           />
@@ -520,20 +597,22 @@ export default function EditProfileScreen({
             onChangeText={setRel}
             placeholder="e.g. Single, Married"
             theme={theme}
+            embedded={embedded}
             icon={Heart}
             editable={!saving}
           />
         </SectionCard>
 
         {/* Interests & More */}
-        <SectionCard theme={theme} delay={300}>
-          <SectionTitle icon={Users} title="Interests & Purpose" theme={theme} />
+        <SectionCard theme={theme} delay={300} embedded={embedded}>
+          <SectionTitle icon={Users} title="Interests & Purpose" theme={theme} embedded={embedded} />
           <InputField
             label="Interests"
             value={interests}
             onChangeText={setInterests}
             placeholder="What are you passionate about?"
             theme={theme}
+            embedded={embedded}
             multiline
             numberOfLines={2}
             editable={!saving}
@@ -544,6 +623,7 @@ export default function EditProfileScreen({
             onChangeText={setPurpose}
             placeholder="Why are you here?"
             theme={theme}
+            embedded={embedded}
             multiline
             numberOfLines={2}
             editable={!saving}
@@ -554,6 +634,7 @@ export default function EditProfileScreen({
             onChangeText={setWeb}
             placeholder="https://yourwebsite.com"
             theme={theme}
+            embedded={embedded}
             icon={Link}
             autoCapitalize="none"
             editable={!saving}
@@ -561,26 +642,58 @@ export default function EditProfileScreen({
         </SectionCard>
 
         {/* Save Button Footer */}
-        <Animated.View entering={FadeInUp.duration(400).delay(400)} style={styles.footer}>
-          <Pressable
-            style={({ pressed }) => [
-              styles.saveBtn,
-              { backgroundColor: theme.accent },
-              (pressed || saving) && { opacity: 0.9 },
+        {embedded ? (
+          <View
+            style={[
+              styles.footerEmbedded,
+              {
+                backgroundColor: theme.mode === 'dark' ? theme.surface : '#ffffff',
+                borderColor: theme.borderSubtle,
+              },
+              youCardShadow(theme),
             ]}
-            onPress={() => void submit()}
-            disabled={saving}
           >
-            {saving ? (
-              <ActivityIndicator color={theme.accentFg} size="small" />
-            ) : (
-              <>
-                <Save size={18} color={theme.accentFg} strokeWidth={2.5} />
-                <Text style={[styles.saveBtnText, { color: theme.accentFg }]}>Save Changes</Text>
-              </>
-            )}
-          </Pressable>
-        </Animated.View>
+            <Pressable
+              style={({ pressed }) => [
+                styles.saveBtnEmbedded,
+                { backgroundColor: theme.accent },
+                (pressed || saving) && { opacity: 0.9 },
+              ]}
+              onPress={() => void submit()}
+              disabled={saving}
+            >
+              {saving ? (
+                <ActivityIndicator color={theme.accentFg} size="small" />
+              ) : (
+                <>
+                  <Save size={18} color={theme.accentFg} strokeWidth={2.5} />
+                  <Text style={[styles.saveBtnText, { color: theme.accentFg }]}>Save changes</Text>
+                </>
+              )}
+            </Pressable>
+          </View>
+        ) : (
+          <Animated.View entering={FadeInUp.duration(400).delay(400)} style={styles.footer}>
+            <Pressable
+              style={({ pressed }) => [
+                styles.saveBtn,
+                { backgroundColor: theme.accent },
+                (pressed || saving) && { opacity: 0.9 },
+              ]}
+              onPress={() => void submit()}
+              disabled={saving}
+            >
+              {saving ? (
+                <ActivityIndicator color={theme.accentFg} size="small" />
+              ) : (
+                <>
+                  <Save size={18} color={theme.accentFg} strokeWidth={2.5} />
+                  <Text style={[styles.saveBtnText, { color: theme.accentFg }]}>Save Changes</Text>
+                </>
+              )}
+            </Pressable>
+          </Animated.View>
+        )}
       </ScrollView>
     </View>
   );
@@ -597,7 +710,30 @@ const styles = StyleSheet.create({
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
   headerBtn: { padding: 8, borderRadius: 10 },
+  embeddedToolbar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 12,
+    paddingTop: 4,
+    paddingBottom: 10,
+    gap: 12,
+  },
+  embeddedToolbarTitle: { fontSize: 16, fontWeight: '700', letterSpacing: -0.2, flex: 1 },
+  embeddedSaveChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 12,
+  },
+  embeddedSaveChipText: { fontSize: 14, fontWeight: '700' },
   headerTitle: { fontSize: 18, fontWeight: '800', letterSpacing: -0.3 },
+  contentEmbedded: { paddingHorizontal: 12, paddingTop: 4, gap: 12 },
+  sectionHeaderEmbedded: { marginBottom: 14 },
+  sectionIconWrapEmbedded: { width: 32, height: 32, borderRadius: 10 },
+  sectionTitleEmbedded: { fontSize: 15, fontWeight: '700', letterSpacing: -0.2 },
   saveHeaderBtn: {
     width: 40,
     height: 40,
@@ -636,7 +772,9 @@ const styles = StyleSheet.create({
   },
   sectionTitle: { fontSize: 16, fontWeight: '800', letterSpacing: -0.3 },
   fieldWrap: { marginBottom: 16 },
+  fieldWrapEmbedded: { marginBottom: 12 },
   label: { fontSize: 13, fontWeight: '600', marginBottom: 8 },
+  labelEmbedded: { fontSize: 12, fontWeight: '600', marginBottom: 6 },
   inputContainer: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -752,6 +890,21 @@ const styles = StyleSheet.create({
   },
   accentInput: { fontSize: 14, fontWeight: '600', minWidth: 80 },
   footer: { marginTop: 8, marginBottom: 20 },
+  footerEmbedded: {
+    marginTop: 4,
+    marginBottom: 8,
+    borderRadius: 16,
+    borderWidth: StyleSheet.hairlineWidth,
+    padding: 12,
+  },
+  saveBtnEmbedded: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 10,
+    paddingVertical: 14,
+    borderRadius: 12,
+  },
   saveBtn: {
     flexDirection: 'row',
     alignItems: 'center',

@@ -1,8 +1,12 @@
 import {
+  Camera,
   ImagePlus,
   Keyboard as KeyboardIcon,
   Lock,
+  Maximize2,
   Mic,
+  X,
+  Paperclip,
   Pause,
   Play,
   Plus,
@@ -24,6 +28,7 @@ import {
   ActivityIndicator,
   Animated,
   Image,
+  KeyboardAvoidingView,
   Modal,
   NativeSyntheticEvent,
   Platform,
@@ -43,8 +48,9 @@ import {
 
 import { discoverUsersForDmApi, type DiscoverableDmUser } from '../lib/circleSpacesApi';
 import { getActiveMention, mentionDisplayToken, type MentionRange } from '../lib/chatMentionUtils';
+import { CHAT_TILE_BASE_COLOR } from '../assets/screen-backgrounds/loadTileInner';
 import { CHAT_BUBBLE } from '../lib/chatBubbleTheme';
-import { resolveShadow } from '../lib/platformShadow';
+import { getShellTheme } from '../lib/shellTheme';
 import type { ReplyTarget } from '../lib/replyTypes';
 import { avatarStyleForGender } from '../lib/userGender';
 import type { VoiceRecorderControls } from '../hooks/useVoiceRecorder';
@@ -52,10 +58,14 @@ import { ReplyPreviewComposer } from './quickReply/ReplyPreviewComposer';
 import { WaveformVisualizer } from './WaveformVisualizer';
 import { parseInlineRichText } from '../src/shared/composer/richText';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { chatKeyboardAvoidingBehavior } from '../lib/chatComposerLayout';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 
 /** Single-line composer height — kept compact for a denser, more “product” feel. */
 const MIN_INPUT_H = 44;
+/** ~5 lines in the dock before the expand affordance appears. */
+const MAX_INLINE_INPUT_LINES = 5;
+const EXPAND_INSET = 36;
 const INPUT_PAD_V = 10;
 const ICON = '#1a1a1a';
 const ICON_MUTED = '#8D959E';
@@ -76,7 +86,7 @@ const SLASH_COMMANDS = [
   {
     key: 'eddie',
     command: '/eddie',
-    title: 'Eddie Companion',
+    title: 'Eddie',
     description: 'Open the smiley panel → Eddie for chat-aware coaching; /eddie for live circle metrics',
     tint: '#0369a1',
   },
@@ -148,6 +158,8 @@ export type ChatComposerProps = {
   mediaReadyToSend?: boolean;
   /** Empty-field hint in the composer pill (default: “Write a message…”). */
   inputPlaceholder?: string;
+  /** No full-width footer sheet — only the floating input pill (thread / overlay chats). */
+  floatingFooter?: boolean;
 };
 
 export const ChatComposer = forwardRef<ChatComposerRef, ChatComposerProps>(
@@ -181,14 +193,23 @@ export const ChatComposer = forwardRef<ChatComposerRef, ChatComposerProps>(
       voiceCaptureEnabled = true,
       mediaReadyToSend = false,
       inputPlaceholder,
+      floatingFooter = false,
     },
     ref
   ) {
     const insets = useSafeAreaInsets();
+    const shell = useMemo(() => getShellTheme(darkMode ? 'dark' : 'light'), [darkMode]);
     const inputRef = useRef<TextInput>(null);
+    const fullScreenInputRef = useRef<TextInput>(null);
     const minBar = compactDensity ? 36 : MIN_INPUT_H;
     const inputPadV = compactDensity ? 6 : INPUT_PAD_V;
+    const lineH = compactDensity ? 18 : 20;
+    const maxInlineInputH = useMemo(
+      () => Math.round(minBar + lineH * (MAX_INLINE_INPUT_LINES - 1)),
+      [compactDensity, lineH, minBar]
+    );
     const [inputHeight, setInputHeight] = useState(minBar);
+    const [fullScreenComposerOpen, setFullScreenComposerOpen] = useState(false);
     const pulseScale = useRef(new Animated.Value(1)).current;
     const ringGlowOpacity = useRef(new Animated.Value(1)).current;
     const prevDraftRef = useRef<string>('');
@@ -393,12 +414,35 @@ export const ChatComposer = forwardRef<ChatComposerRef, ChatComposerProps>(
     }, [value, typingAccentGlow, pulseScale, ringGlowOpacity]);
 
     const onContentSizeChange = useCallback(
-      (_e: NativeSyntheticEvent<TextInputContentSizeChangeEventData>) => {
-        // Keep composer height stable and professional across platforms.
-        setInputHeight(minBar);
+      (e: NativeSyntheticEvent<TextInputContentSizeChangeEventData>) => {
+        const contentH = e.nativeEvent.contentSize.height;
+        const padded = Math.ceil(contentH) + inputPadV * 2;
+        setInputHeight(Math.min(maxInlineInputH, Math.max(minBar, padded)));
       },
-      [minBar]
+      [inputPadV, maxInlineInputH, minBar]
     );
+
+    const openFullScreenComposer = useCallback(() => {
+      setFullScreenComposerOpen(true);
+    }, []);
+
+    const closeFullScreenComposer = useCallback(() => {
+      setFullScreenComposerOpen(false);
+      requestAnimationFrame(() => inputRef.current?.focus());
+    }, []);
+
+    const trySendFromFullScreen = useCallback(() => {
+      if (!connected) return;
+      if (!value.trim() && !mediaAugmentsSend) return;
+      onSend();
+      setFullScreenComposerOpen(false);
+    }, [connected, value, onSend, mediaAugmentsSend]);
+
+    useEffect(() => {
+      if (!fullScreenComposerOpen) return;
+      const timer = setTimeout(() => fullScreenInputRef.current?.focus(), 80);
+      return () => clearTimeout(timer);
+    }, [fullScreenComposerOpen]);
 
     const trySend = useCallback(() => {
       if (!connected) return;
@@ -543,6 +587,11 @@ export const ChatComposer = forwardRef<ChatComposerRef, ChatComposerProps>(
     );
     const voicePreviewPhase = Boolean(voiceInline && voiceInline.phase === 'preview');
 
+    const atInlineCap = inputHeight >= maxInlineInputH - 2;
+    const showExpandComposer =
+      atInlineCap && value.length > 0 && !voiceShowChrome && connected;
+    const inputRightPad = showExpandComposer ? EXPAND_INSET : 16;
+
     const voicePanGesture = useMemo(
       () =>
         Gesture.Pan()
@@ -584,9 +633,11 @@ export const ChatComposer = forwardRef<ChatComposerRef, ChatComposerProps>(
       if (accessoryOpen || voiceShowChrome) setAttachOpen(false);
     }, [accessoryOpen, voiceShowChrome, setAttachOpen]);
 
-    const useTypingRing = Boolean(typingAccentGlow && hasTyped);
-    /** Gradient ring carries the accent; inner pill stays softly lifted. */
-    const pillShadowLayer = Platform.OS === 'web' ? styles.pillShadowWeb : styles.pillShadowNative;
+    const whatsappStyle = Boolean(floatingFooter && !compactDensity && Platform.OS !== 'web');
+    const useTypingRing = Boolean(typingAccentGlow && hasTyped && !whatsappStyle);
+    const fieldHint = whatsappStyle ? 'Message' : emptyFieldHint;
+    /** Flat pill — no drop shadow (Telegram-style dock). */
+    const pillFlatLayer = styles.pillNoShadow;
     const webTypingRingGradient: ViewStyle | null =
       useTypingRing && Platform.OS === 'web'
         ? ({
@@ -595,7 +646,22 @@ export const ChatComposer = forwardRef<ChatComposerRef, ChatComposerProps>(
         : null;
 
     return (
-      <View style={[styles.footer, compactDensity && styles.footerCompact, { pointerEvents: 'box-none' }]}>
+      <View
+        style={[
+          styles.footer,
+          (compactDensity || floatingFooter) && styles.footerCompact,
+          {
+            pointerEvents: 'box-none',
+            ...(floatingFooter
+              ? { backgroundColor: 'transparent', borderTopWidth: 0 }
+              : {
+                  backgroundColor: shell.surface,
+                  borderTopWidth: StyleSheet.hairlineWidth,
+                  borderTopColor: shell.border,
+                }),
+          },
+        ]}
+      >
         {showMentionMenu ? (
           <View
             style={[
@@ -705,7 +771,20 @@ export const ChatComposer = forwardRef<ChatComposerRef, ChatComposerProps>(
           </View>
         ) : null}
         {replyTarget ? (
-          <View style={styles.replyPad}>
+          <View
+            style={[
+              styles.replyPad,
+              floatingFooter && styles.replyPadFloating,
+              {
+                backgroundColor: floatingFooter
+                  ? darkMode
+                    ? 'rgba(31, 44, 52, 0.94)'
+                    : 'rgba(255, 255, 255, 0.94)'
+                  : shell.surface2,
+                borderColor: shell.borderSubtle,
+              },
+            ]}
+          >
             <ReplyPreviewComposer target={replyTarget} onClear={() => onClearReply?.()} />
           </View>
         ) : null}
@@ -729,9 +808,10 @@ export const ChatComposer = forwardRef<ChatComposerRef, ChatComposerProps>(
             style={[
               {
                 alignSelf: 'stretch',
-                marginHorizontal: compactDensity ? 2 : Platform.OS === 'web' ? 4 : 6,
-                marginTop: compactDensity ? 0 : 4,
-                marginBottom: compactDensity ? 0 : 8,
+                marginHorizontal:
+                  compactDensity || floatingFooter ? 2 : Platform.OS === 'web' ? 4 : 6,
+                marginTop: compactDensity || floatingFooter ? 0 : 4,
+                marginBottom: compactDensity || floatingFooter ? 0 : Platform.OS === 'web' ? 4 : 8,
                 borderRadius: (compactDensity ? 20 : 30) + (useTypingRing ? 2 : 0),
                 padding: useTypingRing ? 2 : 0,
                 backgroundColor: 'transparent',
@@ -741,13 +821,31 @@ export const ChatComposer = forwardRef<ChatComposerRef, ChatComposerProps>(
               useTypingRing && Platform.OS !== 'web' ? { backgroundColor: '#0ea5e9' } : null,
             ]}
           >
+            <View style={whatsappStyle ? styles.waComposerRow : styles.composerRowWrap}>
             <GestureDetector gesture={voicePanGesture}>
             <View
               style={[
                 styles.pill,
                 compactDensity && styles.pillCompact,
+                floatingFooter && styles.pillFloating,
+                whatsappStyle && styles.waPill,
                 darkMode ? styles.pillDark : styles.pillLight,
-                pillShadowLayer,
+                whatsappStyle && (darkMode ? styles.waPillDark : styles.waPillLight),
+                inputHeight > minBar + 6 && styles.pillTallAlign,
+                {
+                  backgroundColor: whatsappStyle
+                    ? darkMode
+                      ? '#1f2c34'
+                      : '#ffffff'
+                    : shell.inputBg,
+                  borderColor: whatsappStyle
+                    ? darkMode
+                      ? 'rgba(255,255,255,0.12)'
+                      : 'rgba(15, 23, 42, 0.08)'
+                    : shell.inputBorder,
+                  ...(whatsappStyle || floatingFooter ? { borderWidth: 0 } : null),
+                },
+                pillFlatLayer,
                 Platform.OS === 'web' && styles.pillWeb,
                 Platform.OS === 'web' && compactDensity && styles.pillWebCompact,
                 useTypingRing && { marginHorizontal: 0, marginTop: 0, marginBottom: 0 },
@@ -775,17 +873,36 @@ export const ChatComposer = forwardRef<ChatComposerRef, ChatComposerProps>(
               disabled={!connected}
               hitSlop={6}
               style={({ pressed }) => [
-                styles.smileyBtn,
-                compactDensity && styles.smileyBtnCompact,
+                whatsappStyle ? styles.waIconBtn : styles.smileyBtn,
+                compactDensity && !whatsappStyle && styles.smileyBtnCompact,
                 !connected && styles.hitDisabled,
                 pressed && connected && styles.hitPressed,
               ]}
             >
-              <KeyboardIcon color={smileyColor} size={compactDensity ? 18 : 20} strokeWidth={2} />
+              <KeyboardIcon color={smileyColor} size={whatsappStyle ? 24 : compactDensity ? 18 : 20} strokeWidth={2} />
             </Pressable>
           ) : null}
 
           {!accessoryOpen && (onOpenSmileyPanel || onOpenMediaPicker) ? (
+            whatsappStyle && onOpenSmileyPanel ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Open emoji and stickers"
+                onPress={() => {
+                  if (!connected || voiceShowChrome) return;
+                  openSmiley();
+                }}
+                disabled={!connected || voiceShowChrome}
+                hitSlop={6}
+                style={({ pressed }) => [
+                  styles.waIconBtn,
+                  (!connected || voiceShowChrome) && styles.hitDisabled,
+                  pressed && connected && !voiceShowChrome && styles.hitPressed,
+                ]}
+              >
+                <Smile color={smileyColor} size={24} strokeWidth={2} />
+              </Pressable>
+            ) : (
             <Pressable
               accessibilityRole="button"
               accessibilityLabel={
@@ -807,14 +924,16 @@ export const ChatComposer = forwardRef<ChatComposerRef, ChatComposerProps>(
               disabled={!connected || voiceShowChrome}
               hitSlop={6}
               style={({ pressed }) => [
-                styles.smileyBtn,
-                compactDensity && styles.smileyBtnCompact,
+                styles.attachBtn,
+                compactDensity && styles.attachBtnCompact,
+                !whatsappStyle && { backgroundColor: shell.accentSoft },
                 (!connected || voiceShowChrome) && styles.hitDisabled,
                 pressed && connected && !voiceShowChrome && styles.hitPressed,
               ]}
             >
-              <Plus color={smileyColor} size={compactDensity ? 20 : 22} strokeWidth={2.2} />
+              <Plus color={shell.accent} size={compactDensity ? 20 : 22} strokeWidth={2.4} />
             </Pressable>
+            )
           ) : null}
 
           <View
@@ -823,12 +942,30 @@ export const ChatComposer = forwardRef<ChatComposerRef, ChatComposerProps>(
               compactDensity && styles.inputShellCompact,
               {
                 minHeight: minBar,
-                maxHeight: minBar,
-                height: minBar,
+                maxHeight: maxInlineInputH,
+                height: inputHeight,
               },
               darkMode && styles.inputShellDark,
             ]}
           >
+            {showExpandComposer ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Expand message editor"
+                onPress={openFullScreenComposer}
+                hitSlop={8}
+                style={({ pressed }) => [
+                  styles.expandComposerBtn,
+                  pressed && styles.hitPressed,
+                ]}
+              >
+                <Maximize2
+                  color={darkMode ? '#94a3b8' : ICON_MUTED}
+                  size={compactDensity ? 16 : 18}
+                  strokeWidth={2}
+                />
+              </Pressable>
+            ) : null}
             <Text
               style={[
                 styles.richOverlay,
@@ -836,7 +973,7 @@ export const ChatComposer = forwardRef<ChatComposerRef, ChatComposerProps>(
                 {
                   paddingTop: inputPadV,
                   paddingBottom: inputPadV,
-                  paddingRight: showInlineSlashButton ? COMMAND_INSET : 16,
+                  paddingRight: inputRightPad,
                   pointerEvents: 'none',
                   opacity: voiceShowChrome ? 0 : 1,
                 },
@@ -858,7 +995,7 @@ export const ChatComposer = forwardRef<ChatComposerRef, ChatComposerProps>(
                 ))
               ) : (
                 <Text style={[styles.richPlaceholder, darkMode && styles.richPlaceholderDark]}>
-                  {emptyFieldHint}
+                  {fieldHint}
                 </Text>
               )}
             </Text>
@@ -869,8 +1006,9 @@ export const ChatComposer = forwardRef<ChatComposerRef, ChatComposerProps>(
                 {
                   paddingTop: inputPadV,
                   paddingBottom: inputPadV,
-                  paddingRight: showInlineSlashButton ? COMMAND_INSET : 16,
-                  minHeight: minBar,
+                  paddingRight: inputRightPad,
+                  minHeight: minBar - inputPadV * 2,
+                  maxHeight: maxInlineInputH - inputPadV * 2,
                 },
                 inputWeb,
                 styles.textInputTransparent,
@@ -890,7 +1028,7 @@ export const ChatComposer = forwardRef<ChatComposerRef, ChatComposerProps>(
               multiline
               submitBehavior="submit"
               enterKeyHint="send"
-              scrollEnabled={false}
+              scrollEnabled={atInlineCap}
               maxLength={maxMessageLength}
               onContentSizeChange={onContentSizeChange}
               onSubmitEditing={trySend}
@@ -1014,8 +1152,49 @@ export const ChatComposer = forwardRef<ChatComposerRef, ChatComposerProps>(
             ) : null}
           </View>
 
-          {!voiceRecordingUi ? (
-            <View style={[styles.rightSlot, compactDensity && styles.rightSlotCompact]}>
+          {whatsappStyle && !voiceRecordingUi && onOpenSmileyPanel && onOpenMediaPicker ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Attach file"
+              onPress={() => {
+                if (!connected || voiceShowChrome) return;
+                setAttachOpen(!attachOpen);
+              }}
+              disabled={!connected || voiceShowChrome}
+              hitSlop={6}
+              style={({ pressed }) => [
+                styles.waIconBtn,
+                (!connected || voiceShowChrome) && styles.hitDisabled,
+                pressed && connected && !voiceShowChrome && styles.hitPressed,
+              ]}
+            >
+              <Paperclip color={smileyColor} size={22} strokeWidth={2} />
+            </Pressable>
+          ) : null}
+          {whatsappStyle && !voiceRecordingUi && onOpenMediaPicker ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Camera"
+              onPress={openMediaPicker}
+              disabled={!connected || voiceShowChrome}
+              hitSlop={6}
+              style={({ pressed }) => [
+                styles.waIconBtn,
+                (!connected || voiceShowChrome) && styles.hitDisabled,
+                pressed && connected && !voiceShowChrome && styles.hitPressed,
+              ]}
+            >
+              <Camera color={smileyColor} size={22} strokeWidth={2} />
+            </Pressable>
+          ) : null}
+
+          {!whatsappStyle && !voiceRecordingUi ? (
+            <View
+              style={[
+                styles.rightSlot,
+                compactDensity && styles.rightSlotCompact,
+              ]}
+            >
               {voicePreviewPhase && voiceInline ? (
                 <Pressable
                   accessibilityRole="button"
@@ -1025,13 +1204,13 @@ export const ChatComposer = forwardRef<ChatComposerRef, ChatComposerProps>(
                   style={({ pressed }) => [
                     styles.sendCircle,
                     compactDensity && styles.sendCircleCompact,
-                    darkMode && styles.sendCircleDark,
+                    connected && { backgroundColor: shell.accent, borderColor: 'transparent' },
                     !connected && styles.sendCircleDisabled,
                     pressed && connected && styles.sendCirclePressed,
                   ]}
                 >
                   <Send
-                    color={!connected ? '#64748b' : darkMode ? '#0f172a' : '#f8fafc'}
+                    color={!connected ? '#64748b' : shell.accentFg}
                     size={compactDensity ? 17 : 18}
                     strokeWidth={2}
                   />
@@ -1045,13 +1224,13 @@ export const ChatComposer = forwardRef<ChatComposerRef, ChatComposerProps>(
                   style={({ pressed }) => [
                     styles.sendCircle,
                     compactDensity && styles.sendCircleCompact,
-                    darkMode && styles.sendCircleDark,
+                    canSend && { backgroundColor: shell.accent, borderColor: 'transparent' },
                     !canSend && styles.sendCircleDisabled,
                     pressed && canSend && styles.sendCirclePressed,
                   ]}
                 >
                   <Send
-                    color={!canSend ? '#64748b' : darkMode ? '#0f172a' : '#f8fafc'}
+                    color={!canSend ? '#64748b' : shell.accentFg}
                     size={compactDensity ? 17 : 18}
                     strokeWidth={2}
                   />
@@ -1093,6 +1272,101 @@ export const ChatComposer = forwardRef<ChatComposerRef, ChatComposerProps>(
           ) : null}
             </View>
             </GestureDetector>
+
+          {whatsappStyle && !voiceRecordingUi ? (
+            <View
+              style={[
+                styles.rightSlot,
+                compactDensity && styles.rightSlotCompact,
+                styles.waMicOuter,
+              ]}
+            >
+              {voicePreviewPhase && voiceInline ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Send voice message"
+                  onPress={() => void voiceInline.sendFromPreview()}
+                  disabled={!connected}
+                  style={({ pressed }) => [
+                    styles.sendCircle,
+                    compactDensity && styles.sendCircleCompact,
+                    connected && { backgroundColor: shell.accent, borderColor: 'transparent' },
+                    !connected && styles.sendCircleDisabled,
+                    pressed && connected && styles.sendCirclePressed,
+                  ]}
+                >
+                  <Send
+                    color={!connected ? '#64748b' : shell.accentFg}
+                    size={compactDensity ? 17 : 18}
+                    strokeWidth={2}
+                  />
+                </Pressable>
+              ) : hasTyped || mediaAugmentsSend || !voiceCaptureEnabled ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Send message"
+                  onPress={trySend}
+                  disabled={!canSend}
+                  style={({ pressed }) => [
+                    styles.sendCircle,
+                    compactDensity && styles.sendCircleCompact,
+                    whatsappStyle && styles.sendCircleWa,
+                    canSend && !whatsappStyle && { backgroundColor: shell.accent, borderColor: 'transparent' },
+                    !canSend && !whatsappStyle && styles.sendCircleDisabled,
+                    pressed && canSend && styles.sendCirclePressed,
+                  ]}
+                >
+                  <Send
+                    color={
+                      whatsappStyle
+                        ? '#ffffff'
+                        : !canSend
+                          ? '#64748b'
+                          : shell.accentFg
+                    }
+                    size={whatsappStyle ? 22 : compactDensity ? 17 : 18}
+                    strokeWidth={2}
+                  />
+                </Pressable>
+              ) : (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Voice message"
+                  accessibilityHint={
+                    voiceAccessibilityHint ?? 'Press and hold to record, release to send'
+                  }
+                  disabled={!connected}
+                  {...voiceWebHandlers}
+                  style={({ pressed }) => [
+                    styles.micCircle,
+                    compactDensity && styles.micCircleCompact,
+                    whatsappStyle && styles.waMicCircle,
+                    !whatsappStyle && darkMode && styles.micCircleDark,
+                    isRecordingVoice && connected && styles.micCircleRecording,
+                    !connected && styles.micCircleDisabled,
+                    (pressed || isRecordingVoice) && connected && styles.micCirclePressed,
+                  ]}
+                >
+                  <Mic
+                    color={
+                      isRecordingVoice && connected
+                        ? '#ffffff'
+                        : whatsappStyle
+                          ? '#ffffff'
+                          : !connected
+                            ? '#94a3b8'
+                            : darkMode
+                              ? '#cbd5e1'
+                              : '#475569'
+                    }
+                    size={whatsappStyle ? 22 : compactDensity ? 17 : 18}
+                    strokeWidth={2}
+                  />
+                </Pressable>
+              )}
+            </View>
+          ) : null}
+            </View>
             {voiceShowChrome && voiceInline && !compactDensity ? (
               <Text style={[styles.voiceFooterHint, { color: darkMode ? '#94a3b8' : '#64748b' }]}>
                 {Platform.OS === 'web'
@@ -1176,6 +1450,108 @@ export const ChatComposer = forwardRef<ChatComposerRef, ChatComposerProps>(
             </View>
           </Modal>
         ) : null}
+
+        <Modal
+          visible={fullScreenComposerOpen}
+          animationType="slide"
+          presentationStyle="fullScreen"
+          onRequestClose={closeFullScreenComposer}
+        >
+          <SafeAreaView
+            style={[
+              styles.fullScreenRoot,
+              { backgroundColor: darkMode ? '#0b141a' : CHAT_TILE_BASE_COLOR },
+            ]}
+            edges={['top', 'left', 'right', 'bottom']}
+          >
+            <KeyboardAvoidingView
+              style={styles.fullScreenFlex}
+              behavior={chatKeyboardAvoidingBehavior()}
+              keyboardVerticalOffset={Platform.OS === 'ios' ? insets.top : 0}
+            >
+              <View
+                style={[
+                  styles.fullScreenHeader,
+                  {
+                    borderBottomColor: darkMode ? 'rgba(148, 163, 184, 0.2)' : 'rgba(15, 23, 42, 0.08)',
+                  },
+                ]}
+              >
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Close editor"
+                  onPress={closeFullScreenComposer}
+                  hitSlop={10}
+                  style={({ pressed }) => [
+                    styles.fullScreenHeaderBtn,
+                    pressed && styles.hitPressed,
+                  ]}
+                >
+                  <X color={darkMode ? '#e2e8f0' : '#334155'} size={22} strokeWidth={2.2} />
+                </Pressable>
+                <Text style={[styles.fullScreenTitle, { color: darkMode ? '#f1f5f9' : '#0f172a' }]}>
+                  Message
+                </Text>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Send message"
+                  onPress={trySendFromFullScreen}
+                  disabled={!canSend}
+                  style={({ pressed }) => [
+                    styles.fullScreenSendBtn,
+                    canSend && { backgroundColor: shell.accent },
+                    !canSend && styles.sendCircleDisabled,
+                    pressed && canSend && styles.sendCirclePressed,
+                  ]}
+                >
+                  <Send color={canSend ? shell.accentFg : '#64748b'} size={18} strokeWidth={2} />
+                </Pressable>
+              </View>
+
+              {replyTarget ? (
+                <View
+                  style={[
+                    styles.fullScreenReplyPad,
+                    {
+                      backgroundColor: darkMode ? 'rgba(31, 44, 52, 0.94)' : 'rgba(255, 255, 255, 0.94)',
+                      borderColor: shell.borderSubtle,
+                    },
+                  ]}
+                >
+                  <ReplyPreviewComposer target={replyTarget} onClear={() => onClearReply?.()} />
+                </View>
+              ) : null}
+
+              <TextInput
+                ref={fullScreenInputRef}
+                style={[
+                  styles.fullScreenInput,
+                  {
+                    color: darkMode ? '#f1f5f9' : ICON,
+                  },
+                  Platform.OS === 'web'
+                    ? ({
+                        outlineStyle: 'none',
+                        outlineWidth: 0,
+                      } as TextStyle)
+                    : null,
+                ]}
+                value={value}
+                onChangeText={onChangeText}
+                placeholder={fieldHint}
+                placeholderTextColor={darkMode ? '#64748b' : PLACEHOLDER}
+                selectionColor={darkMode ? COMPOSER_ACCENT_DARK : COMPOSER_ACCENT_LIGHT}
+                cursorColor={darkMode ? COMPOSER_ACCENT_DARK : COMPOSER_ACCENT_LIGHT}
+                editable={connected}
+                multiline
+                scrollEnabled
+                textAlignVertical="top"
+                maxLength={maxMessageLength}
+                onSubmitEditing={trySendFromFullScreen}
+              />
+            </KeyboardAvoidingView>
+          </SafeAreaView>
+        </Modal>
       </View>
     );
   }
@@ -1184,8 +1560,8 @@ export const ChatComposer = forwardRef<ChatComposerRef, ChatComposerProps>(
 const styles = StyleSheet.create({
   footer: {
     paddingHorizontal: 0,
-    paddingTop: 6,
-    paddingBottom: 2,
+    paddingTop: 8,
+    paddingBottom: 4,
     backgroundColor: 'transparent',
   },
   footerCompact: {
@@ -1193,10 +1569,16 @@ const styles = StyleSheet.create({
     paddingBottom: 0,
   },
   replyPad: {
-    marginHorizontal: 12,
-    marginBottom: 2,
-    paddingHorizontal: 2,
-    paddingTop: 2,
+    marginHorizontal: 10,
+    marginBottom: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    borderRadius: 14,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  replyPadFloating: {
+    marginHorizontal: 4,
+    borderWidth: 0,
   },
   commandMenu: {
     marginHorizontal: 12,
@@ -1359,19 +1741,19 @@ const styles = StyleSheet.create({
     paddingVertical: 10,
   },
   pill: {
-    marginHorizontal: Platform.OS === 'web' ? 0 : 4,
+    marginHorizontal: Platform.OS === 'web' ? 0 : 8,
     marginTop: 4,
-    marginBottom: 8,
+    marginBottom: 12,
     flexDirection: 'row',
     alignItems: 'center',
     alignSelf: 'stretch',
     width: '100%',
-    gap: 4,
-    minHeight: 60,
+    gap: 8,
+    minHeight: 50,
     paddingLeft: 8,
     paddingRight: 8,
     paddingVertical: 6,
-    borderRadius: 30,
+    borderRadius: 28,
     borderWidth: StyleSheet.hairlineWidth,
   },
   pillCompact: {
@@ -1384,6 +1766,64 @@ const styles = StyleSheet.create({
     paddingVertical: 2,
     borderRadius: 20,
     gap: 2,
+  },
+  pillFloating: {
+    marginTop: 4,
+    marginBottom: Platform.OS === 'web' ? 6 : 4,
+    alignSelf: 'center',
+    maxWidth: '100%',
+    width: '100%',
+  },
+  composerRowWrap: {
+    width: '100%',
+  },
+  waComposerRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-end',
+    width: '100%',
+    gap: 8,
+    paddingHorizontal: 2,
+  },
+  pillTallAlign: {
+    alignItems: 'flex-end',
+  },
+  waPill: {
+    flex: 1,
+    minHeight: 48,
+    marginHorizontal: 0,
+    marginTop: 0,
+    marginBottom: 0,
+    borderRadius: 24,
+    paddingLeft: 2,
+    paddingRight: 4,
+    gap: 0,
+  },
+  waPillLight: {
+    backgroundColor: '#ffffff',
+    borderWidth: 0,
+  },
+  waPillDark: {
+    backgroundColor: '#1f2c34',
+    borderWidth: 0,
+  },
+  waIconBtn: {
+    width: 44,
+    height: 48,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  waMicOuter: {
+    width: 48,
+    height: 48,
+    marginBottom: 2,
+  },
+  waMicCircle: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    backgroundColor: '#f1f5f9',
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: 'rgba(15, 23, 42, 0.1)',
   },
   pillWeb: {
     /** Fill available footer width so it adapts across browser sizes. */
@@ -1402,21 +1842,13 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(30, 30, 32, 0.98)',
     borderColor: 'rgba(255, 255, 255, 0.1)',
   },
-  pillShadowWeb: {
+  pillNoShadow: {
     boxShadow: 'none',
     elevation: 0,
     shadowOpacity: 0,
     shadowRadius: 0,
     shadowOffset: { width: 0, height: 0 },
-  },
-  pillShadowNative: {
-    ...resolveShadow({
-      shadowColor: '#0f172a',
-      shadowOffset: { width: 0, height: 2 },
-      shadowOpacity: 0.08,
-      shadowRadius: 8,
-    }),
-    elevation: 3,
+    shadowColor: 'transparent',
   },
   smileyBtn: {
     width: 40,
@@ -1428,6 +1860,19 @@ const styles = StyleSheet.create({
   smileyBtnCompact: {
     width: 34,
     height: 38,
+  },
+  attachBtn: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginLeft: 2,
+  },
+  attachBtnCompact: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
   },
   hitDisabled: {
     opacity: 0.55,
@@ -1471,6 +1916,62 @@ const styles = StyleSheet.create({
   inputShellDark: {
     backgroundColor: 'transparent',
     borderWidth: 0,
+  },
+  expandComposerBtn: {
+    position: 'absolute',
+    top: 6,
+    right: 6,
+    zIndex: 5,
+    padding: 4,
+  },
+  fullScreenRoot: {
+    flex: 1,
+  },
+  fullScreenFlex: {
+    flex: 1,
+  },
+  fullScreenHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 8,
+    paddingVertical: 8,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  fullScreenHeaderBtn: {
+    width: 44,
+    height: 44,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  fullScreenTitle: {
+    flex: 1,
+    textAlign: 'center',
+    fontSize: 17,
+    fontWeight: '700',
+  },
+  fullScreenSendBtn: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  fullScreenReplyPad: {
+    marginHorizontal: 12,
+    marginTop: 8,
+    marginBottom: 4,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    borderRadius: 12,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  fullScreenInput: {
+    flex: 1,
+    fontSize: 17,
+    lineHeight: 24,
+    paddingHorizontal: 16,
+    paddingTop: 14,
+    paddingBottom: 14,
   },
   textInput: {
     flex: 1,
@@ -1529,9 +2030,9 @@ const styles = StyleSheet.create({
     width: 40,
     height: 40,
     borderRadius: 20,
-    backgroundColor: '#f1f5f9',
+    backgroundColor: 'rgba(241, 245, 249, 0.95)',
     borderWidth: StyleSheet.hairlineWidth,
-    borderColor: 'rgba(15, 23, 42, 0.1)',
+    borderColor: 'rgba(15, 23, 42, 0.08)',
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -1548,20 +2049,27 @@ const styles = StyleSheet.create({
     borderColor: 'rgba(148, 163, 184, 0.35)',
   },
   micCirclePressed: {
-    opacity: 0.92,
+    opacity: 0.88,
+    transform: [{ scale: 0.96 }],
   },
   sendCircleCompact: {
     width: 34,
     height: 34,
     borderRadius: 17,
   },
+  sendCircleWa: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    backgroundColor: '#229ED9',
+    borderWidth: 0,
+  },
   sendCircle: {
     width: 40,
     height: 40,
     borderRadius: 20,
-    backgroundColor: '#1da1f2',
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: 'rgba(15, 23, 42, 0.2)',
+    backgroundColor: '#229ED9',
+    borderWidth: 0,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -1575,6 +2083,7 @@ const styles = StyleSheet.create({
   },
   sendCirclePressed: {
     opacity: 0.9,
+    transform: [{ scale: 0.96 }],
   },
   textInputVoiceHidden: {
     opacity: 0,

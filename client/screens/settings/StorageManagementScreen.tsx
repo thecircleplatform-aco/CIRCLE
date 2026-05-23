@@ -15,9 +15,13 @@ import {
 } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { SegmentTabs } from '../../components/SegmentTabs';
+import PremiumSurface from '../../components/premium/PremiumSurface';
+import { profileRadius, profileSpace } from '../../lib/premium/profileTokens';
 import { useAppUiLocale } from '../../contexts/AppUiLocaleContext';
 import { useShellTheme } from '../../contexts/ShellThemeContext';
+import { settingsPageBackground } from '../../components/profile/youPageColors';
 import { resolveAbsoluteCircleMediaUrl } from '../../lib/circleApiEnv';
+import { SETTINGS_SCREEN_SAFE_EDGES_BOTTOM } from '../../lib/shellLayout';
 import { humanizeCircleFetchError } from '../../lib/circleNetworkError';
 import { ensureSession, setMemoryAccessToken } from '../../lib/circleSession';
 import type { ShellTheme } from '../../lib/shellTheme';
@@ -186,6 +190,22 @@ export default function StorageManagementScreen({ userId, onBack, onRemoteMediaD
   const [bulkBusy, setBulkBusy] = useState(false);
   const [dateRange, setDateRange] = useState<DateRangeKey>('all');
   const [sortOrder, setSortOrder] = useState<'newest' | 'oldest'>('newest');
+  const [categoryCounts, setCategoryCounts] = useState<Record<MediaKind, number>>({
+    image: 0,
+    sticker: 0,
+    video: 0,
+    voice: 0,
+  });
+
+  const totalCount = useMemo(
+    () => categoryCounts.image + categoryCounts.sticker + categoryCounts.video + categoryCounts.voice,
+    [categoryCounts]
+  );
+
+  const recentFiles = useMemo(
+    () => [...items].sort((a, b) => sentAtMs(b) - sentAtMs(a)).slice(0, 6),
+    [items]
+  );
 
   const selectedIds = useMemo(() => Object.keys(selected), [selected]);
   const nSelected = selectedIds.length;
@@ -218,6 +238,30 @@ export default function StorageManagementScreen({ userId, onBack, onRemoteMediaD
     setSelected({});
     void loadList();
   }, [loadList]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        const s = await ensureSession();
+        setMemoryAccessToken(s.accessToken ?? null);
+        const kinds: MediaKind[] = ['image', 'sticker', 'video', 'voice'];
+        const counts: Record<MediaKind, number> = { image: 0, sticker: 0, video: 0, voice: 0 };
+        await Promise.all(
+          kinds.map(async (kind) => {
+            const list = await fetchSentMedia(userId, kind);
+            counts[kind] = list.length;
+          })
+        );
+        if (!cancelled) setCategoryCounts(counts);
+      } catch {
+        if (!cancelled) setCategoryCounts({ image: 0, sticker: 0, video: 0, voice: 0 });
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [userId]);
 
   /** Drop selection for rows that disappeared (e.g. after refresh) so the bulk bar cannot show a false count. */
   useEffect(() => {
@@ -428,17 +472,17 @@ export default function StorageManagementScreen({ userId, onBack, onRemoteMediaD
     <SafeAreaView
       style={[
         styles.safe,
-        { backgroundColor: theme.bg },
+        { backgroundColor: settingsPageBackground(mode) },
         Platform.OS === 'web' ? { minHeight: windowHeight, width: '100%' } : null,
       ]}
-      edges={['top', 'left', 'right', 'bottom']}
+      edges={SETTINGS_SCREEN_SAFE_EDGES_BOTTOM}
     >
       <StatusBar style={mode === 'dark' ? 'light' : 'dark'} />
       <View
         style={[
           styles.topBar,
           {
-            backgroundColor: mode === 'light' ? theme.surface2 : theme.bg,
+            backgroundColor: mode === 'light' ? theme.surface2 : settingsPageBackground(mode),
             borderBottomColor: theme.borderSubtle,
           },
         ]}
@@ -521,7 +565,7 @@ export default function StorageManagementScreen({ userId, onBack, onRemoteMediaD
         style={[
           styles.stickyTabsStrip,
           {
-            backgroundColor: mode === 'light' ? theme.surface2 : theme.bg,
+            backgroundColor: mode === 'light' ? theme.surface2 : settingsPageBackground(mode),
             borderBottomColor: theme.borderSubtle,
           },
         ]}
@@ -555,6 +599,92 @@ export default function StorageManagementScreen({ userId, onBack, onRemoteMediaD
           ]}
           keyboardShouldPersistTaps="handled"
         >
+          <PremiumSurface style={styles.usageHeader} glow padded>
+            <Text style={[styles.usageTitle, { color: theme.text }]}>Storage usage</Text>
+            <Text style={[styles.usageSub, { color: theme.textMuted }]}>
+              {totalCount > 0
+                ? `${totalCount} files across images, stickers, videos, and voice`
+                : 'Counts reflect uploaded chat media'}
+            </Text>
+            <View style={[styles.usageTrack, { backgroundColor: theme.segmentTrack }]}>
+              {(['image', 'video', 'sticker', 'voice'] as const).map((kind) => {
+                const count = categoryCounts[kind];
+                const pct = totalCount > 0 ? (count / totalCount) * 100 : 0;
+                if (pct <= 0) return null;
+                const colors: Record<MediaKind, string> = {
+                  image: '#38bdf8',
+                  video: '#a78bfa',
+                  sticker: '#fbbf24',
+                  voice: '#34d399',
+                };
+                return (
+                  <View
+                    key={kind}
+                    style={[styles.usageSegment, { width: `${Math.max(pct, 4)}%`, backgroundColor: colors[kind] }]}
+                  />
+                );
+              })}
+            </View>
+          </PremiumSurface>
+
+          <View style={styles.categoryGrid}>
+            {(
+              [
+                { kind: 'image' as const, label: t('storage.tabImages'), color: '#38bdf8' },
+                { kind: 'video' as const, label: t('storage.tabVideos'), color: '#a78bfa' },
+                { kind: 'sticker' as const, label: t('storage.tabStickers'), color: '#fbbf24' },
+                { kind: 'voice' as const, label: t('storage.tabAudio'), color: '#34d399' },
+              ] as const
+            ).map((cat) => {
+              const active = mediaKind === cat.kind;
+              return (
+                <Pressable
+                  key={cat.kind}
+                  onPress={() => setMediaKind(cat.kind)}
+                  style={({ pressed }) => [
+                    styles.categoryCard,
+                    {
+                      backgroundColor: active ? theme.accentSoft : theme.surface,
+                      borderColor: active ? theme.accent : theme.borderSubtle,
+                    },
+                    pressed && { opacity: 0.9 },
+                  ]}
+                >
+                  <Text style={[styles.categoryCount, { color: theme.text }]}>{categoryCounts[cat.kind]}</Text>
+                  <Text style={[styles.categoryLabel, { color: active ? theme.accent : theme.textMuted }]}>
+                    {cat.label}
+                  </Text>
+                  <View style={[styles.categoryDot, { backgroundColor: cat.color }]} />
+                </Pressable>
+              );
+            })}
+          </View>
+
+          {recentFiles.length > 0 ? (
+            <View style={styles.recentBlock}>
+              <Text style={[styles.recentTitle, { color: theme.accent }]}>Recent files</Text>
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.recentRow}>
+                {recentFiles.map((item) => {
+                  const displayUri =
+                    resolveAbsoluteCircleMediaUrl(item.thumbnailUrl || item.mediaUrl) ??
+                    String(item.thumbnailUrl || item.mediaUrl || '').trim();
+                  return (
+                    <Pressable
+                      key={item.messageId}
+                      onPress={() => {
+                        setMediaKind(item.kind === 'sticker' || item.kind === 'video' || item.kind === 'voice' ? item.kind : 'image');
+                        toggleSelect(item.messageId);
+                      }}
+                      style={({ pressed }) => [styles.recentTile, pressed && { opacity: 0.88 }]}
+                    >
+                      <SentMediaThumb displayUri={displayUri} theme={theme} />
+                    </Pressable>
+                  );
+                })}
+              </ScrollView>
+            </View>
+          ) : null}
+
           <View style={[cardShell, styles.cardFlex]}>
             <View style={styles.listHeader}>
               <Text style={[styles.listTitle, { color: theme.profileTitle }]}>{t('storage.categoryLabel')}</Text>
@@ -885,4 +1015,42 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
   },
   bulkBtnText: { fontSize: 13, fontWeight: '600', letterSpacing: 0.1 },
+  usageHeader: { marginBottom: profileSpace.md },
+  usageTitle: { fontSize: 17, fontWeight: '800', letterSpacing: -0.3 },
+  usageSub: { fontSize: 13, fontWeight: '500', marginTop: 4, marginBottom: profileSpace.md },
+  usageTrack: {
+    height: 10,
+    borderRadius: profileRadius.pill,
+    flexDirection: 'row',
+    overflow: 'hidden',
+  },
+  usageSegment: { height: '100%' },
+  categoryGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: profileSpace.sm,
+    marginBottom: profileSpace.lg,
+  },
+  categoryCard: {
+    width: '48%',
+    flexGrow: 1,
+    flexBasis: '46%',
+    borderRadius: profileRadius.md,
+    borderWidth: StyleSheet.hairlineWidth,
+    padding: profileSpace.md,
+    minHeight: 88,
+    gap: 4,
+  },
+  categoryCount: { fontSize: 22, fontWeight: '800', letterSpacing: -0.4 },
+  categoryLabel: { fontSize: 12, fontWeight: '700' },
+  categoryDot: { width: 8, height: 8, borderRadius: 4, marginTop: 4 },
+  recentBlock: { marginBottom: profileSpace.lg, gap: profileSpace.sm },
+  recentTitle: {
+    fontSize: 12,
+    fontWeight: '700',
+    letterSpacing: 0.4,
+    textTransform: 'uppercase',
+  },
+  recentRow: { flexDirection: 'row', gap: profileSpace.sm },
+  recentTile: { width: 72, height: 72, borderRadius: profileRadius.sm, overflow: 'hidden' },
 });

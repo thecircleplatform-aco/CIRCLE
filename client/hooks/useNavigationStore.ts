@@ -24,6 +24,14 @@ type NavigationState = {
   dmCalleeJoinSeq: number;
   dmCalleeJoinMeetingId: string;
   incomingDmVoiceInvite: IncomingDmVoiceInvite | null;
+  /** Pre-fill DM composer when opening a chat from discover wave, etc. */
+  dmComposerPrefill: { peerUserId: string; text: string } | null;
+  /** Full-screen You sub-pages (e.g. Crew) — AppShell hides bottom tab bar. */
+  shellBottomNavHidden: boolean;
+  /** `you` tab: `home` vs nested settings/profile sub-pages (YouTabFooter back target). */
+  youSubPageDepth: 'root' | 'subpage';
+  /** Increment to open Drops advanced composer (native; web uses `/drops/new`). */
+  openDropsNewComposeSeq: number;
 };
 
 let state: NavigationState = {
@@ -39,9 +47,40 @@ let state: NavigationState = {
   dmCalleeJoinSeq: 0,
   dmCalleeJoinMeetingId: '',
   incomingDmVoiceInvite: null,
+  dmComposerPrefill: null,
+  shellBottomNavHidden: false,
+  youSubPageDepth: 'root',
+  openDropsNewComposeSeq: 0,
 };
 
 const listeners = new Set<() => void>();
+
+let youSubPageBackHandler: (() => void) | null = null;
+
+/** Tab the user was on before opening You (for top-bar / hardware back). */
+let tabBeforeYou: NavTabId = 'chats';
+
+export type YouFooterAction = 'settings' | 'studio' | 'status';
+
+let youFooterActionHandler: ((action: YouFooterAction) => void) | null = null;
+
+/** ProfileScreen registers to handle YouTabFooter “Back” from nested settings pages. */
+export function registerYouSubPageBackHandler(handler: (() => void) | null) {
+  youSubPageBackHandler = handler;
+}
+
+export function invokeYouSubPageBackHandler() {
+  youSubPageBackHandler?.();
+}
+
+/** ProfileScreen registers footer shortcuts (settings / studio / status). */
+export function registerYouFooterActionHandler(handler: ((action: YouFooterAction) => void) | null) {
+  youFooterActionHandler = handler;
+}
+
+export function invokeYouFooterAction(action: YouFooterAction) {
+  youFooterActionHandler?.(action);
+}
 
 function emit() {
   listeners.forEach((listener) => listener());
@@ -58,7 +97,35 @@ function getSnapshot() {
 
 export function setActiveTab(tab: NavTabId) {
   if (state.activeTab === tab) return;
+  if (tab === 'you' && state.activeTab !== 'you') {
+    tabBeforeYou = state.activeTab;
+  }
   state = { ...state, activeTab: tab };
+  emit();
+}
+
+export function getTabBeforeYou(): NavTabId {
+  return tabBeforeYou;
+}
+
+export function setShellBottomNavHidden(hidden: boolean) {
+  if (state.shellBottomNavHidden === hidden) return;
+  state = { ...state, shellBottomNavHidden: hidden };
+  emit();
+}
+
+export function setYouSubPageDepth(depth: 'root' | 'subpage') {
+  if (state.youSubPageDepth === depth) return;
+  state = { ...state, youSubPageDepth: depth };
+  emit();
+}
+
+export function requestOpenDropsNewCompose() {
+  state = {
+    ...state,
+    activeTab: 'drops',
+    openDropsNewComposeSeq: state.openDropsNewComposeSeq + 1,
+  };
   emit();
 }
 
@@ -123,6 +190,24 @@ export function setIncomingDmVoiceInvite(inv: IncomingDmVoiceInvite | null) {
 
 export function clearIncomingDmVoiceInvite() {
   setIncomingDmVoiceInvite(null);
+}
+
+export function setDmComposerPrefill(peerUserId: string, text: string) {
+  const id = String(peerUserId || '').trim();
+  const t = String(text || '').trim();
+  if (!id || !t) return;
+  state = { ...state, dmComposerPrefill: { peerUserId: id, text: t.slice(0, 4000) } };
+  emit();
+}
+
+/** Returns prefill for this peer and clears it (one-shot). */
+export function consumeDmComposerPrefill(peerUserId: string): string | null {
+  const id = String(peerUserId || '').trim();
+  const cur = state.dmComposerPrefill;
+  if (!cur || cur.peerUserId !== id) return null;
+  state = { ...state, dmComposerPrefill: null };
+  emit();
+  return cur.text;
 }
 
 export function useNavigationStore() {

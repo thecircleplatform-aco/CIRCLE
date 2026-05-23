@@ -16,6 +16,7 @@ type AuthSnapshot = {
     | 'requiresCompletion'
     | 'needsOnboarding'
     | 'avatarUrl'
+    | 'profileBannerUrl'
     | 'gender'
     | 'country'
   > | null;
@@ -45,6 +46,7 @@ export function setAuthSession(
     | 'requiresCompletion'
     | 'needsOnboarding'
     | 'avatarUrl'
+    | 'profileBannerUrl'
     | 'gender'
     | 'country'
   > | null

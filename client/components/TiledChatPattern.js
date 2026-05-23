@@ -19,7 +19,17 @@ const PATTERN_ID = 'circleChatDoodleTile';
  * Fills the container with TILE_SIZE tiles. Size comes from **`onLayout` of this view** so the doodle
  * always matches the real column width (fixes side gutters where `useWindowDimensions` ≠ flex layout).
  */
-export function TiledChatPattern({ baseColor = CHAT_TILE_BASE_COLOR, tileAssetModule }) {
+/**
+ * @param {object} [props]
+ * @param {string} [props.baseColor]
+ * @param {{ top: string, bottom: string }} [props.baseGradient] Vertical wash (Telegram-style); overrides flat fill.
+ */
+export function TiledChatPattern({
+  baseColor = CHAT_TILE_BASE_COLOR,
+  baseGradient,
+  tileAssetModule,
+  doodleOpacity = DOODLE_PRIMARY_OPACITY,
+}) {
   const win = useWindowDimensions();
   const [box, setBox] = useState(() => ({
     width: Math.max(1, Math.round(win.width)),
@@ -49,24 +59,34 @@ export function TiledChatPattern({ baseColor = CHAT_TILE_BASE_COLOR, tileAssetMo
     const w = Math.max(1, box.width);
     const h = Math.max(1, box.height);
     const base = baseColor;
-    const p = DOODLE_PRIMARY_OPACITY;
+    const p = doodleOpacity;
     const echo = INK_ECHO_OPACITY;
     const n = INK_ECHO_NUDGE;
+    const baseGrad =
+      baseGradient?.top && baseGradient?.bottom
+        ? `<linearGradient id="chatWallBase" x1="0" y1="0" x2="0" y2="${h}" gradientUnits="userSpaceOnUse">
+    <stop offset="0%" stop-color="${baseGradient.top}" />
+    <stop offset="100%" stop-color="${baseGradient.bottom}" />
+  </linearGradient>`
+        : '';
+    const baseFill =
+      baseGrad.length > 0 ? 'url(#chatWallBase)' : base;
     const echoRect =
       echo > 0
         ? `<rect x="0" y="0" width="${w}" height="${h}" fill="url(#${PATTERN_ID})" opacity="${echo}" transform="translate(${n},${n})" shape-rendering="optimizeSpeed" />`
         : '';
     return `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">
   <defs>
+    ${baseGrad}
     <pattern id="${PATTERN_ID}" patternUnits="userSpaceOnUse" width="${TILE_SIZE}" height="${TILE_SIZE}">
       ${tileInner}
     </pattern>
   </defs>
-  <rect x="0" y="0" width="${w}" height="${h}" fill="${base}" />
+  <rect x="0" y="0" width="${w}" height="${h}" fill="${baseFill}" />
   <rect x="0" y="0" width="${w}" height="${h}" fill="url(#${PATTERN_ID})" opacity="${p}" shape-rendering="optimizeSpeed" />
   ${echoRect}
 </svg>`;
-  }, [box.width, box.height, tileInner, baseColor]);
+  }, [box.width, box.height, tileInner, baseColor, baseGradient, doodleOpacity]);
 
   return (
     <View

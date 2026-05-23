@@ -9,7 +9,7 @@ const express = require('express');
 const cors = require('cors');
 const { Server } = require('socket.io');
 
-const { initDb, one, q } = require('./db');
+const { initDb, one, q, many } = require('./db');
 const circleSpaceService = require('./circleSpaceService');
 const messageService = require('./messageService');
 const { requireAuth, requireAdmin } = require('./authMiddleware');
@@ -17,6 +17,8 @@ const authService = require('./authService');
 const { createAuthRouter } = require('./authRoutes');
 const { createAdminRouter } = require('./adminRoutes');
 const translateService = require('./translateService');
+const voiceTranscriptionService = require('./voiceTranscriptionService');
+const voiceRoomClipService = require('./voiceRoomClipService');
 const eddieService = require('./eddieService');
 const proxyTokens = require('./r2ProxyTokens');
 const r2 = require('./r2Presign');
@@ -26,19 +28,26 @@ const dropsService = require('./dropsService');
 const notificationService = require('./notificationService');
 const pushService = require('./pushService');
 const moderationService = require('./moderationService');
+const ghostModerationService = require('./ghostModerationService');
 const dmPrefsService = require('./dmPrefsService');
 const analyticsService = require('./analyticsService');
 const { setupVoiceSignaling, emitVoiceHostModeration } = require('./voiceSignalingService');
 const dmP2pCallService = require('./dmP2pCallService');
 const userCallPrefsService = require('./userCallPrefsService');
+const callHistoryService = require('./callHistoryService');
+const webPushService = require('./webPushService');
 const aiCompanionGeminiService = require('./aiCompanionGeminiService');
 const aiSupportAssistantService = require('./aiSupportAssistantService');
 const { hit, clientKey } = require('./rateLimit');
 const adminService = require('./adminService');
 const licenseService = require('./licenseService');
 const userGroupService = require('./userGroupService');
+const privateCircleService = require('./privateCircleService');
+const privateCircleNotify = require('./privateCircleNotify');
 const creatorStudioService = require('./creatorStudioService');
-const { buildPublicStatusPageHtml } = require('./publicStatusPage');
+const { buildPublicStatusPageHtml, resolveStatusMascot } = require('./publicStatusPage');
+const { resolveWebTeamMembers } = require('./circleCrewDefaults');
+const { logExploreHit, sendExploreJson, sendExploreError } = require('./exploreApi');
 
 const PORT = getServerEnv().port;
 const ALLOWED_ORIGINS = getServerEnv().corsOriginsList;
@@ -124,6 +133,10 @@ function isAllowedOrigin(origin) {
 
 const app = express();
 app.set('trust proxy', true);
+app.use(
+  '/status-assets',
+  express.static(path.join(__dirname, 'status-public'), { maxAge: '1h', fallthrough: true })
+);
 app.use((req, res, next) => {
   const lim = hit(`api:${clientKey(req)}`, { windowMs: 10_000, max: 180 });
   if (!lim.ok) {
@@ -257,7 +270,8 @@ app.get('/api/public/cms', async (_req, res) => {
     const downloadLinks = await adminService.getConfig('web.downloadLinks', []);
     const pricingPlans = await adminService.getConfig('web.pricingPlans', []);
     const faqItems = await adminService.getConfig('web.faqItems', []);
-    const teamMembers = await adminService.getConfig('web.teamMembers', []);
+    const teamMembersRaw = await adminService.getConfig('web.teamMembers', []);
+    const teamMembers = resolveWebTeamMembers(teamMembersRaw);
     return res.status(200).json({
       ok: true,
       data: {
@@ -265,7 +279,7 @@ app.get('/api/public/cms', async (_req, res) => {
         downloadLinks: Array.isArray(downloadLinks) ? downloadLinks : [],
         pricingPlans: Array.isArray(pricingPlans) ? pricingPlans : [],
         faqItems: Array.isArray(faqItems) ? faqItems : [],
-        teamMembers: Array.isArray(teamMembers) ? teamMembers : [],
+        teamMembers,
       },
     });
   } catch (e) {
@@ -386,14 +400,15 @@ app.get('/health', (_req, res) => {
 });
 
 app.get('/api/circles', requireAuth(), async (req, res) => {
+  const label = 'circles_discover';
+  logExploreHit(label, req);
   try {
     const limit = Number(req.query.limit) || 10;
     const search = typeof req.query.search === 'string' ? req.query.search : '';
     const circles = await circleSpaceService.listDiscoverCircles(req.circleUserId, { limit, search });
-    res.status(200).json({ ok: true, circles });
+    sendExploreJson(res, label, { ok: true, circles: Array.isArray(circles) ? circles : [] });
   } catch (e) {
-    console.error('[circles discover]', e);
-    res.status(500).json({ ok: false, error: 'server_error' });
+    sendExploreError(res, label, e);
   }
 });
 
@@ -583,6 +598,89 @@ app.post('/api/voice-rooms/start', requireAuth(), async (req, res) => {
   }
 });
 
+app.post('/api/voice/rooms', requireAuth(), async (req, res) => {
+  try {
+    const body = req.body || {};
+    const room = await circleSpaceService.createVoiceRoomDetailed(req.circleUserId, body);
+    res.status(200).json({ ok: true, room });
+  } catch (e) {
+    if (e.code === 'NOT_FOUND') return res.status(404).json({ ok: false, error: 'not_found' });
+    if (e.code === 'NOT_MEMBER') return res.status(403).json({ ok: false, error: 'not_member' });
+    console.error('[voice rooms create]', e);
+    res.status(500).json({ ok: false, error: 'server_error' });
+  }
+});
+
+app.get('/api/voice/rooms/discover', requireAuth(), async (req, res) => {
+  try {
+    const limit = Number(req.query.limit) || 30;
+    const language = typeof req.query.language === 'string' ? req.query.language : undefined;
+    const kind = typeof req.query.kind === 'string' ? req.query.kind : undefined;
+    const rooms = await circleSpaceService.discoverVoiceRooms(req.circleUserId, { limit, language, kind });
+    res.status(200).json({ ok: true, rooms });
+  } catch (e) {
+    console.error('[voice rooms discover]', e);
+    res.status(500).json({ ok: false, error: 'server_error' });
+  }
+});
+
+app.get('/api/voice/rooms/invite/:token', requireAuth(), async (req, res) => {
+  try {
+    const row = await circleSpaceService.getVoiceRoomByInviteToken(req.params.token);
+    if (!row) return res.status(404).json({ ok: false, error: 'not_found' });
+    res.status(200).json({
+      ok: true,
+      room: {
+        roomId: row.id,
+        circleId: row.circle_id,
+        title: row.title,
+        kind: row.kind || 'voice',
+        hostUserId: row.host_user_id,
+      },
+    });
+  } catch (e) {
+    console.error('[voice invite lookup]', e);
+    res.status(500).json({ ok: false, error: 'server_error' });
+  }
+});
+
+app.post('/api/voice/rooms/:roomId/mod', requireAuth(), async (req, res) => {
+  try {
+    const body = req.body || {};
+    const action = typeof body.action === 'string' ? body.action : '';
+    const targetUserId = typeof body.targetUserId === 'string' ? body.targetUserId : '';
+    const out = await circleSpaceService.moderateVoiceRoom(
+      req.circleUserId,
+      req.params.roomId,
+      action,
+      targetUserId
+    );
+    emitVoiceHostModeration({
+      roomId: req.params.roomId,
+      action,
+      targetUserId,
+      actorUserId: req.circleUserId,
+    });
+    res.status(200).json({ ok: true, ...out });
+  } catch (e) {
+    if (e.code === 'NOT_FOUND') return res.status(404).json({ ok: false, error: 'not_found' });
+    if (e.code === 'FORBIDDEN') return res.status(403).json({ ok: false, error: 'forbidden' });
+    console.error('[voice mod]', e);
+    res.status(500).json({ ok: false, error: 'server_error' });
+  }
+});
+
+app.get('/api/calls/history', requireAuth(), async (req, res) => {
+  try {
+    const limit = Number(req.query.limit) || 50;
+    const items = await callHistoryService.listCallHistory(req.circleUserId, { limit });
+    res.status(200).json({ ok: true, items });
+  } catch (e) {
+    console.error('[call history]', e);
+    res.status(500).json({ ok: false, error: 'server_error' });
+  }
+});
+
 app.get('/api/video-rooms/active', requireAuth(), async (req, res) => {
   try {
     const limit = Number(req.query.limit) || 20;
@@ -698,6 +796,150 @@ app.post('/api/voice-rooms/:roomId/host-actions', requireAuth(), async (req, res
     res.status(500).json({ ok: false, error: 'server_error' });
   }
 });
+
+app.get('/api/voice-rooms/:roomId/clips', requireAuth(), async (req, res) => {
+  try {
+    const clips = await voiceRoomClipService.listVoiceRoomClips({
+      roomId: req.params.roomId,
+      userId: req.circleUserId,
+    });
+    res.status(200).json({ ok: true, clips });
+  } catch (e) {
+    if (e.code === 'NOT_FOUND') return res.status(404).json({ ok: false, error: 'not_found' });
+    if (e.code === 'FORBIDDEN') return res.status(403).json({ ok: false, error: 'forbidden' });
+    console.error('[voice room clips list]', e);
+    res.status(500).json({ ok: false, error: 'server_error' });
+  }
+});
+
+app.post('/api/voice-rooms/:roomId/clips', requireAuth(), async (req, res) => {
+  const body = req.body || {};
+  const rl = hit(`voice-room-clip:${req.circleUserId}`, { windowMs: 60_000, max: 20 });
+  if (!rl.ok) return res.status(429).json({ ok: false, error: 'rate_limited' });
+  try {
+    const clip = await voiceRoomClipService.createVoiceRoomClip({
+      roomId: req.params.roomId,
+      userId: req.circleUserId,
+      mediaUrl: body.mediaUrl,
+      mimeType: body.mimeType,
+      durationMs: body.durationMs,
+      title: body.title,
+      clipStartMs: body.clipStartMs,
+      clipEndMs: body.clipEndMs,
+      autoTranscribe: body.autoTranscribe !== false,
+    });
+    res.status(201).json({ ok: true, clip });
+  } catch (e) {
+    if (e.code === 'NOT_FOUND') return res.status(404).json({ ok: false, error: 'not_found' });
+    if (e.code === 'FORBIDDEN') return res.status(403).json({ ok: false, error: 'forbidden' });
+    if (e.code === 'BAD_REQUEST') return res.status(400).json({ ok: false, error: 'bad_request' });
+    console.error('[voice room clip create]', e);
+    res.status(500).json({ ok: false, error: 'server_error' });
+  }
+});
+
+app.get('/api/voice-rooms/:roomId/clips/:clipId', requireAuth(), async (req, res) => {
+  try {
+    const clip = await voiceRoomClipService.getVoiceRoomClip({
+      clipId: req.params.clipId,
+      userId: req.circleUserId,
+    });
+    res.status(200).json({ ok: true, clip });
+  } catch (e) {
+    if (e.code === 'NOT_FOUND') return res.status(404).json({ ok: false, error: 'not_found' });
+    if (e.code === 'FORBIDDEN') return res.status(403).json({ ok: false, error: 'forbidden' });
+    console.error('[voice room clip get]', e);
+    res.status(500).json({ ok: false, error: 'server_error' });
+  }
+});
+
+app.post(
+  '/api/voice-rooms/:roomId/clips/:clipId/voice-transcription/process',
+  requireAuth(),
+  async (req, res) => {
+    const body = req.body || {};
+    const rl = hit(`voice-room-clip-tx:${req.circleUserId}`, { windowMs: 60_000, max: 24 });
+    if (!rl.ok) return res.status(429).json({ ok: false, error: 'rate_limited' });
+    try {
+      if (body.async !== false) {
+        voiceRoomClipService.scheduleClipTranscription({
+          clipId: req.params.clipId,
+          userId: req.circleUserId,
+        });
+        const clip = await voiceRoomClipService.getVoiceRoomClip({
+          clipId: req.params.clipId,
+          userId: req.circleUserId,
+        });
+        return res.status(202).json({
+          ok: true,
+          accepted: true,
+          meta: clip.voiceTranscriptMeta || { status: 'queued', stage: 'queued' },
+        });
+      }
+      const meta = await voiceRoomClipService.processClipTranscription({
+        clipId: req.params.clipId,
+        userId: req.circleUserId,
+        clientTranscript: body.clientTranscript,
+        enhance: body.enhance,
+        targetLang: body.targetLang,
+        summarize: Boolean(body.summarize),
+      });
+      const clip = await voiceRoomClipService.getVoiceRoomClip({
+        clipId: req.params.clipId,
+        userId: req.circleUserId,
+      });
+      res.status(200).json({ ok: true, meta, clip });
+    } catch (e) {
+      if (e.code === 'NOT_FOUND') return res.status(404).json({ ok: false, error: 'not_found' });
+      if (e.code === 'FORBIDDEN') return res.status(403).json({ ok: false, error: 'forbidden' });
+      if (e.code === 'GEMINI_DISABLED') {
+        return res.status(503).json({ ok: false, error: 'transcription_not_configured' });
+      }
+      console.error('[voice room clip transcription]', e);
+      res.status(502).json({ ok: false, error: 'transcription_failed' });
+    }
+  }
+);
+
+app.post(
+  '/api/voice-rooms/:roomId/clips/:clipId/voice-transcription/translate',
+  requireAuth(),
+  async (req, res) => {
+    const targetLang = String((req.body || {}).targetLang ?? '').trim();
+    if (!targetLang) return res.status(400).json({ ok: false, error: 'bad_request' });
+    try {
+      const meta = await voiceRoomClipService.translateClipTranscript({
+        clipId: req.params.clipId,
+        userId: req.circleUserId,
+        targetLang,
+      });
+      res.status(200).json({ ok: true, meta });
+    } catch (e) {
+      if (e.code === 'NOT_FOUND') return res.status(404).json({ ok: false, error: 'not_found' });
+      if (e.code === 'FORBIDDEN') return res.status(403).json({ ok: false, error: 'forbidden' });
+      console.error('[voice room clip translate]', e);
+      res.status(502).json({ ok: false, error: 'translate_failed' });
+    }
+  }
+);
+
+app.delete(
+  '/api/voice-rooms/:roomId/clips/:clipId/voice-transcription',
+  requireAuth(),
+  async (req, res) => {
+    try {
+      await voiceRoomClipService.deleteClipTranscript({
+        clipId: req.params.clipId,
+        userId: req.circleUserId,
+      });
+      res.status(200).json({ ok: true });
+    } catch (e) {
+      if (e.code === 'NOT_FOUND') return res.status(404).json({ ok: false, error: 'not_found' });
+      if (e.code === 'FORBIDDEN') return res.status(403).json({ ok: false, error: 'forbidden' });
+      res.status(500).json({ ok: false, error: 'server_error' });
+    }
+  }
+);
 
 app.post('/api/video-rooms/:roomId/host-actions', requireAuth(), async (req, res) => {
   try {
@@ -882,6 +1124,25 @@ app.post('/api/voice/dm/ring', requireAuth(), async (req, res) => {
       callerUserId: req.circleUserId,
       callerDisplayName: callerDisplayName || 'Someone',
     });
+    void webPushService
+      .sendWebPushToUser(peerUserId, {
+        title: callerDisplayName || 'Incoming call',
+        body: 'Tap to answer',
+        category: 'call',
+        meetingId,
+        callerUserId: req.circleUserId,
+      })
+      .catch((e) => console.warn('[web-push] dm ring', e));
+    void callHistoryService
+      .recordCallHistory({
+        userId: peerUserId,
+        kind: 'voice',
+        meetingId,
+        peerUserId: req.circleUserId,
+        outcome: 'missed',
+        startedAt: Date.now(),
+      })
+      .catch(() => {});
     return res.json({ ok: true });
   } catch (e) {
     console.error('[voice dm ring]', e);
@@ -954,6 +1215,8 @@ app.get('/api/drops/feed', requireAuth(), async (req, res) => {
     });
     res.status(200).json({ ok: true, mode, ...out });
   } catch (e) {
+    if (e.code === 'NOT_FOUND') return res.status(404).json({ ok: false, error: 'not_found' });
+    if (e.code === 'NOT_MEMBER') return res.status(403).json({ ok: false, error: 'not_member' });
     console.error('[drops feed]', e);
     res.status(500).json({ ok: false, error: 'server_error' });
   }
@@ -1372,6 +1635,41 @@ app.delete('/api/push/expo-token', requireAuth(), async (req, res) => {
   }
 });
 
+app.post('/api/push/web-subscription', requireAuth(), async (req, res) => {
+  try {
+    const sub = req.body?.subscription;
+    const out = await webPushService.upsertWebSubscription(req.circleUserId, sub);
+    if (!out.ok) return res.status(400).json({ ok: false, error: out.error || 'invalid_subscription' });
+    res.status(200).json({ ok: true });
+  } catch (e) {
+    console.error('[push web-subscription]', e);
+    res.status(500).json({ ok: false, error: 'server_error' });
+  }
+});
+
+app.delete('/api/push/web-subscription', requireAuth(), async (req, res) => {
+  try {
+    const endpoint = req.body?.endpoint;
+    await webPushService.removeWebSubscription(req.circleUserId, endpoint);
+    res.status(200).json({ ok: true });
+  } catch (e) {
+    console.error('[push web-subscription delete]', e);
+    res.status(500).json({ ok: false, error: 'server_error' });
+  }
+});
+
+app.post('/api/push/web-notify', requireAuth(), async (req, res) => {
+  try {
+    const targetUserId = String(req.body?.userId || req.circleUserId).trim();
+    const payload = req.body?.payload || {};
+    const out = await webPushService.sendWebPushToUser(targetUserId, payload);
+    res.status(200).json({ ok: true, ...out });
+  } catch (e) {
+    console.error('[push web-notify]', e);
+    res.status(500).json({ ok: false, error: 'server_error' });
+  }
+});
+
 app.get('/api/push/debug/mine', requireAuth(), async (req, res) => {
   try {
     const rows = await pushService.listUserPushTokens(req.circleUserId);
@@ -1449,7 +1747,47 @@ app.post('/api/circles/:circleId/reviews', requireAuth(), async (req, res) => {
   } catch (e) {
     if (e.code === 'NOT_FOUND') return res.status(404).json({ ok: false, error: 'not_found' });
     if (e.code === 'BAD_REQUEST') return res.status(400).json({ ok: false, error: 'bad_request' });
+    if (e.code === 'ALREADY_EXISTS') return res.status(409).json({ ok: false, error: 'already_exists' });
     console.error('[circle review create]', e);
+    res.status(500).json({ ok: false, error: 'server_error' });
+  }
+});
+
+app.patch('/api/circles/:circleId/reviews/:reviewId', requireAuth(), async (req, res) => {
+  try {
+    const reviewId = String(req.params.reviewId || '').trim();
+    if (!reviewId) return res.status(400).json({ ok: false, error: 'bad_request' });
+    const out = await circleSpaceService.updateCircleReviewByAuthor(
+      req.circleUserId,
+      req.params.circleId,
+      reviewId,
+      req.body || {}
+    );
+    res.status(200).json({ ok: true, ...out });
+  } catch (e) {
+    if (e.code === 'NOT_FOUND') return res.status(404).json({ ok: false, error: 'not_found' });
+    if (e.code === 'BAD_REQUEST') return res.status(400).json({ ok: false, error: 'bad_request' });
+    if (e.code === 'FORBIDDEN') return res.status(403).json({ ok: false, error: 'forbidden' });
+    console.error('[circle review patch]', e);
+    res.status(500).json({ ok: false, error: 'server_error' });
+  }
+});
+
+app.delete('/api/circles/:circleId/reviews/:reviewId', requireAuth(), async (req, res) => {
+  try {
+    const reviewId = String(req.params.reviewId || '').trim();
+    if (!reviewId) return res.status(400).json({ ok: false, error: 'bad_request' });
+    const out = await circleSpaceService.deleteCircleReview(
+      req.circleUserId,
+      req.params.circleId,
+      reviewId
+    );
+    res.status(200).json({ ok: true, ...out });
+  } catch (e) {
+    if (e.code === 'NOT_FOUND') return res.status(404).json({ ok: false, error: 'not_found' });
+    if (e.code === 'BAD_REQUEST') return res.status(400).json({ ok: false, error: 'bad_request' });
+    if (e.code === 'FORBIDDEN') return res.status(403).json({ ok: false, error: 'forbidden' });
+    console.error('[circle review delete]', e);
     res.status(500).json({ ok: false, error: 'server_error' });
   }
 });
@@ -1719,6 +2057,8 @@ app.get('/api/users/lookup-by-circle-id', requireAuth(), async (req, res) => {
 });
 
 app.get('/api/users/discover', requireAuth(), async (req, res) => {
+  const label = 'users_discover';
+  logExploreHit(label, req);
   try {
     const limit = Number(req.query.limit) || 30;
     const search = typeof req.query.search === 'string' ? req.query.search : '';
@@ -1732,9 +2072,40 @@ app.get('/api/users/discover', requireAuth(), async (req, res) => {
       gender,
       language,
     });
-    res.status(200).json({ ok: true, users });
+    sendExploreJson(res, label, { ok: true, users: Array.isArray(users) ? users : [] });
   } catch (e) {
-    console.error('[users discover]', e);
+    sendExploreError(res, label, e);
+  }
+});
+
+app.post('/api/users/:peerUserId/wave', requireAuth(), async (req, res) => {
+  try {
+    const peerUserId = String(req.params.peerUserId || '').trim();
+    if (!peerUserId) {
+      return res.status(400).json({ ok: false, error: 'bad_request' });
+    }
+    const out = await circleSpaceService.waveDiscoverUserDm(req.circleUserId, peerUserId);
+    res.status(200).json({ ok: true, ...out, messageSent: true });
+  } catch (e) {
+    if (e.code === 'WAVE_RATE_LIMIT') {
+      return res.status(429).json({
+        ok: false,
+        error: 'wave_rate_limit',
+        chatId: e.chatId || null,
+        peerUserId: e.peerUserId || String(req.params.peerUserId || '').trim(),
+        rateLimited: true,
+      });
+    }
+    if (e.code === 'BAD_PEER') {
+      return res.status(400).json({ ok: false, error: 'bad_peer' });
+    }
+    if (e.code === 'PEER_NOT_FOUND') {
+      return res.status(404).json({ ok: false, error: 'peer_not_found' });
+    }
+    if (e.code === 'USER_BLOCKED' || e.code === 'FORBIDDEN') {
+      return res.status(403).json({ ok: false, error: 'forbidden' });
+    }
+    console.error('[users wave]', e);
     res.status(500).json({ ok: false, error: 'server_error' });
   }
 });
@@ -1816,42 +2187,123 @@ app.post('/api/users/:targetUserId/reviews', requireAuth(), async (req, res) => 
   }
 });
 
-/* Profile notes (public wall notes with images + comments) */
+app.patch('/api/users/:targetUserId/reviews/:reviewId', requireAuth(), async (req, res) => {
+  try {
+    const targetUserId = String(req.params.targetUserId || '').trim();
+    const reviewId = String(req.params.reviewId || '').trim();
+    if (!targetUserId || !reviewId) return res.status(400).json({ ok: false, error: 'bad_request' });
+    const out = await circleSpaceService.updateUserProfileReviewByAuthor(
+      req.circleUserId,
+      targetUserId,
+      reviewId,
+      req.body || {}
+    );
+    res.status(200).json({ ok: true, ...out });
+  } catch (e) {
+    if (e.code === 'NOT_FOUND') return res.status(404).json({ ok: false, error: 'not_found' });
+    if (e.code === 'BAD_REQUEST') return res.status(400).json({ ok: false, error: 'bad_request' });
+    if (e.code === 'FORBIDDEN') return res.status(403).json({ ok: false, error: 'forbidden' });
+    console.error('[user profile review patch]', e);
+    res.status(500).json({ ok: false, error: 'server_error' });
+  }
+});
+
+app.delete('/api/users/:targetUserId/reviews/:reviewId', requireAuth(), async (req, res) => {
+  try {
+    const targetUserId = String(req.params.targetUserId || '').trim();
+    const reviewId = String(req.params.reviewId || '').trim();
+    if (!targetUserId || !reviewId) return res.status(400).json({ ok: false, error: 'bad_request' });
+    const out = await circleSpaceService.deleteUserProfileReview(req.circleUserId, targetUserId, reviewId);
+    res.status(200).json({ ok: true, ...out });
+  } catch (e) {
+    if (e.code === 'NOT_FOUND') return res.status(404).json({ ok: false, error: 'not_found' });
+    if (e.code === 'BAD_REQUEST') return res.status(400).json({ ok: false, error: 'bad_request' });
+    if (e.code === 'FORBIDDEN') return res.status(403).json({ ok: false, error: 'forbidden' });
+    console.error('[user profile review delete]', e);
+    res.status(500).json({ ok: false, error: 'server_error' });
+  }
+});
+
+/* Personal Notes — owner-authored profile moments */
+const notesService = require('./notesService');
+
+function notesErr(res, e) {
+  const code = e?.code || 'SERVER_ERROR';
+  const map = {
+    NOT_FOUND: 404,
+    FORBIDDEN: 403,
+    BAD_REQUEST: 400,
+    BODY_REQUIRED: 400,
+    BODY_TOO_LONG: 400,
+    COMMENTS_DISABLED: 403,
+  };
+  const status = map[code] || 500;
+  const errKey = String(code).toLowerCase();
+  return res.status(status).json({ ok: false, error: errKey });
+}
+
 app.get('/api/users/:targetUserId/notes', requireAuth(), async (req, res) => {
   try {
     const targetUserId = String(req.params.targetUserId || '').trim();
     if (!targetUserId) return res.status(400).json({ ok: false, error: 'bad_request' });
-    const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 20));
-    const offset = Math.max(0, Number(req.query.offset) || 0);
-    const rows = await many(
-      `SELECT
-         n.id, n.target_user_id, n.author_user_id, n.body, n.image_urls, n.is_pinned,
-         n.created_at, n.updated_at,
-         u.display_name AS author_name, u.avatar_url AS author_avatar_url,
-         (SELECT COUNT(*) FROM user_note_comments c WHERE c.note_id = n.id AND c.moderation_state = 'visible') AS comment_count
-       FROM user_notes n
-       JOIN users u ON u.id = n.author_user_id
-       WHERE n.target_user_id = ? AND n.moderation_state = 'visible'
-       ORDER BY n.is_pinned DESC, n.created_at DESC
-       LIMIT ? OFFSET ?`,
-      [targetUserId, limit, offset]
-    );
-    const notes = rows.map((r) => ({
-      id: String(r.id),
-      targetUserId: String(r.target_user_id),
-      authorUserId: String(r.author_user_id),
-      authorName: String(r.author_name || 'Circle user'),
-      authorAvatarUrl: r.author_avatar_url || null,
-      body: String(r.body),
-      imageUrls: safeJsonParse(r.image_urls, []),
-      isPinned: Boolean(r.is_pinned),
-      createdAt: Number(r.created_at),
-      updatedAt: Number(r.updated_at),
-      commentCount: Number(r.comment_count || 0),
-    }));
-    res.status(200).json({ ok: true, notes, limit, offset });
+    const out = await notesService.listProfileNotes(req.circleUserId, targetUserId, {
+      limit: req.query.limit,
+      offset: req.query.offset,
+      includeArchived: req.query.includeArchived === '1' || req.query.includeArchived === 'true',
+      privacy: req.query.privacy,
+    });
+    res.status(200).json({ ok: true, ...out });
   } catch (e) {
     console.error('[user notes list]', e);
+    res.status(500).json({ ok: false, error: 'server_error' });
+  }
+});
+
+app.get('/api/users/:targetUserId/notes/stats', requireAuth(), async (req, res) => {
+  try {
+    const targetUserId = String(req.params.targetUserId || '').trim();
+    if (!targetUserId) return res.status(400).json({ ok: false, error: 'bad_request' });
+    const stats = await notesService.profileNotesStats(targetUserId, req.circleUserId);
+    res.status(200).json({ ok: true, stats });
+  } catch (e) {
+    console.error('[user notes stats]', e);
+    res.status(500).json({ ok: false, error: 'server_error' });
+  }
+});
+
+app.get('/api/notes/feed/friends', requireAuth(), async (req, res) => {
+  try {
+    const out = await notesService.listFriendsNotesFeed(req.circleUserId, {
+      limit: req.query.limit,
+      offset: req.query.offset,
+    });
+    res.status(200).json({ ok: true, ...out });
+  } catch (e) {
+    console.error('[friends notes feed]', e);
+    res.status(500).json({ ok: false, error: 'server_error' });
+  }
+});
+
+app.get('/api/me/notes/saved', requireAuth(), async (req, res) => {
+  try {
+    const out = await notesService.listSavedNotes(req.circleUserId, {
+      limit: req.query.limit,
+      offset: req.query.offset,
+    });
+    res.status(200).json({ ok: true, ...out });
+  } catch (e) {
+    console.error('[saved notes]', e);
+    res.status(500).json({ ok: false, error: 'server_error' });
+  }
+});
+
+app.get('/api/notes/:noteId', requireAuth(), async (req, res) => {
+  try {
+    const note = await notesService.getNoteById(req.circleUserId, String(req.params.noteId || '').trim());
+    res.status(200).json({ ok: true, note });
+  } catch (e) {
+    if (e.code) return notesErr(res, e);
+    console.error('[note get]', e);
     res.status(500).json({ ok: false, error: 'server_error' });
   }
 });
@@ -1860,82 +2312,82 @@ app.post('/api/users/:targetUserId/notes', requireAuth(), async (req, res) => {
   try {
     const targetUserId = String(req.params.targetUserId || '').trim();
     if (!targetUserId) return res.status(400).json({ ok: false, error: 'bad_request' });
-    if (targetUserId === req.circleUserId) {
-      return res.status(400).json({ ok: false, error: 'cannot_note_self' });
+    if (targetUserId !== req.circleUserId) {
+      return res.status(403).json({ ok: false, error: 'only_owner_can_post' });
     }
-    const body = req.body || {};
-    const text = String(body.body || '').trim();
-    if (!text || text.length < 1) return res.status(400).json({ ok: false, error: 'body_required' });
-    if (text.length > 2000) return res.status(400).json({ ok: false, error: 'body_too_long' });
-    const imageUrls = Array.isArray(body.imageUrls) ? body.imageUrls.filter((u) => typeof u === 'string' && u.startsWith('http')) : [];
-    if (imageUrls.length > 4) return res.status(400).json({ ok: false, error: 'too_many_images' });
-    const noteId = crypto.randomUUID();
-    const ts = Date.now();
-    await q(
-      `INSERT INTO user_notes (id, target_user_id, author_user_id, body, image_urls, is_pinned, moderation_state, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [noteId, targetUserId, req.circleUserId, text, JSON.stringify(imageUrls), 0, 'visible', ts, ts]
-    );
-    await notificationService.createNotification({
-      userId: targetUserId,
-      kind: 'profile_note',
-      title: 'New note on your profile',
-      body: text.slice(0, 80),
-      actorUserId: req.circleUserId,
-    });
-    res.status(200).json({ ok: true, noteId });
+    const out = await notesService.createNote(req.circleUserId, req.body || {});
+    res.status(200).json({ ok: true, ...out });
   } catch (e) {
+    if (e.code) return notesErr(res, e);
     console.error('[user note create]', e);
+    res.status(500).json({ ok: false, error: 'server_error' });
+  }
+});
+
+app.patch('/api/notes/:noteId', requireAuth(), async (req, res) => {
+  try {
+    const noteId = String(req.params.noteId || '').trim();
+    const body = req.body || {};
+    const out = await notesService.updateNote(req.circleUserId, noteId, {
+      isPinned: body.isPinned,
+      isArchived: body.isArchived,
+      privacy: body.privacy,
+      commentsEnabled: body.commentsEnabled,
+    });
+    res.status(200).json({ ok: true, ...out });
+  } catch (e) {
+    if (e.code) return notesErr(res, e);
+    console.error('[note patch]', e);
     res.status(500).json({ ok: false, error: 'server_error' });
   }
 });
 
 app.delete('/api/notes/:noteId', requireAuth(), async (req, res) => {
   try {
-    const noteId = String(req.params.noteId || '').trim();
-    if (!noteId) return res.status(400).json({ ok: false, error: 'bad_request' });
-    const row = await one(`SELECT author_user_id, target_user_id FROM user_notes WHERE id = ? LIMIT 1`, [noteId]);
-    if (!row) return res.status(404).json({ ok: false, error: 'not_found' });
-    const isAuthor = row.author_user_id === req.circleUserId;
-    const isTarget = row.target_user_id === req.circleUserId;
-    if (!isAuthor && !isTarget) return res.status(403).json({ ok: false, error: 'forbidden' });
-    await q(`DELETE FROM user_notes WHERE id = ?`, [noteId]);
+    await notesService.deleteNote(req.circleUserId, String(req.params.noteId || '').trim());
     res.status(200).json({ ok: true });
   } catch (e) {
+    if (e.code) return notesErr(res, e);
     console.error('[user note delete]', e);
+    res.status(500).json({ ok: false, error: 'server_error' });
+  }
+});
+
+app.post('/api/notes/:noteId/reactions', requireAuth(), async (req, res) => {
+  try {
+    const out = await notesService.toggleReaction(
+      req.circleUserId,
+      String(req.params.noteId || '').trim(),
+      req.body?.emoji
+    );
+    res.status(200).json({ ok: true, ...out });
+  } catch (e) {
+    if (e.code) return notesErr(res, e);
+    console.error('[note reaction]', e);
+    res.status(500).json({ ok: false, error: 'server_error' });
+  }
+});
+
+app.post('/api/notes/:noteId/save', requireAuth(), async (req, res) => {
+  try {
+    const out = await notesService.toggleSave(req.circleUserId, String(req.params.noteId || '').trim());
+    res.status(200).json({ ok: true, ...out });
+  } catch (e) {
+    if (e.code) return notesErr(res, e);
+    console.error('[note save]', e);
     res.status(500).json({ ok: false, error: 'server_error' });
   }
 });
 
 app.get('/api/notes/:noteId/comments', requireAuth(), async (req, res) => {
   try {
-    const noteId = String(req.params.noteId || '').trim();
-    if (!noteId) return res.status(400).json({ ok: false, error: 'bad_request' });
-    const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 30));
-    const offset = Math.max(0, Number(req.query.offset) || 0);
-    const rows = await many(
-      `SELECT
-         c.id, c.note_id, c.author_user_id, c.body, c.created_at, c.updated_at,
-         u.display_name AS author_name, u.avatar_url AS author_avatar_url
-       FROM user_note_comments c
-       JOIN users u ON u.id = c.author_user_id
-       WHERE c.note_id = ? AND c.moderation_state = 'visible'
-       ORDER BY c.created_at DESC
-       LIMIT ? OFFSET ?`,
-      [noteId, limit, offset]
-    );
-    const comments = rows.map((r) => ({
-      id: String(r.id),
-      noteId: String(r.note_id),
-      authorUserId: String(r.author_user_id),
-      authorName: String(r.author_name || 'Circle user'),
-      authorAvatarUrl: r.author_avatar_url || null,
-      body: String(r.body),
-      createdAt: Number(r.created_at),
-      updatedAt: Number(r.updated_at),
-    }));
-    res.status(200).json({ ok: true, comments, limit, offset });
+    const out = await notesService.listComments(req.circleUserId, String(req.params.noteId || '').trim(), {
+      limit: req.query.limit,
+      offset: req.query.offset,
+    });
+    res.status(200).json({ ok: true, ...out });
   } catch (e) {
+    if (e.code) return notesErr(res, e);
     console.error('[note comments list]', e);
     res.status(500).json({ ok: false, error: 'server_error' });
   }
@@ -1943,29 +2395,23 @@ app.get('/api/notes/:noteId/comments', requireAuth(), async (req, res) => {
 
 app.post('/api/notes/:noteId/comments', requireAuth(), async (req, res) => {
   try {
-    const noteId = String(req.params.noteId || '').trim();
-    if (!noteId) return res.status(400).json({ ok: false, error: 'bad_request' });
-    const note = await one(`SELECT target_user_id FROM user_notes WHERE id = ? LIMIT 1`, [noteId]);
-    if (!note) return res.status(404).json({ ok: false, error: 'not_found' });
-    const text = String(req.body?.body || '').trim();
-    if (!text || text.length < 1) return res.status(400).json({ ok: false, error: 'body_required' });
-    if (text.length > 1000) return res.status(400).json({ ok: false, error: 'body_too_long' });
-    const commentId = crypto.randomUUID();
-    const ts = Date.now();
-    await q(
-      `INSERT INTO user_note_comments (id, note_id, author_user_id, body, moderation_state, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
-      [commentId, noteId, req.circleUserId, text, 'visible', ts, ts]
+    const out = await notesService.createComment(
+      req.circleUserId,
+      String(req.params.noteId || '').trim(),
+      req.body || {}
     );
-    await notificationService.createNotification({
-      userId: note.target_user_id,
-      kind: 'profile_note_comment',
-      title: 'New comment on your note',
-      body: text.slice(0, 80),
-      actorUserId: req.circleUserId,
-    });
-    res.status(200).json({ ok: true, commentId });
+    if (out.targetUserId && out.targetUserId !== req.circleUserId) {
+      await notificationService.createNotification({
+        userId: out.targetUserId,
+        kind: 'note_comment',
+        title: 'New comment on your note',
+        body: String(req.body?.body || '').slice(0, 80),
+        actorUserId: req.circleUserId,
+      });
+    }
+    res.status(200).json({ ok: true, commentId: out.commentId });
   } catch (e) {
+    if (e.code) return notesErr(res, e);
     console.error('[note comment create]', e);
     res.status(500).json({ ok: false, error: 'server_error' });
   }
@@ -2231,6 +2677,313 @@ app.post('/api/user-groups/by-chat/:chatId/leave', requireAuth(), async (req, re
   }
 });
 
+/** Private Circles — mini communities (Telegram/Discord-style groups). */
+app.get('/api/private-circles', requireAuth(), async (req, res) => {
+  try {
+    const limit = Number(req.query.limit) || 40;
+    const circles = await privateCircleService.listPrivateCirclesForUser(req.circleUserId, { limit });
+    res.status(200).json({ ok: true, circles });
+  } catch (e) {
+    console.error('[private-circles list]', e);
+    res.status(500).json({ ok: false, error: 'server_error' });
+  }
+});
+
+app.get('/api/private-circles/discover', requireAuth(), async (req, res) => {
+  const label = 'private_circles_discover';
+  logExploreHit(label, req);
+  try {
+    const circles = await privateCircleService.discoverPublicCircles(req.circleUserId, {
+      limit: Number(req.query.limit) || 24,
+      search: typeof req.query.search === 'string' ? req.query.search : '',
+      language: typeof req.query.language === 'string' ? req.query.language : '',
+      category: typeof req.query.category === 'string' ? req.query.category : '',
+    });
+    sendExploreJson(res, label, { ok: true, circles: Array.isArray(circles) ? circles : [] });
+  } catch (e) {
+    sendExploreError(res, label, e);
+  }
+});
+
+app.post('/api/private-circles', requireAuth(), async (req, res) => {
+  try {
+    const body = req.body || {};
+    const out = await privateCircleService.createPrivateCircle(req.circleUserId, body);
+    res.status(200).json({ ok: true, ...out });
+  } catch (e) {
+    const code = e && e.code;
+    if (code === 'bad_title') return res.status(400).json({ ok: false, error: 'bad_title' });
+    if (code === 'unauthorized') return res.status(401).json({ ok: false, error: 'unauthorized' });
+    console.error('[private-circles create]', e);
+    res.status(500).json({ ok: false, error: 'server_error' });
+  }
+});
+
+app.get('/api/private-circles/:id/context', requireAuth(), async (req, res) => {
+  try {
+    const ctx = await privateCircleService.getPrivateCircleContext(req.circleUserId, req.params.id);
+    if (!ctx) return res.status(404).json({ ok: false, error: 'not_found' });
+    res.status(200).json({ ok: true, ...ctx });
+  } catch (e) {
+    console.error('[private-circles context]', e);
+    res.status(500).json({ ok: false, error: 'server_error' });
+  }
+});
+
+app.get('/api/private-circles/:id/members', requireAuth(), async (req, res) => {
+  try {
+    const members = await privateCircleService.listMembers(req.circleUserId, req.params.id);
+    res.status(200).json({ ok: true, members });
+  } catch (e) {
+    const code = e && e.code;
+    if (code === 'not_member') return res.status(403).json({ ok: false, error: 'not_member' });
+    console.error('[private-circles members]', e);
+    res.status(500).json({ ok: false, error: 'server_error' });
+  }
+});
+
+app.get('/api/private-circles/:id/events', requireAuth(), async (req, res) => {
+  try {
+    const events = await privateCircleService.listEvents(req.params.id, req.circleUserId);
+    res.status(200).json({ ok: true, events });
+  } catch (e) {
+    const code = e && e.code;
+    if (code === 'not_member') return res.status(403).json({ ok: false, error: 'not_member' });
+    console.error('[private-circles events]', e);
+    res.status(500).json({ ok: false, error: 'server_error' });
+  }
+});
+
+app.post('/api/private-circles/:id/events', requireAuth(), async (req, res) => {
+  try {
+    const out = await privateCircleService.createEvent(req.circleUserId, req.params.id, req.body || {}, circleSocketIo);
+    res.status(200).json({ ok: true, ...out });
+  } catch (e) {
+    const code = e && e.code;
+    if (code === 'not_member' || code === 'forbidden') return res.status(403).json({ ok: false, error: code });
+    if (code === 'bad_title') return res.status(400).json({ ok: false, error: 'bad_title' });
+    console.error('[private-circles create event]', e);
+    res.status(500).json({ ok: false, error: 'server_error' });
+  }
+});
+
+app.get('/api/private-circles/:id/notes', requireAuth(), async (req, res) => {
+  try {
+    const notes = await privateCircleService.listNotes(req.params.id, req.circleUserId);
+    res.status(200).json({ ok: true, notes });
+  } catch (e) {
+    const code = e && e.code;
+    if (code === 'not_member') return res.status(403).json({ ok: false, error: 'not_member' });
+    console.error('[private-circles notes]', e);
+    res.status(500).json({ ok: false, error: 'server_error' });
+  }
+});
+
+app.post('/api/private-circles/:id/notes', requireAuth(), async (req, res) => {
+  try {
+    const out = await privateCircleService.createNote(req.circleUserId, req.params.id, req.body || {});
+    res.status(200).json({ ok: true, ...out });
+  } catch (e) {
+    const code = e && e.code;
+    if (code === 'not_member') return res.status(403).json({ ok: false, error: 'not_member' });
+    console.error('[private-circles create note]', e);
+    res.status(500).json({ ok: false, error: 'server_error' });
+  }
+});
+
+app.get('/api/private-circles/:id/teams', requireAuth(), async (req, res) => {
+  try {
+    const teams = await privateCircleService.listTeams(req.params.id, req.circleUserId);
+    res.status(200).json({ ok: true, teams });
+  } catch (e) {
+    const code = e && e.code;
+    if (code === 'not_member') return res.status(403).json({ ok: false, error: 'not_member' });
+    console.error('[private-circles teams]', e);
+    res.status(500).json({ ok: false, error: 'server_error' });
+  }
+});
+
+app.post('/api/private-circles/:id/join-public', requireAuth(), async (req, res) => {
+  try {
+    const out = await privateCircleService.joinPublicPrivateCircle(req.circleUserId, req.params.id);
+    res.status(200).json({ ok: true, ...out });
+  } catch (e) {
+    const code = e && e.code;
+    if (code === 'not_public' || code === 'member_cap') return res.status(400).json({ ok: false, error: code });
+    console.error('[private-circles join public]', e);
+    res.status(500).json({ ok: false, error: 'server_error' });
+  }
+});
+
+app.post('/api/private-circles/join', requireAuth(), async (req, res) => {
+  try {
+    const inviteCode = typeof req.body?.inviteCode === 'string' ? req.body.inviteCode : '';
+    const out = await privateCircleService.joinByInviteCode(req.circleUserId, inviteCode);
+    res.status(200).json({ ok: true, ...out });
+  } catch (e) {
+    const code = e && e.code;
+    if (code === 'invite_not_found') return res.status(404).json({ ok: false, error: code });
+    if (code === 'invite_expired' || code === 'invite_exhausted' || code === 'member_cap' || code === 'bad_invite') {
+      return res.status(400).json({ ok: false, error: code });
+    }
+    console.error('[private-circles join]', e);
+    res.status(500).json({ ok: false, error: 'server_error' });
+  }
+});
+
+app.post('/api/private-circles/:id/leave', requireAuth(), async (req, res) => {
+  try {
+    await privateCircleService.leavePrivateCircle(req.circleUserId, req.params.id);
+    res.status(200).json({ ok: true });
+  } catch (e) {
+    const code = e && e.code;
+    if (code === 'not_member') return res.status(403).json({ ok: false, error: code });
+    if (code === 'owner_cannot_leave') return res.status(400).json({ ok: false, error: code });
+    console.error('[private-circles leave]', e);
+    res.status(500).json({ ok: false, error: 'server_error' });
+  }
+});
+
+app.post('/api/private-circles/:id/upgrade', requireAuth(), async (req, res) => {
+  try {
+    const out = await privateCircleService.applyUpgrade(req.circleUserId, req.params.id);
+    res.status(200).json({ ok: true, ...out });
+  } catch (e) {
+    const code = e && e.code;
+    if (code === 'not_member' || code === 'forbidden') return res.status(403).json({ ok: false, error: code });
+    if (code === 'not_eligible' || code === 'already_public' || code === 'pending_application') {
+      return res.status(400).json({ ok: false, error: code });
+    }
+    console.error('[private-circles upgrade]', e);
+    res.status(500).json({ ok: false, error: 'server_error' });
+  }
+});
+
+app.post('/api/private-circles/:id/reports', requireAuth(), async (req, res) => {
+  try {
+    const out = await privateCircleService.submitReport(req.circleUserId, req.params.id, req.body || {});
+    res.status(200).json({ ok: true, ...out });
+  } catch (e) {
+    const code = e && e.code;
+    if (code === 'not_member') return res.status(403).json({ ok: false, error: code });
+    console.error('[private-circles report]', e);
+    res.status(500).json({ ok: false, error: 'server_error' });
+  }
+});
+
+app.post('/api/private-circles/:id/moderate', requireAuth(), async (req, res) => {
+  try {
+    const action = typeof req.body?.action === 'string' ? req.body.action : '';
+    const targetUserId = typeof req.body?.targetUserId === 'string' ? req.body.targetUserId : '';
+    const out = await privateCircleService.moderateMember(
+      req.circleUserId,
+      req.params.id,
+      targetUserId,
+      action,
+      req.body || {}
+    );
+    res.status(200).json({ ok: true, ...out });
+  } catch (e) {
+    const code = e && e.code;
+    if (code === 'not_member' || code === 'forbidden' || code === 'target_not_found') {
+      return res.status(403).json({ ok: false, error: code });
+    }
+    if (code === 'bad_action') return res.status(400).json({ ok: false, error: code });
+    console.error('[private-circles moderate]', e);
+    res.status(500).json({ ok: false, error: 'server_error' });
+  }
+});
+
+app.post('/api/private-circles/:id/onboarding-complete', requireAuth(), async (req, res) => {
+  try {
+    await privateCircleService.completeOnboarding(req.circleUserId, req.params.id);
+    res.status(200).json({ ok: true });
+  } catch (e) {
+    const code = e && e.code;
+    if (code === 'not_member' || code === 'forbidden') return res.status(403).json({ ok: false, error: code });
+    console.error('[private-circles onboarding]', e);
+    res.status(500).json({ ok: false, error: 'server_error' });
+  }
+});
+
+app.patch('/api/private-circles/:id/channels/reorder', requireAuth(), async (req, res) => {
+  try {
+    await privateCircleService.reorderChannels(req.circleUserId, req.params.id, req.body?.order);
+    res.status(200).json({ ok: true });
+  } catch (e) {
+    const code = e && e.code;
+    if (code === 'not_member' || code === 'forbidden') return res.status(403).json({ ok: false, error: code });
+    console.error('[private-circles reorder]', e);
+    res.status(500).json({ ok: false, error: 'server_error' });
+  }
+});
+
+app.patch('/api/private-circles/:id/channels/:channelId', requireAuth(), async (req, res) => {
+  try {
+    await privateCircleService.updateChannel(req.circleUserId, req.params.id, req.params.channelId, req.body || {});
+    res.status(200).json({ ok: true });
+  } catch (e) {
+    const code = e && e.code;
+    if (code === 'not_found') return res.status(404).json({ ok: false, error: code });
+    if (code === 'not_member' || code === 'forbidden') return res.status(403).json({ ok: false, error: code });
+    console.error('[private-circles channel patch]', e);
+    res.status(500).json({ ok: false, error: 'server_error' });
+  }
+});
+
+app.post('/api/private-circles/:id/members/:targetUserId/role', requireAuth(), async (req, res) => {
+  try {
+    const roleKey = typeof req.body?.roleKey === 'string' ? req.body.roleKey : '';
+    const out = await privateCircleService.setMemberRole(
+      req.circleUserId,
+      req.params.id,
+      req.params.targetUserId,
+      roleKey
+    );
+    res.status(200).json({ ok: true, ...out });
+  } catch (e) {
+    const code = e && e.code;
+    if (code === 'bad_role' || code === 'target_not_found') return res.status(400).json({ ok: false, error: code });
+    if (code === 'not_member' || code === 'forbidden') return res.status(403).json({ ok: false, error: code });
+    console.error('[private-circles role]', e);
+    res.status(500).json({ ok: false, error: 'server_error' });
+  }
+});
+
+app.get('/api/private-circles/:id/media', requireAuth(), async (req, res) => {
+  try {
+    const media = await privateCircleService.listMedia(req.params.id, req.circleUserId, {
+      limit: Number(req.query.limit) || 60,
+    });
+    res.status(200).json({ ok: true, media });
+  } catch (e) {
+    const code = e && e.code;
+    if (code === 'not_member') return res.status(403).json({ ok: false, error: 'not_member' });
+    console.error('[private-circles media]', e);
+    res.status(500).json({ ok: false, error: 'server_error' });
+  }
+});
+
+app.post('/api/private-circles/:id/voice-rooms/start', requireAuth(), async (req, res) => {
+  try {
+    const kind = req.body?.kind === 'video' ? 'video' : 'voice';
+    const title = typeof req.body?.title === 'string' ? req.body.title : undefined;
+    const out = await privateCircleService.startPrivateCircleVoiceRoom(
+      req.circleUserId,
+      req.params.id,
+      { kind, title },
+      circleSocketIo
+    );
+    res.status(200).json({ ok: true, ...out });
+  } catch (e) {
+    const code = e && e.code;
+    if (code === 'not_member') return res.status(403).json({ ok: false, error: code });
+    if (code === 'voice_disabled' || code === 'no_voice_channel') return res.status(400).json({ ok: false, error: code });
+    console.error('[private-circles voice start]', e);
+    res.status(500).json({ ok: false, error: 'server_error' });
+  }
+});
+
 app.post('/api/session', async (req, res) => {
   try {
     const body = req.body || {};
@@ -2295,6 +3048,137 @@ app.get('/api/chats/:chatId/messages', requireAuth(), async (req, res) => {
   }
 });
 
+app.post('/api/chats/:chatId/messages/views', requireAuth(), async (req, res) => {
+  const { chatId } = req.params;
+  try {
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const messageIds = Array.isArray(body.messageIds)
+      ? body.messageIds
+      : Array.isArray(body.message_ids)
+        ? body.message_ids
+        : [];
+    const deviceFingerprint =
+      body.deviceFingerprint ?? body.device_fingerprint ?? body.mobileFingerprint ?? '';
+    const { counts } = await messageService.recordMessageViews(
+      chatId,
+      req.circleUserId,
+      messageIds,
+      deviceFingerprint
+    );
+    return res.status(200).json({ ok: true, counts });
+  } catch (e) {
+    if (e?.code === 'BAD_DEVICE_FINGERPRINT') {
+      return res.status(400).json({ ok: false, error: 'bad_device_fingerprint' });
+    }
+    if (e?.code === 'NOT_MEMBER') {
+      return res.status(403).json({ ok: false, error: 'not_member' });
+    }
+    console.error('[message views]', e);
+    return res.status(500).json({ ok: false, error: 'server_error' });
+  }
+});
+
+app.get('/api/chats/:chatId/messages/:messageId/read-summary', requireAuth(), async (req, res) => {
+  const { chatId, messageId } = req.params;
+  try {
+    const out = await messageService.getMessageReadSummary(chatId, messageId, req.circleUserId);
+    if (!out) {
+      return res.status(200).json({
+        ok: true,
+        messageId,
+        readers: [],
+        unavailable: true,
+      });
+    }
+    return res.status(200).json({ ok: true, ...out });
+  } catch (e) {
+    if (e?.code === 'NOT_SENDER' || e?.code === 'FORBIDDEN' || e?.code === 'NOT_GROUP_CHAT') {
+      return res.status(403).json({ ok: false, error: 'forbidden' });
+    }
+    if (e?.code === 'UNAUTHORIZED') {
+      return res.status(401).json({ ok: false, error: 'unauthorized' });
+    }
+    console.error('[read-summary]', e);
+    return res.status(500).json({ ok: false, error: 'server_error' });
+  }
+});
+
+app.get('/api/chats/:chatId/discussion-sessions', requireAuth(), async (req, res) => {
+  const { chatId } = req.params;
+  try {
+    const sessions = await messageService.listActiveDiscussionSessions(chatId, req.circleUserId);
+    return res.status(200).json({ ok: true, sessions });
+  } catch (e) {
+    if (e?.code === 'FORBIDDEN') {
+      return res.status(403).json({ ok: false, error: 'forbidden' });
+    }
+    console.error('[discussion-sessions]', e);
+    return res.status(500).json({ ok: false, error: 'server_error' });
+  }
+});
+
+app.get('/api/chats/:chatId/messages/:messageId/discussion-session', requireAuth(), async (req, res) => {
+  const { chatId, messageId } = req.params;
+  try {
+    const out = await messageService.getDiscussionSessionForRoot(chatId, messageId, req.circleUserId);
+    if (out == null) {
+      return res.status(403).json({ ok: false, error: 'forbidden' });
+    }
+    return res.status(200).json({ ok: true, ...out });
+  } catch (e) {
+    console.error('[discussion-session]', e);
+    return res.status(500).json({ ok: false, error: 'server_error' });
+  }
+});
+
+app.post(
+  '/api/chats/:chatId/messages/:messageId/discussion-session/close',
+  requireAuth(),
+  async (req, res) => {
+    const { chatId, messageId } = req.params;
+    try {
+      const out = await messageService.closeDiscussionSession({
+        chatId,
+        rootMessageId: messageId,
+        userId: req.circleUserId,
+      });
+      return res.status(200).json({ ok: true, ...out });
+    } catch (e) {
+      if (e?.code === 'FORBIDDEN') {
+        return res.status(403).json({ ok: false, error: 'forbidden' });
+      }
+      if (e?.code === 'BAD_REQUEST') {
+        return res.status(400).json({ ok: false, error: 'bad_request' });
+      }
+      console.error('[discussion-session-close]', e);
+      return res.status(500).json({ ok: false, error: 'server_error' });
+    }
+  }
+);
+
+app.get('/api/chats/:chatId/messages/:messageId/thread', requireAuth(), async (req, res) => {
+  const { chatId, messageId } = req.params;
+  try {
+    if (!(await messageService.isMember(req.circleUserId, chatId))) {
+      return res.status(403).json({ ok: false, error: 'not_member' });
+    }
+    const limit = Number(req.query.limit) || 80;
+    const before =
+      typeof req.query.before === 'string' && req.query.before.length > 0
+        ? req.query.before
+        : null;
+    const messages = await messageService.listThreadReplies(chatId, messageId, {
+      limit,
+      before,
+      viewerUserId: req.circleUserId,
+    });
+    res.status(200).json({ ok: true, messages });
+  } catch (e) {
+    console.error('[message thread]', e);
+    res.status(500).json({ ok: false, error: 'server_error' });
+  }
+});
+
 app.post('/api/chats/:chatId/eddie-coach', requireAuth(), async (req, res) => {
   const { chatId } = req.params;
   const rawQ = typeof req.body?.query === 'string' ? req.body.query : '';
@@ -2333,7 +3217,37 @@ app.post('/api/chats/:chatId/messages', requireAuth(), async (req, res) => {
   }
 
   try {
-    const invokeAgent = type === 'text' && eddieService.isAgentCommand(body.text);
+    const threadAnchorPre =
+      typeof body.threadAnchorMessageId === 'string' ? body.threadAnchorMessageId.trim() : '';
+    const quoteIdPre =
+      typeof body.quoteMessageId === 'string'
+        ? body.quoteMessageId.trim()
+        : !threadAnchorPre && typeof body.replyToMessageId === 'string'
+          ? body.replyToMessageId.trim()
+          : '';
+    const userThreadRoot =
+      typeof body.replyToMessageId === 'string' ? body.replyToMessageId.trim() : '';
+    let threadParentIsEddie = false;
+    if (type === 'text' && userThreadRoot) {
+      const parentRow = await one(
+        `SELECT m.sender_id, u.display_name
+         FROM messages m
+         LEFT JOIN users u ON u.id = m.sender_id
+         WHERE m.id = ? AND m.chat_id = ? LIMIT 1`,
+        [userThreadRoot, chatId]
+      );
+      threadParentIsEddie = eddieService.isEddieSenderRow(parentRow);
+    }
+    const discussionOpenCmd =
+      type === 'text' && eddieService.isDiscussionOpenCommand(body.text);
+    const discussionAnchor = threadAnchorPre || quoteIdPre || '';
+    const inActiveDiscussion =
+      discussionAnchor &&
+      (await messageService.isDiscussionSessionActive(chatId, discussionAnchor));
+    const agentInvoke =
+      type === 'text' && !discussionOpenCmd && !inActiveDiscussion
+        ? eddieService.resolveAgentInvoke(body.text, { threadParentIsEddie })
+        : null;
     const message = await messageService.createMessage({
       chatId,
       senderId: req.circleUserId,
@@ -2344,21 +3258,102 @@ app.post('/api/chats/:chatId/messages', requireAuth(), async (req, res) => {
       eventName: 'chat_message_sent',
       payload: { chatId, type },
     });
-    if (message?.id) {
-      await messageService.emitReceiveMessageToChatSockets(io, chatId, message.id);
-      void pushService.notifyNewChatMessage(io, chatId, message.id).catch((e) =>
+    let responseMessage = message;
+    let ghostModerationReply = null;
+    if (message?.id && (type === 'text' || type === 'voice')) {
+      try {
+        const mod = await ghostModerationService.tryModerateMessage({
+          io,
+          chatId,
+          messageId: message.id,
+          senderUserId: req.circleUserId,
+        });
+        if (mod) {
+          responseMessage = mod.tombstone;
+          ghostModerationReply = mod.ghostReply;
+        }
+      } catch (modErr) {
+        console.warn('[ghost moderation]', modErr instanceof Error ? modErr.message : modErr);
+      }
+    }
+
+    if (responseMessage?.id) {
+      await messageService.emitReceiveMessageToChatSockets(io, chatId, responseMessage.id);
+      void pushService.notifyNewChatMessage(io, chatId, responseMessage.id).catch((e) =>
         console.warn('[push notify]', e instanceof Error ? e.message : e)
       );
+      void privateCircleNotify
+        .onPrivateCircleChannelMessage(io, chatId, responseMessage.id, req.circleUserId)
+        .catch((e) => console.warn('[pc mention]', e instanceof Error ? e.message : e));
+      if (
+        (type === 'voice' && message.kind === 'voice') ||
+        (type === 'video' && message.kind === 'video')
+      ) {
+        void voiceTranscriptionService
+          .enqueueAutoTranscriptionIfEnabled({
+            chatId,
+            messageId: message.id,
+            senderId: req.circleUserId,
+            clientTranscript:
+              typeof body.voiceTranscript === 'string' ? body.voiceTranscript : null,
+            io,
+          })
+          .catch((e) =>
+            console.warn('[media auto-transcribe]', e instanceof Error ? e.message : e)
+          );
+      }
     }
-    if (invokeAgent) {
+    let agentReplyPayload = null;
+    if (type === 'text' && message?.id && !ghostModerationReply) {
       try {
-        const eddieReply = await eddieService.buildAndCreateReply({
+        const discussionPoll = await eddieService.tryStartDiscussionPollFromUserCommand({
           chatId,
           requesterUserId: req.circleUserId,
-          commandText: typeof body.text === 'string' ? body.text : '',
-          replyToMessageId: message?.id,
+          text: typeof body.text === 'string' ? body.text : '',
+          quoteMessageId: quoteIdPre,
+          threadAnchorMessageId: threadAnchorPre,
+          userCommandMessageId: message.id,
         });
+        if (discussionPoll?.id) {
+          agentReplyPayload = discussionPoll;
+          await messageService.emitReceiveMessageToChatSockets(io, chatId, discussionPoll.id);
+          void pushService.notifyNewChatMessage(io, chatId, discussionPoll.id).catch((e) =>
+            console.warn('[push notify discussion poll]', e instanceof Error ? e.message : e)
+          );
+        }
+      } catch (discErr) {
+        console.warn('[discussion poll]', discErr instanceof Error ? discErr.message : discErr);
+      }
+    }
+    if (!agentReplyPayload && agentInvoke && message?.id && !ghostModerationReply) {
+      try {
+        const eddieReplyTo = userThreadRoot || message.id;
+        const publicThreadReply = Boolean(userThreadRoot && threadParentIsEddie);
+        const eddieReply =
+          agentInvoke.mode === 'thread' || publicThreadReply
+            ? await eddieService.createEddieThreadReply({
+                chatId,
+                requesterUserId: req.circleUserId,
+                query: agentInvoke.query,
+                replyToMessageId: eddieReplyTo,
+              })
+            : agentInvoke.mode === 'coach'
+              ? await eddieService.createEddieCoachReply({
+                  chatId,
+                  requesterUserId: req.circleUserId,
+                  query: agentInvoke.query,
+                  replyToMessageId: eddieReplyTo,
+                  publicThreadReply,
+                })
+              : await eddieService.buildAndCreateReply({
+                  chatId,
+                  requesterUserId: req.circleUserId,
+                  commandText: typeof body.text === 'string' ? body.text : '',
+                  replyToMessageId: eddieReplyTo,
+                  publicThreadReply,
+                });
         if (eddieReply) {
+          agentReplyPayload = eddieReply;
           await messageService.emitReceiveMessageToChatSockets(io, chatId, eddieReply.id);
           void pushService.notifyNewChatMessage(io, chatId, eddieReply.id).catch((e) =>
             console.warn('[push notify eddie]', e instanceof Error ? e.message : e)
@@ -2368,7 +3363,12 @@ app.post('/api/chats/:chatId/messages', requireAuth(), async (req, res) => {
         console.error('[eddie]', eddieError);
       }
     }
-    res.status(200).json({ ok: true, message });
+    res.status(200).json({
+      ok: true,
+      message: responseMessage,
+      ...(agentReplyPayload ? { agentReply: agentReplyPayload } : {}),
+      ...(ghostModerationReply ? { ghostModerationReply } : {}),
+    });
   } catch (e) {
     if (e.code === 'FORBIDDEN') {
       return res.status(403).json({ ok: false, error: 'not_member' });
@@ -2378,6 +3378,9 @@ app.post('/api/chats/:chatId/messages', requireAuth(), async (req, res) => {
     }
     if (e.code === 'BAD_REQUEST') {
       return res.status(400).json({ ok: false, error: 'bad_request' });
+    }
+    if (e.code === 'DISCUSSION_CLOSED') {
+      return res.status(409).json({ ok: false, error: 'discussion_closed' });
     }
     console.error('[message create]', e);
     res.status(500).json({ ok: false, error: 'server_error' });
@@ -2420,7 +3423,17 @@ app.post('/api/chats/:chatId/polls/:pollId/vote', requireAuth(), async (req, res
       userId: req.circleUserId,
       optionId: body.optionId,
     });
-    io.to(`chat:${chatId}`).emit('receive_message', message);
+    const fin = await messageService.maybeFinalizeDiscussionPollAfterVote({ chatId, pollId });
+    if (fin?.didOpen) {
+      if (fin.pollMessageId) {
+        await messageService.emitReceiveMessageToChatSockets(io, chatId, fin.pollMessageId);
+      }
+      if (fin.seedId) {
+        await messageService.emitReceiveMessageToChatSockets(io, chatId, fin.seedId);
+      }
+    } else {
+      io.to(`chat:${chatId}`).emit('receive_message', message);
+    }
     res.status(200).json({ ok: true, message });
   } catch (e) {
     if (e.code === 'FORBIDDEN') return res.status(403).json({ ok: false, error: 'not_member' });
@@ -2482,6 +3495,185 @@ app.patch('/api/chats/:chatId/messages/:messageId/voice-transcript', requireAuth
       return res.status(404).json({ ok: false, error: 'not_found' });
     }
     console.error('[voice-transcript]', e);
+    res.status(500).json({ ok: false, error: 'server_error' });
+  }
+});
+
+/** AI voice transcription pipeline (Gemini STT + DeepSeek enhance + optional translate). */
+app.post(
+  '/api/chats/:chatId/messages/:messageId/voice-transcription/process',
+  requireAuth(),
+  async (req, res) => {
+    const { chatId, messageId } = req.params;
+    const body = req.body || {};
+    const rl = hit(`voice-transcription:${req.circleUserId}`, { windowMs: 60_000, max: 30 });
+    if (!rl.ok) {
+      return res.status(429).json({ ok: false, error: 'rate_limited' });
+    }
+    try {
+      const asyncMode = body.async !== false;
+      const opts = {
+        chatId,
+        messageId,
+        userId: req.circleUserId,
+        clientTranscript:
+          typeof body.clientTranscript === 'string' ? body.clientTranscript : null,
+        enhance: body.enhance !== false,
+        targetLang: typeof body.targetLang === 'string' ? body.targetLang : null,
+        summarize: Boolean(body.summarize),
+        io,
+      };
+      if (asyncMode) {
+        voiceTranscriptionService.scheduleVoiceTranscription(opts);
+        const row = await one(
+          `SELECT voice_transcript_meta FROM messages WHERE id = ? AND chat_id = ?`,
+          [messageId, chatId]
+        );
+        const meta = voiceTranscriptionService.parseVoiceTranscriptMeta(row?.voice_transcript_meta);
+        return res.status(202).json({
+          ok: true,
+          accepted: true,
+          meta: meta || { status: 'queued', stage: 'queued' },
+        });
+      }
+      const meta = await voiceTranscriptionService.processVoiceMessageTranscription(opts);
+      const row = await one('SELECT * FROM messages WHERE id = ? AND chat_id = ?', [
+        messageId,
+        chatId,
+      ]);
+      const overlay = await dmPrefsService.effectiveDisableSharing(chatId);
+      const message = row
+        ? await messageService.rowToPayload(row, overlay, req.circleUserId)
+        : null;
+      res.status(200).json({ ok: true, meta, message });
+    } catch (e) {
+      if (e.code === 'FORBIDDEN') return res.status(403).json({ ok: false, error: 'forbidden' });
+      if (e.code === 'NOT_FOUND') return res.status(404).json({ ok: false, error: 'not_found' });
+      if (e.code === 'BAD_REQUEST') return res.status(400).json({ ok: false, error: 'bad_request' });
+      if (e.code === 'GEMINI_DISABLED') {
+        return res.status(503).json({ ok: false, error: 'transcription_not_configured' });
+      }
+      console.error('[voice-transcription process]', e);
+      res.status(502).json({
+        ok: false,
+        error: 'transcription_failed',
+        reason: e instanceof Error ? e.message : 'upstream_error',
+      });
+    }
+  }
+);
+
+app.get('/api/chats/:chatId/messages/:messageId/voice-transcription', requireAuth(), async (req, res) => {
+  const { chatId, messageId } = req.params;
+  try {
+    if (!(await messageService.isMember(req.circleUserId, chatId))) {
+      return res.status(403).json({ ok: false, error: 'not_member' });
+    }
+    const row = await one(
+      `SELECT voice_transcript, voice_transcript_meta, type FROM messages WHERE id = ? AND chat_id = ?`,
+      [messageId, chatId]
+    );
+    if (!row || !voiceTranscriptionService.TRANSCRIBABLE_MESSAGE_TYPES.has(row.type)) {
+      return res.status(404).json({ ok: false, error: 'not_found' });
+    }
+    const meta = voiceTranscriptionService.parseVoiceTranscriptMeta(row.voice_transcript_meta);
+    res.status(200).json({
+      ok: true,
+      meta,
+      voiceTranscript: row.voice_transcript || null,
+      messageKind: row.type,
+    });
+  } catch (e) {
+    console.error('[voice-transcription get]', e);
+    res.status(500).json({ ok: false, error: 'server_error' });
+  }
+});
+
+app.delete(
+  '/api/chats/:chatId/messages/:messageId/voice-transcription',
+  requireAuth(),
+  async (req, res) => {
+    const { chatId, messageId } = req.params;
+    try {
+      await voiceTranscriptionService.deleteVoiceTranscript({
+        chatId,
+        messageId,
+        userId: req.circleUserId,
+      });
+      await messageService.emitReceiveMessageToChatSockets(io, chatId, messageId);
+      res.status(200).json({ ok: true });
+    } catch (e) {
+      if (e.code === 'FORBIDDEN') return res.status(403).json({ ok: false, error: 'forbidden' });
+      console.error('[voice-transcription delete]', e);
+      res.status(500).json({ ok: false, error: 'server_error' });
+    }
+  }
+);
+
+app.post(
+  '/api/chats/:chatId/messages/:messageId/voice-transcription/translate',
+  requireAuth(),
+  async (req, res) => {
+    const { chatId, messageId } = req.params;
+    const targetLang = String((req.body || {}).targetLang ?? '').trim();
+    if (!targetLang) return res.status(400).json({ ok: false, error: 'bad_request' });
+    try {
+      const meta = await voiceTranscriptionService.translateVoiceTranscript({
+        chatId,
+        messageId,
+        userId: req.circleUserId,
+        targetLang,
+      });
+      await messageService.emitReceiveMessageToChatSockets(io, chatId, messageId);
+      res.status(200).json({ ok: true, meta });
+    } catch (e) {
+      if (e.code === 'FORBIDDEN') return res.status(403).json({ ok: false, error: 'forbidden' });
+      if (e.code === 'NOT_FOUND') return res.status(404).json({ ok: false, error: 'not_found' });
+      if (e.code === 'TRANSLATE_DISABLED') {
+        return res.status(503).json({ ok: false, error: 'translate_not_configured' });
+      }
+      console.error('[voice-transcription translate]', e);
+      res.status(502).json({ ok: false, error: 'translate_failed' });
+    }
+  }
+);
+
+app.get('/api/chats/:chatId/voice-transcripts/search', requireAuth(), async (req, res) => {
+  const { chatId } = req.params;
+  const query = typeof req.query.q === 'string' ? req.query.q : '';
+  try {
+    const results = await voiceTranscriptionService.searchVoiceTranscriptsInChat({
+      chatId,
+      userId: req.circleUserId,
+      query,
+    });
+    res.status(200).json({ ok: true, results });
+  } catch (e) {
+    if (e.code === 'FORBIDDEN') return res.status(403).json({ ok: false, error: 'forbidden' });
+    console.error('[voice-transcription search]', e);
+    res.status(500).json({ ok: false, error: 'server_error' });
+  }
+});
+
+app.get('/api/voice-transcription/preferences', requireAuth(), async (req, res) => {
+  try {
+    const prefs = await voiceTranscriptionService.getVoiceTranscriptionPrefs(req.circleUserId);
+    res.status(200).json({ ok: true, ...prefs });
+  } catch (e) {
+    console.error('[voice-transcription prefs get]', e);
+    res.status(500).json({ ok: false, error: 'server_error' });
+  }
+});
+
+app.put('/api/voice-transcription/preferences', requireAuth(), async (req, res) => {
+  try {
+    const prefs = await voiceTranscriptionService.patchVoiceTranscriptionPrefs(
+      req.circleUserId,
+      req.body || {}
+    );
+    res.status(200).json({ ok: true, ...prefs });
+  } catch (e) {
+    console.error('[voice-transcription prefs put]', e);
     res.status(500).json({ ok: false, error: 'server_error' });
   }
 });
@@ -2596,7 +3788,7 @@ app.post('/api/ai-companion/gemini', requireAuth(), async (req, res) => {
             imageMimeType: body.imageMimeType,
             imageBase64: body.imageBase64,
           })
-        : await aiCompanionGeminiService.geminiAiCompanionRespond({
+        : await aiCompanionGeminiService.companionAiRespond({
             history: body.history,
             message: body.message,
             imageMimeType: body.imageMimeType,
@@ -2622,8 +3814,26 @@ app.post('/api/ai-companion/gemini', requireAuth(), async (req, res) => {
     if (e && e.code === 'GEMINI_DISABLED') {
       return res.status(503).json({ ok: false, error: 'gemini_not_configured' });
     }
+    if (e && e.code === 'DEEPSEEK_DISABLED') {
+      return res.status(503).json({
+        ok: false,
+        error: 'gemini_not_configured',
+        reason:
+          e instanceof Error
+            ? e.message
+            : 'Set DEEPSEEK_API_KEY or GEMINI_API_KEY in server/.env and restart the API.',
+      });
+    }
     if (e && e.code === 'BAD_REQUEST') {
       return res.status(400).json({ ok: false, error: 'bad_request' });
+    }
+    if (e && e.code === 'DEEPSEEK_UPSTREAM') {
+      console.warn('[ai-companion/gemini] DeepSeek', e?.message || e);
+      return res.status(502).json({
+        ok: false,
+        error: 'gemini_failed',
+        reason: e instanceof Error ? e.message : 'deepseek_upstream_error',
+      });
     }
     console.warn('[ai-companion/gemini]', e?.message || e);
     return res.status(502).json({
@@ -2657,7 +3867,7 @@ app.post('/api/ai-companion/gemini-stream', requireAuth(), async (req, res) => {
     const full =
       intent === 'support'
         ? await aiSupportAssistantService.supportAssistantRespondStream(req.circleUserId, body, onDelta)
-        : await aiCompanionGeminiService.geminiAiCompanionRespondStream(
+        : await aiCompanionGeminiService.companionAiRespondStream(
             {
               history: body.history,
               message: body.message,
@@ -2926,6 +4136,10 @@ app.get('/', (req, res) => {
       displayHost: rawHost,
       publicAppUrl: getServerEnv().publicAppUrl,
       helpCenterUrl: helpCenterUrl || undefined,
+      ...(() => {
+        const m = resolveStatusMascot();
+        return { mascotUrl: m.url, mascotIsDemo: m.isDemo };
+      })(),
       r2Configured: r2.isR2Configured(),
     });
     return res.status(200).type('html').send(html);
@@ -3124,7 +4338,7 @@ io.on('connection', (socket) => {
       if (intent === 'support') {
         full = await aiSupportAssistantService.supportAssistantRespondStream(userId, body, onDelta);
       } else {
-        full = await aiCompanionGeminiService.geminiAiCompanionRespondStream(
+        full = await aiCompanionGeminiService.companionAiRespondStream(
           {
             history: body.history,
             message: body.message,
@@ -3334,6 +4548,42 @@ initDb()
           console.error('[dm_autodelete] scheduled purge failed', e);
         });
     }, dmPurgeMs).unref();
+
+    const eventReminderMs = 5 * 60 * 1000;
+    setInterval(() => {
+      const now = Date.now();
+      const windowEnd = now + 10 * 60 * 1000;
+      void (async () => {
+        try {
+          const rows = await many(
+            `SELECT id, title, host_user_id, scheduled_at, invite_token
+               FROM voice_rooms
+              WHERE ended_at IS NULL
+                AND scheduled_at IS NOT NULL
+                AND scheduled_at > ?
+                AND scheduled_at <= ?`,
+            [now, windowEnd]
+          );
+          for (const row of rows) {
+            await webPushService.sendWebPushToUser(String(row.host_user_id), {
+              title: 'Room starting soon',
+              body: String(row.title || 'Your scheduled room'),
+              category: 'circle',
+              inviteToken: row.invite_token,
+            });
+          }
+        } catch (e) {
+          console.warn('[voice] event reminders', e);
+        }
+      })();
+    }, eventReminderMs).unref();
+
+    app.use((err, req, res, _next) => {
+      console.error('[express]', req.method, req.originalUrl, err);
+      if (!res.headersSent) {
+        res.status(500).json({ ok: false, error: 'server_error', users: [], circles: [] });
+      }
+    });
 
     server.listen(PORT, '0.0.0.0', () => {
       console.log(`[circle] server listening on http://0.0.0.0:${PORT}`);

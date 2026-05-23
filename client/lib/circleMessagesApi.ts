@@ -1,5 +1,6 @@
 import { sessionHeaders } from './circleSession';
 import type { MessageReplyTo } from './replyTypes';
+import type { VoiceTranscriptMeta } from './voiceTranscriptionTypes';
 import { apiErrorOrHttpFallback } from './apiUserFacingError';
 import { circleApiBaseUrl } from './circleApiEnv';
 
@@ -54,6 +55,8 @@ export type ServerMessage =
         }>;
       };
       replyTo?: MessageReplyTo;
+      /** Set when message is a thread reply — hidden from main circle timeline. */
+      threadParentMessageId?: string;
     }
   | {
       id: string;
@@ -69,7 +72,13 @@ export type ServerMessage =
       kind: 'deleted';
       text: string;
       deletedForEveryone?: true;
+      /** Ghost Security removed this message for rule-breaking language. */
+      ghostModerated?: true;
+      adminModerated?: true;
+      moderationWarning?: true;
       replyTo?: MessageReplyTo;
+      /** Set when message is a thread reply — hidden from main circle timeline. */
+      threadParentMessageId?: string;
     }
   | {
       id: string;
@@ -90,7 +99,11 @@ export type ServerMessage =
       ghostCanTogglePublic?: boolean;
       /** When true, full Ghost text is visible to all chat members. */
       ghostPublic?: boolean;
+      /** Unique device-fingerprint views (Eddie / Ghost channel posts). */
+      viewCount?: number;
       replyTo?: MessageReplyTo;
+      /** Set when message is a thread reply — hidden from main circle timeline. */
+      threadParentMessageId?: string;
     }
   | {
       id: string;
@@ -109,7 +122,10 @@ export type ServerMessage =
       mediaUrl?: string;
       audioBase64?: string;
       voiceTranscript?: string;
+      voiceTranscriptMeta?: VoiceTranscriptMeta;
       replyTo?: MessageReplyTo;
+      /** Set when message is a thread reply — hidden from main circle timeline. */
+      threadParentMessageId?: string;
     }
   | {
       id: string;
@@ -133,6 +149,8 @@ export type ServerMessage =
       /** Pack / face sticker: render small, no photo bubble chrome */
       sticker?: boolean;
       replyTo?: MessageReplyTo;
+      /** Set when message is a thread reply — hidden from main circle timeline. */
+      threadParentMessageId?: string;
     }
   | {
       id: string;
@@ -151,6 +169,8 @@ export type ServerMessage =
       width?: number;
       height?: number;
       durationMs?: number;
+      voiceTranscript?: string;
+      voiceTranscriptMeta?: VoiceTranscriptMeta;
       replyTo?: MessageReplyTo;
     };
 
@@ -229,10 +249,20 @@ export function messageUsesStickerImageLayout(m: ChatListMessage): boolean {
 /** Ensure tombstones always carry visible copy (socket/JSON may omit or null `text`). */
 export function coerceDeletedTombstone(msg: ServerMessage): ServerMessage {
   if (msg.kind !== 'deleted') return msg;
-  const text =
-    typeof msg.text === 'string' && msg.text.trim().length > 0
-      ? msg.text.trim()
-      : 'This message was deleted';
+  const ghostMod = 'ghostModerated' in msg && Boolean(msg.ghostModerated);
+  const adminMod = 'adminModerated' in msg && Boolean(msg.adminModerated);
+  const raw = typeof msg.text === 'string' ? msg.text.trim() : '';
+  let text = 'This message was deleted';
+  if (ghostMod) {
+    text = 'Ghost deleted this message';
+    if (raw.length > 0 && !(/ghost/i.test(raw) && /(removed|deleted)/i.test(raw))) {
+      text = raw;
+    }
+  } else if (adminMod) {
+    text = raw.length > 0 ? raw : 'Admin deleted this message';
+  } else if (raw.length > 0) {
+    text = raw;
+  }
   return { ...msg, kind: 'deleted', text };
 }
 
@@ -272,6 +302,206 @@ export async function fetchMessages(
   return { messages, dmPeerLastReadAt };
 }
 
+export async function recordChatMessageViews(
+  userId: string,
+  chatId: string,
+  messageIds: string[],
+  deviceFingerprint: string
+): Promise<Record<string, number>> {
+  const api = circleApiBaseUrl();
+  const res = await fetch(`${api}/api/chats/${encodeURIComponent(chatId)}/messages/views`, {
+    method: 'POST',
+    headers: sessionHeaders(userId),
+    body: JSON.stringify({ messageIds, deviceFingerprint }),
+  });
+  if (!res.ok) {
+    throw new Error(`message views HTTP ${res.status}`);
+  }
+  const data = (await res.json()) as { ok?: boolean; counts?: Record<string, number> };
+  const counts = data.counts && typeof data.counts === 'object' ? data.counts : {};
+  const out: Record<string, number> = {};
+  for (const [id, n] of Object.entries(counts)) {
+    const v = Number(n);
+    if (Number.isFinite(v)) out[id] = Math.max(0, Math.floor(v));
+  }
+  return out;
+}
+
+export async function fetchMessageThreadReplies(
+  userId: string,
+  chatId: string,
+  messageId: string,
+  opts?: { limit?: number; before?: string }
+): Promise<ServerMessage[]> {
+  const api = circleApiBaseUrl();
+  const q = new URLSearchParams();
+  if (opts?.limit) q.set('limit', String(opts.limit));
+  if (opts?.before) q.set('before', opts.before);
+  const qs = q.toString();
+  const url = `${api}/api/chats/${encodeURIComponent(chatId)}/messages/${encodeURIComponent(messageId)}/thread${qs ? `?${qs}` : ''}`;
+  const res = await fetch(url, { headers: sessionHeaders(userId) });
+  if (!res.ok) {
+    throw new Error(`thread HTTP ${res.status}`);
+  }
+  const data = (await res.json()) as { ok?: boolean; messages?: ServerMessage[] };
+  const list = Array.isArray(data.messages) ? data.messages : [];
+  return list.map((m) => (m.kind === 'deleted' ? coerceDeletedTombstone(m) : m));
+}
+
+export type MessageReadSummaryReader = {
+  userId: string;
+  displayName: string;
+  avatarUrl: string | null;
+};
+
+export async function fetchMessageReadSummary(
+  userId: string,
+  chatId: string,
+  messageId: string
+): Promise<{ readers: MessageReadSummaryReader[]; unavailable?: boolean }> {
+  const api = circleApiBaseUrl();
+  const url = `${api}/api/chats/${encodeURIComponent(chatId)}/messages/${encodeURIComponent(messageId)}/read-summary`;
+  const res = await fetch(url, { headers: sessionHeaders(userId) });
+  const data = await readCircleApiJson<{
+    ok?: boolean;
+    readers?: Array<{ userId?: string; displayName?: string; avatarUrl?: string | null }>;
+    unavailable?: boolean;
+    error?: string;
+  }>(res, 'read-summary');
+  if (!res.ok) {
+    const hint =
+      res.status === 404
+        ? 'read_summary_route_missing'
+        : typeof data.error === 'string'
+          ? data.error
+          : undefined;
+    throw new Error(apiErrorOrHttpFallback(hint, `read-summary HTTP ${res.status}`));
+  }
+  const raw = Array.isArray(data.readers) ? data.readers : [];
+  const readers: MessageReadSummaryReader[] = raw.map((r) => ({
+    userId: typeof r.userId === 'string' ? r.userId : '',
+    displayName: typeof r.displayName === 'string' ? r.displayName : 'Member',
+    avatarUrl: typeof r.avatarUrl === 'string' && r.avatarUrl.trim() ? r.avatarUrl.trim() : null,
+  }));
+  return { readers, unavailable: Boolean(data.unavailable) };
+}
+
+export type DiscussionSessionInfo = {
+  hasSession: boolean;
+  active: boolean;
+  canClose: boolean;
+  endsAt: number | null;
+  closed: boolean;
+  requesterUserId: string;
+};
+
+export type ActiveDiscussionSession = {
+  rootMessageId: string;
+  endsAt: number;
+  openedAt: number;
+  timeLeftLabel: string;
+  previewText: string;
+  rootSenderName: string;
+  rootSentAt: number;
+};
+
+export async function fetchActiveDiscussionSessions(
+  userId: string,
+  chatId: string
+): Promise<ActiveDiscussionSession[]> {
+  const api = circleApiBaseUrl();
+  const url = `${api}/api/chats/${encodeURIComponent(chatId)}/discussion-sessions`;
+  const res = await fetch(url, { headers: sessionHeaders(userId) });
+  const data = await readCircleApiJson<{ ok?: boolean; sessions?: unknown[]; error?: string }>(
+    res,
+    'discussion-sessions'
+  );
+  if (!res.ok) {
+    throw new Error(
+      apiErrorOrHttpFallback(
+        typeof data.error === 'string' ? data.error : undefined,
+        `discussion-sessions HTTP ${res.status}`
+      )
+    );
+  }
+  const raw = Array.isArray(data.sessions) ? data.sessions : [];
+  return raw
+    .map((row) => {
+      const r = row as Record<string, unknown>;
+      const rootMessageId = typeof r.rootMessageId === 'string' ? r.rootMessageId : '';
+      if (!rootMessageId) return null;
+      const endsAt = typeof r.endsAt === 'number' && Number.isFinite(r.endsAt) ? r.endsAt : 0;
+      return {
+        rootMessageId,
+        endsAt,
+        openedAt: typeof r.openedAt === 'number' && Number.isFinite(r.openedAt) ? r.openedAt : 0,
+        timeLeftLabel:
+          typeof r.timeLeftLabel === 'string' ? r.timeLeftLabel : '',
+        previewText: typeof r.previewText === 'string' ? r.previewText : 'Earlier message',
+        rootSenderName: typeof r.rootSenderName === 'string' ? r.rootSenderName : 'Member',
+        rootSentAt: typeof r.rootSentAt === 'number' && Number.isFinite(r.rootSentAt) ? r.rootSentAt : 0,
+      };
+    })
+    .filter((x): x is ActiveDiscussionSession => x != null);
+}
+
+export async function fetchDiscussionSession(
+  userId: string,
+  chatId: string,
+  messageId: string
+): Promise<DiscussionSessionInfo> {
+  const api = circleApiBaseUrl();
+  const url = `${api}/api/chats/${encodeURIComponent(chatId)}/messages/${encodeURIComponent(messageId)}/discussion-session`;
+  const res = await fetch(url, { headers: sessionHeaders(userId) });
+  const data = await readCircleApiJson<{
+    ok?: boolean;
+    active?: boolean;
+    canClose?: boolean;
+    endsAt?: number;
+    closed?: boolean;
+    requesterUserId?: string;
+    error?: string;
+  }>(res, 'discussion-session');
+  if (!res.ok) {
+    throw new Error(
+      apiErrorOrHttpFallback(
+        typeof data.error === 'string' ? data.error : undefined,
+        `discussion-session HTTP ${res.status}`
+      )
+    );
+  }
+  return {
+    hasSession: Boolean(data.hasSession),
+    active: Boolean(data.active),
+    canClose: Boolean(data.canClose),
+    endsAt: typeof data.endsAt === 'number' && Number.isFinite(data.endsAt) ? data.endsAt : null,
+    closed: Boolean(data.closed),
+    requesterUserId: typeof data.requesterUserId === 'string' ? data.requesterUserId : '',
+  };
+}
+
+export async function closeDiscussionSessionApi(
+  userId: string,
+  chatId: string,
+  messageId: string
+): Promise<void> {
+  const api = circleApiBaseUrl();
+  const url = `${api}/api/chats/${encodeURIComponent(chatId)}/messages/${encodeURIComponent(messageId)}/discussion-session/close`;
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: sessionHeaders(userId),
+  });
+  const data = await readCircleApiJson<{ ok?: boolean; error?: string }>(res, 'discussion-session-close');
+  if (!res.ok) {
+    throw new Error(
+      apiErrorOrHttpFallback(
+        typeof data.error === 'string' ? data.error : undefined,
+        `discussion-session-close HTTP ${res.status}`
+      )
+    );
+  }
+}
+
 export async function postEddieCoach(userId: string, chatId: string, query: string): Promise<{ text: string }> {
   const api = circleApiBaseUrl();
   const res = await fetch(`${api}/api/chats/${encodeURIComponent(chatId)}/eddie-coach`, {
@@ -300,14 +530,28 @@ export async function postMessage(
     headers: sessionHeaders(userId),
     body: JSON.stringify(body),
   });
-  const data = (await res.json()) as { ok?: boolean; message?: ServerMessage; error?: string };
+  const data = (await res.json()) as {
+    ok?: boolean;
+    message?: ServerMessage;
+    agentReply?: ServerMessage;
+    ghostModerationReply?: ServerMessage;
+    error?: string;
+  };
   if (!res.ok) {
     throw new Error(apiErrorOrHttpFallback(typeof data.error === 'string' ? data.error : undefined, `post HTTP ${res.status}`));
   }
   if (!data.message) {
     throw new Error('No message in response');
   }
-  return data.message;
+  const msg = data.message;
+  if (data.agentReply && typeof data.agentReply === 'object') {
+    (msg as ServerMessage & { agentReply?: ServerMessage }).agentReply = data.agentReply;
+  }
+  if (data.ghostModerationReply && typeof data.ghostModerationReply === 'object') {
+    (msg as ServerMessage & { ghostModerationReply?: ServerMessage }).ghostModerationReply =
+      data.ghostModerationReply;
+  }
+  return msg;
 }
 
 export async function patchVoiceMessageTranscript(

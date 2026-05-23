@@ -17,12 +17,19 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { X } from 'lucide-react-native';
 import { discoverCirclesApi, type DiscoverCircle } from '../../lib/circleSpacesApi';
 import type { ChatMode } from '../../lib/chatRoute';
+import {
+  fetchActiveDiscussionSessions,
+  type ActiveDiscussionSession,
+} from '../../lib/circleMessagesApi';
+import { formatDiscussionTimeLeft } from '../../lib/discussionTime';
 import { CirclePublicLiveTerminal } from './CirclePublicLiveTerminal';
 
 const REMEMBER_STORAGE_KEY = 'circle_quick_menu_remembered_slugs_v1';
 const MAX_DRAWER_W = 360;
 /** Live redraw from `/api/circles` while this menu stays open */
 const LIVE_POLL_INTERVAL_MS = 12_500;
+const DISCUSSION_POLL_MS = 30_000;
+const DISCUSSION_TICK_MS = 30_000;
 
 type Props = {
   visible: boolean;
@@ -37,6 +44,9 @@ type Props = {
   onOpenTaggedPosts: () => void;
   onOpenCircleInfo: () => void;
   onOpenSettings: () => void;
+  /** Circle/group chat id — loads ongoing timed side discussions. */
+  chatId?: string | null;
+  onOpenDiscussion?: (session: ActiveDiscussionSession) => void;
 };
 
 function normalizeSlug(raw: string | null | undefined): string | null {
@@ -77,6 +87,8 @@ export function ChatCircleQuickMenuModal({
   onOpenTaggedPosts,
   onOpenCircleInfo,
   onOpenSettings,
+  chatId,
+  onOpenDiscussion,
 }: Props) {
   const insets = useSafeAreaInsets();
   const { width: winW, height: winH } = useWindowDimensions();
@@ -119,6 +131,9 @@ export function ChatCircleQuickMenuModal({
   const [pulseLoading, setPulseLoading] = useState(false);
   const [livePollUtc, setLivePollUtc] = useState(0);
   const [rememberSlugs, setRememberSlugs] = useState<Set<string>>(() => new Set());
+  const [discussions, setDiscussions] = useState<ActiveDiscussionSession[]>([]);
+  const [discussionsLoading, setDiscussionsLoading] = useState(false);
+  const [discussionTick, setDiscussionTick] = useState(0);
 
   useEffect(() => {
     if (!visible) return;
@@ -166,6 +181,43 @@ export function ChatCircleQuickMenuModal({
       clearInterval(id);
     };
   }, [visible, chatMode, userId]);
+
+  useEffect(() => {
+    if (!visible || !userId || !chatId || !onOpenDiscussion) {
+      setDiscussions([]);
+      setDiscussionsLoading(false);
+      return;
+    }
+    if (chatMode !== 'circle' && chatMode !== 'group') {
+      setDiscussions([]);
+      return;
+    }
+    let cancelled = false;
+    setDiscussionsLoading(true);
+    const load = () =>
+      fetchActiveDiscussionSessions(userId, chatId)
+        .then((rows) => {
+          if (!cancelled) setDiscussions(rows);
+        })
+        .catch(() => {
+          if (!cancelled) setDiscussions([]);
+        })
+        .finally(() => {
+          if (!cancelled) setDiscussionsLoading(false);
+        });
+    void load();
+    const id = setInterval(() => void load(), DISCUSSION_POLL_MS);
+    return () => {
+      cancelled = true;
+      clearInterval(id);
+    };
+  }, [visible, userId, chatId, chatMode, onOpenDiscussion]);
+
+  useEffect(() => {
+    if (!visible || discussions.length === 0) return;
+    const id = setInterval(() => setDiscussionTick((n) => n + 1), DISCUSSION_TICK_MS);
+    return () => clearInterval(id);
+  }, [visible, discussions.length]);
 
   const drawerBg = palette.sheetBg;
 
@@ -276,6 +328,63 @@ export function ChatCircleQuickMenuModal({
                   }}
                   palette={palette}
                 />
+                {onOpenDiscussion && chatId && userId ? (
+                  <View style={styles.discussionBlock}>
+                    <Text style={[styles.sectionLabel, { color: palette.caption, marginTop: 8 }]}>
+                      Ongoing discussions
+                    </Text>
+                    {discussionsLoading && discussions.length === 0 ? (
+                      <View style={[styles.chartPad, styles.centerHint]}>
+                        <ActivityIndicator color={palette.accentMuted} size="small" />
+                      </View>
+                    ) : discussions.length === 0 ? (
+                      <Text style={[styles.discussionEmpty, { color: palette.subtle }]}>
+                        No timed side threads right now. Quote a message and send /eddie open discussion to
+                        start one.
+                      </Text>
+                    ) : (
+                      discussions.map((sess, idx) => {
+                        void discussionTick;
+                        const left =
+                          sess.endsAt > 0
+                            ? formatDiscussionTimeLeft(sess.endsAt)
+                            : sess.timeLeftLabel || '';
+                        const isLast = idx === discussions.length - 1;
+                        return (
+                          <Pressable
+                            key={sess.rootMessageId}
+                            onPress={() => {
+                              onOpenDiscussion(sess);
+                              onClose();
+                            }}
+                            style={({ pressed }) => [
+                              styles.discussionMenuRow,
+                              !isLast && {
+                                borderBottomWidth: StyleSheet.hairlineWidth,
+                                borderBottomColor: palette.rowBorder,
+                              },
+                              pressed && { backgroundColor: palette.rowPress },
+                            ]}
+                            accessibilityRole="button"
+                            accessibilityLabel={`Open discussion, ${left}`}
+                          >
+                            <Text style={[styles.discussionTimePrefix, { color: palette.accentMuted }]}>
+                              {left || 'open'}
+                            </Text>
+                            <View style={styles.discussionRowBody}>
+                              <Text style={[styles.rowLabel, { color: palette.text }]} numberOfLines={1}>
+                                {sess.previewText}
+                              </Text>
+                              <Text style={[styles.rowSub, { color: palette.subtle }]} numberOfLines={1}>
+                                {sess.rootSenderName} · timed side thread
+                              </Text>
+                            </View>
+                          </Pressable>
+                        );
+                      })
+                    )}
+                  </View>
+                ) : null}
                 <ComingSoonRow label="Voice rooms" sub="Drop-in rooms for this space" palette={palette} />
                 <ComingSoonRow label="Video rooms" sub="Hosted video conversations" palette={palette} />
               </View>
@@ -576,6 +685,39 @@ const styles = StyleSheet.create({
     marginBottom: 5,
     marginHorizontal: 10,
     opacity: 0.88,
+  },
+  discussionBlock: {
+    marginTop: 4,
+    marginBottom: 4,
+  },
+  discussionEmpty: {
+    fontSize: 12,
+    lineHeight: 17,
+    marginHorizontal: 12,
+    marginBottom: 10,
+    opacity: 0.92,
+  },
+  discussionTimePrefix: {
+    fontSize: 13,
+    fontWeight: '700',
+    letterSpacing: 0.2,
+    fontVariant: Platform.select({ ios: ['tabular-nums'], default: undefined }),
+    minWidth: 72,
+    marginRight: 10,
+    lineHeight: 18,
+  },
+  discussionRowBody: {
+    flex: 1,
+    minWidth: 0,
+  },
+  discussionMenuRow: {
+    paddingVertical: 12,
+    paddingHorizontal: 12,
+    borderRadius: 10,
+    marginHorizontal: 4,
+    marginBottom: 0,
+    flexDirection: 'row',
+    alignItems: 'flex-start',
   },
   menuRow: {
     paddingVertical: 12,

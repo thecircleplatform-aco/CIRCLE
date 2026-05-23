@@ -5,7 +5,9 @@ import { Linking, Pressable, ScrollView, StyleSheet, Text, View } from 'react-na
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { useAppUiLocale } from '../../contexts/AppUiLocaleContext';
+import { SETTINGS_SCREEN_SAFE_EDGES } from '../../lib/shellLayout';
 import { CIRCLE_FAQ_ITEMS } from '../../lib/circleFaqContent';
+import { settingsPageBackground } from '../../components/profile/youPageColors';
 import type { ShellTheme } from '../../lib/shellTheme';
 
 type Props = {
@@ -25,9 +27,9 @@ export default function FaqScreen({ onBack, theme }: Props) {
   }, []);
 
   return (
-    <View style={[styles.root, { backgroundColor: theme.bg }]}>
+    <View style={[styles.root, { backgroundColor: settingsPageBackground(theme.mode) }]}>
       <StatusBar style={dark ? 'light' : 'dark'} />
-      <SafeAreaView style={styles.safe} edges={['top', 'left', 'right']}>
+      <SafeAreaView style={styles.safe} edges={SETTINGS_SCREEN_SAFE_EDGES}>
         <View style={[styles.topBar, { backgroundColor: theme.surface, borderBottomColor: theme.border }]}>
           <Pressable
             style={({ pressed }) => [styles.iconBtn, pressed && { opacity: 0.7 }]}

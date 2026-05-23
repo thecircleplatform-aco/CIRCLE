@@ -1,7 +1,9 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { AppState, Keyboard, Platform, StyleSheet, useWindowDimensions, View } from 'react-native';
-import Animated, { FadeIn, useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
+import Animated, { useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
 import { motionEaseOut, motionMs } from '../lib/appMotion';
+import { premiumEnter } from '../lib/premium/motionPresets';
+import { preferStaticScreenEnter } from '../lib/webVisualSafe';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { useAuthStore } from '../hooks/useAuthStore';
@@ -19,6 +21,7 @@ import {
   type NavTabId,
 } from '../hooks/useNavigationStore';
 import { isDropsNewPath, shellPathForTab } from '../lib/chatRoute';
+import type { CircleInfoPreview } from '../lib/circleInfoPreview';
 import DmIncomingVoiceCallOverlay from './DmIncomingVoiceCallOverlay';
 import DropsScreen from '../src/drops/screens/DropsScreen';
 import ExploreScreen from '../src/explore/screens/ExploreScreen';
@@ -26,14 +29,19 @@ import ChatsScreen from '../src/chats/screens/ChatsScreen';
 import RoomsScreen from '../src/rooms/screens/RoomsScreen';
 import ProfileScreen from '../screens/tabs/ProfileScreen';
 import { UserProfileScreenCaptureGuard } from './UserProfileScreenCaptureGuard';
+import { GuideProvider } from '../contexts/GuideContext';
 
 type Props = {
   onOpenCircle: (circleId: string) => void;
   onOpenUserProfile?: (userId: string) => void;
   onOpenReportUser?: (userId: string) => void;
   onSignOut: () => void;
+  /** Opens sign-up after stashing the current session (multi-account). */
+  onBeginNewAccount?: () => void | Promise<void>;
   /** Opens AI Support outside the tab shell (full screen; web uses `/ai-support`). */
   onOpenAiSupportFullScreen: () => void;
+  onOpenNoteComposer?: () => void;
+  onOpenFriendsNotesFeed?: () => void;
 };
 
 const TABS: NavTabId[] = ['drops', 'explore', 'chats', 'rooms', 'you'];
@@ -43,11 +51,14 @@ export default function AppShell({
   onOpenUserProfile,
   onOpenReportUser,
   onSignOut,
+  onBeginNewAccount,
   onOpenAiSupportFullScreen,
+  onOpenNoteComposer,
+  onOpenFriendsNotesFeed,
 }: Props) {
   const { session } = useAuthStore();
   const { theme } = useShellTheme();
-  const { activeTab, badges, immersiveVoiceCall } = useNavigationStore();
+  const { activeTab, badges, immersiveVoiceCall, shellBottomNavHidden } = useNavigationStore();
   const hideTabChromeForVoiceCall = immersiveVoiceCall && activeTab === 'rooms';
   /** Native: only mount tabs the user has opened (default shell used to mount all five at once). */
   const [tabsEverMounted, setTabsEverMounted] = useState<Set<NavTabId>>(() => {
@@ -55,7 +66,13 @@ export default function AppShell({
     return new Set<NavTabId>(TABS.includes(t) ? [t] : ['chats']);
   });
   const [keyboardVisible, setKeyboardVisible] = useState(false);
-  const [circleInfoSlug, setCircleInfoSlug] = useState<string | null>(null);
+  const [circleInfoNav, setCircleInfoNav] = useState<{
+    slug: string;
+    preview?: CircleInfoPreview;
+  } | null>(null);
+  const openCircleInfo = useCallback((slug: string, preview?: CircleInfoPreview) => {
+    setCircleInfoNav({ slug, preview });
+  }, []);
   const [e2eeInfoOpen, setE2eeInfoOpen] = useState(false);
   const [openCreatorStudioSeq, setOpenCreatorStudioSeq] = useState(0);
   const { width } = useWindowDimensions();
@@ -144,15 +161,19 @@ export default function AppShell({
 
   const renderTab = useCallback(
     (tab: NavTabId) => {
+      const isTabActive = activeTab === tab;
       switch (tab) {
         case 'drops':
-          return <DropsScreen />;
+          return <DropsScreen isTabActive={isTabActive} />;
         case 'explore':
           return (
             <ExploreScreen
+              isTabActive={isTabActive}
               webPathname={Platform.OS === 'web' ? webPathname : undefined}
               onOpenCircle={onOpenCircle}
-              onOpenCircleInfo={setCircleInfoSlug}
+              onOpenCircleInfo={openCircleInfo}
+              onOpenUserProfile={onOpenUserProfile}
+              onOpenDirectMessage={(peerUserId) => onOpenCircle(`dm:${peerUserId}`)}
               onOpenCreatorStudio={() => {
                 setActiveTab('you');
                 setOpenCreatorStudioSeq((n) => n + 1);
@@ -166,12 +187,14 @@ export default function AppShell({
         case 'chats':
           return (
             <ChatsScreen
+              isTabActive={isTabActive}
               webPathname={Platform.OS === 'web' ? webPathname : undefined}
               onOpenChat={onOpenCircle}
-              onOpenCircleInfo={setCircleInfoSlug}
+              onOpenCircleInfo={openCircleInfo}
               onOpenUserProfile={onOpenUserProfile}
               onOpenReportUser={onOpenReportUser}
               onOpenE2eeInfo={openE2eeInfo}
+              onOpenNoteComposer={onOpenNoteComposer}
             />
           );
         case 'rooms':
@@ -180,9 +203,12 @@ export default function AppShell({
           return (
             <ProfileScreen
               onSignOut={onSignOut}
+              onBeginNewAccount={onBeginNewAccount}
               onOpenAdminLiveChat={() => onOpenCircle('dm:support:me')}
               onOpenAiSupportFullScreen={onOpenAiSupportFullScreen}
               onOpenUserProfile={onOpenUserProfile}
+              onOpenNoteComposer={onOpenNoteComposer}
+              onOpenFriendsNotesFeed={onOpenFriendsNotesFeed}
               openCreatorStudioTrigger={openCreatorStudioSeq}
             />
           );
@@ -190,15 +216,38 @@ export default function AppShell({
           return null;
       }
     },
-    [activeTab, onOpenAiSupportFullScreen, onOpenCircle, onOpenReportUser, onOpenUserProfile, onSignOut, openE2eeInfo, webPathname]
+    [
+      activeTab,
+      onOpenAiSupportFullScreen,
+      onOpenCircle,
+      onOpenNoteComposer,
+      onOpenReportUser,
+      onOpenUserProfile,
+      onOpenFriendsNotesFeed,
+      onSignOut,
+      onBeginNewAccount,
+      openE2eeInfo,
+      openCreatorStudioSeq,
+      webPathname,
+    ]
   );
 
   const dropsNewMode = Platform.OS === 'web' && activeTab === 'drops' && isDropsNewPath(webPathname);
-  const showCircleInfoPage = circleInfoSlug != null;
-  const showBottomNav =
-    !desktopSidebar && !keyboardVisible && !dropsNewMode && !hideTabChromeForVoiceCall && !showCircleInfoPage;
+  const showCircleInfoPage = circleInfoNav != null;
+  const circleInfoPresentation = Platform.OS === 'web' ? 'page' : 'modal';
+  const chromeVisible =
+    !desktopSidebar &&
+    !keyboardVisible &&
+    !dropsNewMode &&
+    !hideTabChromeForVoiceCall &&
+    !showCircleInfoPage &&
+    !shellBottomNavHidden;
+
+  const onYouTab = activeTab === 'you';
+  const showGlobalBottomNav = chromeVisible && !onYouTab;
 
   return (
+    <GuideProvider>
     <SafeAreaView
       style={[styles.root, { backgroundColor: theme.bg }]}
       edges={
@@ -222,18 +271,41 @@ export default function AppShell({
         ) : null}
 
         <View style={styles.stage}>
-          {showCircleInfoPage && circleInfoSlug ? (
-            <Animated.View entering={FadeIn.duration(220)} style={styles.webActiveTab} key={`circle-info-${circleInfoSlug}`}>
-              <CircleInfoScreen
-                circleSlug={circleInfoSlug}
-                onClose={() => setCircleInfoSlug(null)}
-                presentation="page"
-              />
-            </Animated.View>
+          {showCircleInfoPage && circleInfoNav ? (
+            <CircleInfoScreen
+              key={`circle-info-${circleInfoNav.slug}`}
+              circleSlug={circleInfoNav.slug}
+              initialPreview={circleInfoNav.preview}
+              onClose={() => setCircleInfoNav(null)}
+              onOpenCircle={(id) => {
+                setCircleInfoNav(null);
+                onOpenCircle(id);
+              }}
+              presentation={circleInfoPresentation}
+            />
           ) : Platform.OS === 'web' ? (
-            <Animated.View entering={FadeIn.duration(220)} style={styles.webActiveTab} key={activeTab}>
-              {renderTab(activeTab)}
-            </Animated.View>
+            TABS.map((tab) =>
+              tabsEverMounted.has(tab) ? (
+                preferStaticScreenEnter() ? (
+                  <View
+                    key={tab}
+                    style={[styles.webTabPane, activeTab !== tab && styles.webHiddenTab]}
+                    pointerEvents={activeTab === tab ? 'auto' : 'none'}
+                  >
+                    {renderTab(tab)}
+                  </View>
+                ) : (
+                  <Animated.View
+                    key={tab}
+                    entering={premiumEnter.fade}
+                    style={[styles.webTabPane, activeTab !== tab && styles.webHiddenTab]}
+                    pointerEvents={activeTab === tab ? 'auto' : 'none'}
+                  >
+                    {renderTab(tab)}
+                  </Animated.View>
+                )
+              ) : null
+            )
           ) : (
             TABS.map((tab) =>
               tabsEverMounted.has(tab) ? (
@@ -245,8 +317,11 @@ export default function AppShell({
           )}
         </View>
 
-        {showBottomNav ? (
-          <View style={styles.floatingBottomNavWrap} pointerEvents="box-none">
+        {showGlobalBottomNav ? (
+          <View
+            style={styles.dockedBottomNavWrap}
+            pointerEvents="box-none"
+          >
             <BottomNavBar activeTab={activeTab} badges={badges} onSelectTab={onSelectTab} />
           </View>
         ) : null}
@@ -255,10 +330,30 @@ export default function AppShell({
       {e2eeInfoOpen ? <E2eeInfoScreen onClose={() => setE2eeInfoOpen(false)} /> : null}
       <DmIncomingVoiceCallOverlay />
     </SafeAreaView>
+    </GuideProvider>
   );
 }
 
 function TabPane({ visible, children }: { visible: boolean; children: React.ReactNode }) {
+  if (Platform.OS === 'android') {
+    return (
+      <View
+        style={[
+          styles.pane,
+          { opacity: visible ? 1 : 0 },
+          !visible && styles.paneHidden,
+          !visible && styles.paneAndroidHidden,
+        ]}
+        pointerEvents={visible ? 'auto' : 'none'}
+        collapsable={false}
+        importantForAccessibility={visible ? 'auto' : 'no-hide-descendants'}
+        accessibilityElementsHidden={!visible}
+      >
+        {children}
+      </View>
+    );
+  }
+
   const opacity = useSharedValue(visible ? 1 : 0);
 
   useEffect(() => {
@@ -272,9 +367,11 @@ function TabPane({ visible, children }: { visible: boolean; children: React.Reac
 
   return (
     <Animated.View
-      style={[styles.pane, animStyle]}
+      style={[styles.pane, !visible && styles.paneHidden, animStyle]}
       pointerEvents={visible ? 'auto' : 'none'}
       collapsable={false}
+      importantForAccessibility={visible ? 'auto' : 'no-hide-descendants'}
+      accessibilityElementsHidden={!visible}
     >
       {children}
     </Animated.View>
@@ -288,20 +385,38 @@ const styles = StyleSheet.create({
   stage: {
     flex: 1,
     position: 'relative',
-    ...(Platform.OS === 'web' ? { minHeight: 0 } : {}),
+    overflow: 'hidden',
+    ...(Platform.OS === 'web' ? { minHeight: 0, isolation: 'isolate' } as object : {}),
   },
-  floatingBottomNavWrap: {
+  paneAndroidHidden: {
+    display: 'none',
+  },
+  dockedBottomNavWrap: {
     position: 'absolute',
-    left: 12,
-    right: 12,
-    bottom: 10,
+    left: 0,
+    right: 0,
+    bottom: 0,
     zIndex: 80,
     pointerEvents: 'box-none',
   },
   pane: {
     ...StyleSheet.absoluteFillObject,
+    zIndex: 0,
+  },
+  paneHidden: {
+    zIndex: -1,
+    ...(Platform.OS === 'web' ? { display: 'none' as const } : {}),
   },
   /** Web only: one in-flow child so the stage gets real height (absoluteFill tabs collapse on RN-web). */
+  webHiddenTab: {
+    display: 'none',
+  },
+  webTabPane: {
+    ...StyleSheet.absoluteFillObject,
+    flex: 1,
+    width: '100%',
+    minHeight: 0,
+  },
   webActiveTab: {
     flex: 1,
     width: '100%',

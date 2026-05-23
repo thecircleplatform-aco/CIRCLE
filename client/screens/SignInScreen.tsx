@@ -21,7 +21,14 @@ import QrLoginEntryPanel from '../components/auth/QrLoginEntryPanel';
 import { useAppUiLocale } from '../contexts/AppUiLocaleContext';
 import { useShellTheme } from '../contexts/ShellThemeContext';
 import { setAuthSession } from '../hooks/useAuthStore';
-import { loginAccount, type AuthSuccess } from '../lib/authApi';
+import AccountRestoreModal from '../components/auth/AccountRestoreModal';
+import {
+  isAccountPendingDeletion,
+  loginAccount,
+  restoreDeletedAccount,
+  type AccountPendingDeletion,
+  type AuthSuccess,
+} from '../lib/authApi';
 import { countryFlagSource } from '../lib/countries';
 import { showCircleApiDevHintsInUi } from '../lib/circleApiEnv';
 import { saveAuthBundle, setMemoryAccessToken } from '../lib/circleSession';
@@ -42,15 +49,19 @@ export default function SignInScreen({ onBack, onComplete, onForgotPassword }: P
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [qrOpen, setQrOpen] = useState(false);
+  const [pendingDeletion, setPendingDeletion] = useState<AccountPendingDeletion | null>(null);
+  const [restoreBusy, setRestoreBusy] = useState(false);
   const cardVisible = useSharedValue(0);
+  const cardTranslateY = useSharedValue(16);
 
   useEffect(() => {
     cardVisible.value = withTiming(1, { duration: motionMs.enter, easing: motionEaseOut });
-  }, [cardVisible]);
+    cardTranslateY.value = withSpring(0, motionSpringCard);
+  }, [cardVisible, cardTranslateY]);
 
   const cardAnim = useAnimatedStyle(() => ({
     opacity: cardVisible.value,
-    transform: [{ translateY: withSpring(cardVisible.value ? 0 : 16, motionSpringCard) }],
+    transform: [{ translateY: cardTranslateY.value }],
   }));
 
   const persistAuthSuccess = useCallback(
@@ -100,6 +111,10 @@ export default function SignInScreen({ onBack, onComplete, onForgotPassword }: P
     setBusy(true);
     try {
       const r = await loginAccount({ emailOrCircleId: id, password });
+      if (isAccountPendingDeletion(r)) {
+        setPendingDeletion(r);
+        return;
+      }
       await persistAuthSuccess(r);
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
@@ -142,6 +157,28 @@ export default function SignInScreen({ onBack, onComplete, onForgotPassword }: P
   const toggleLang = useCallback(() => {
     void setLang(lang === 'zh' ? 'en' : 'zh');
   }, [lang, setLang]);
+
+  const dismissRestore = useCallback(() => {
+    setPendingDeletion(null);
+  }, []);
+
+  const confirmRestore = useCallback(async () => {
+    if (!pendingDeletion) return;
+    const id = emailOrId.trim();
+    setRestoreBusy(true);
+    try {
+      const r = await restoreDeletedAccount({ emailOrCircleId: id, password });
+      setPendingDeletion(null);
+      await persistAuthSuccess(r);
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      if (msg === 'deletion_expired') setError(t('settings.restoreExpired'));
+      else if (msg === 'bad_credentials') setError(t('auth.login.error.badCredentials'));
+      else setError(msg || t('settings.restoreFailed'));
+    } finally {
+      setRestoreBusy(false);
+    }
+  }, [emailOrId, password, pendingDeletion, persistAuthSuccess, t]);
 
   return (
     <SafeAreaView style={styles.safe} edges={['top', 'bottom']}>
@@ -257,6 +294,13 @@ export default function SignInScreen({ onBack, onComplete, onForgotPassword }: P
           />
         </View>
       ) : null}
+      <AccountRestoreModal
+        visible={pendingDeletion != null}
+        pending={pendingDeletion}
+        busy={restoreBusy}
+        onRestore={() => void confirmRestore()}
+        onSignOut={dismissRestore}
+      />
     </SafeAreaView>
   );
 }
@@ -348,10 +392,7 @@ function makeStyles(theme: ReturnType<typeof useShellTheme>['theme']) {
       },
       default: {
         elevation: 3,
-        shadowColor: '#0f172a',
-        shadowOpacity: 0.06,
-        shadowRadius: 16,
-        shadowOffset: { width: 0, height: 6 },
+        boxShadow: '0 6px 16px rgba(15, 23, 42, 0.06)',
       },
     }),
   },

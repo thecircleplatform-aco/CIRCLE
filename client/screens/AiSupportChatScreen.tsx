@@ -310,11 +310,6 @@ export default function AiSupportChatScreen({ sessionId, onBack }: AiSupportChat
     onSendRequested: (p) => void polishVoiceToDraft(p),
   });
 
-  const bubbleShadow =
-    Platform.OS === 'web'
-      ? styles.bubbleShadowWeb
-      : styles.bubbleShadowNative;
-
   const renderItem = useCallback(
     ({ item }: { item: AiStoredMessage }) => {
       const t = formatBubbleTime(new Date(item.createdAt));
@@ -325,7 +320,14 @@ export default function AiSupportChatScreen({ sessionId, onBack }: AiSupportChat
         return (
           <View style={styles.outgoingRow}>
             <View style={[styles.bubbleShell, styles.bubbleShellOutgoing]}>
-              <View style={[styles.bubble, bubbleSkin, bubbleMax ? { maxWidth: bubbleMax } : null, bubbleShadow]}>
+              <View
+                style={[
+                  styles.bubble,
+                  bubbleSkin,
+                  bubbleMax ? { maxWidth: bubbleMax } : null,
+                  styles.bubbleFlat,
+                ]}
+              >
                 <Image
                   source={{ uri: item.localUri }}
                   style={{
@@ -363,7 +365,14 @@ export default function AiSupportChatScreen({ sessionId, onBack }: AiSupportChat
         return (
           <View style={styles.outgoingRow}>
             <View style={[styles.bubbleShell, styles.bubbleShellOutgoing]}>
-              <View style={[styles.bubble, bubbleSkin, bubbleMax ? { maxWidth: bubbleMax } : null, bubbleShadow]}>
+              <View
+                style={[
+                  styles.bubble,
+                  bubbleSkin,
+                  bubbleMax ? { maxWidth: bubbleMax } : null,
+                  styles.bubbleFlat,
+                ]}
+              >
                 <TextBubble
                   text={body}
                   time={t}
@@ -412,7 +421,7 @@ export default function AiSupportChatScreen({ sessionId, onBack }: AiSupportChat
         </View>
       );
     },
-    [bubbleMax, bubbleShadow, darkMode, theme.accent, theme.accentFg, theme.text, theme.textSecondary]
+    [bubbleMax, darkMode, theme.accent, theme.accentFg, theme.text, theme.textSecondary]
   );
 
   return (
@@ -809,16 +818,12 @@ const styles = StyleSheet.create({
   },
   metaIncoming: { color: CHAT_BUBBLE.metaIncoming },
   metaOutgoing: { color: CHAT_BUBBLE.metaOutgoing },
-  bubbleShadowWeb: {
+  bubbleFlat: {
+    elevation: 0,
     boxShadow: 'none',
-  },
-  bubbleShadowNative: {
-    ...resolveShadow({
-      shadowColor: '#0f172a',
-      shadowOpacity: 0.06,
-      shadowRadius: 3,
-      shadowOffset: { width: 0, height: 1 },
-    }),
-    elevation: 1,
+    shadowOpacity: 0,
+    shadowRadius: 0,
+    shadowOffset: { width: 0, height: 0 },
+    shadowColor: 'transparent',
   },
 });

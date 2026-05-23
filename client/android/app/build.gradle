@@ -31,7 +31,8 @@ react {
     //   The list of variants to that are debuggable. For those we're going to
     //   skip the bundling of the JS bundle and the assets. By default is just 'debug'.
     //   If you add flavors like lite, prod, etc. you'll have to list your debuggableVariants.
-    // debuggableVariants = ["liteDebug", "prodDebug"]
+    // Empty = embed JS in debug APK (dev client on device without Metro; bakes EXPO_PUBLIC_* at build).
+    debuggableVariants = []
 
     /* Bundling */
     //   A list containing the node command and its flags. Default is just 'node'.
@@ -91,8 +92,8 @@ android {
         applicationId 'com.anonymous.circle'
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 151
-        versionName "1.5.1"
+        versionCode 200
+        versionName "2.0.0"
     }
     signingConfigs {
         debug {

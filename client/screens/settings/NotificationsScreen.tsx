@@ -3,6 +3,7 @@ import { StatusBar } from 'expo-status-bar';
 import React from 'react';
 import { Pressable, ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
 import { useShellTheme } from '../../contexts/ShellThemeContext';
+import { settingsPageBackground } from '../../components/profile/youPageColors';
 import type { AccountCenterSnapshot } from '../../lib/accountCenterApi';
 
 type ToggleKey = keyof AccountCenterSnapshot['notifications'];
@@ -63,7 +64,7 @@ export default function NotificationsScreen({ onBack, value, savingKey, onToggle
     { borderColor: theme.border, backgroundColor: theme.surface2 },
   ];
   return (
-    <View style={[styles.root, { backgroundColor: theme.bg }]}>
+    <View style={[styles.root, { backgroundColor: settingsPageBackground(mode) }]}>
       <StatusBar style={dark ? 'light' : 'dark'} />
       <View style={[styles.topBar, { backgroundColor: theme.surface, borderBottomColor: theme.border }]}>
         <Pressable style={({ pressed }) => [styles.iconBtn, pressed && { opacity: 0.7 }]} onPress={onBack}>

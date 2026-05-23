@@ -1,12 +1,14 @@
 const crypto = require('crypto');
 const express = require('express');
 const adminService = require('./adminService');
+const privateCircleService = require('./privateCircleService');
 const creatorStudioService = require('./creatorStudioService');
 const cmsAiService = require('./cmsAiService');
 const licenseService = require('./licenseService');
 const { logAdminAction } = require('./adminAuditService');
 const { requireSuperAdmin } = require('./authMiddleware');
 const { hit, clientKey } = require('./rateLimit');
+const { resolveWebTeamMembers } = require('./circleCrewDefaults');
 
 function asyncRoute(handler) {
   return (req, res, next) => {
@@ -127,6 +129,32 @@ function createAdminRouter() {
     res.status(200).json({ ok: true, circles });
   }));
 
+  router.get('/private-circle-upgrades', asyncRoute(async (req, res) => {
+    const applications = await privateCircleService.listUpgradeApplicationsAdmin({
+      status: typeof req.query.status === 'string' ? req.query.status : 'pending',
+      limit: Number(req.query.limit) || 50,
+    });
+    res.status(200).json({ ok: true, applications });
+  }));
+
+  router.post('/private-circle-upgrades/:applicationId/review', requireSuperAdmin(), asyncRoute(async (req, res) => {
+    const approve = Boolean(req.body?.approve);
+    const notes = typeof req.body?.notes === 'string' ? req.body.notes : '';
+    const out = await privateCircleService.reviewUpgradeApplication(req.circleUserId, req.params.applicationId, {
+      approve,
+      notes,
+    });
+    await logAdminAction({
+      actorUserId: req.circleUserId,
+      action: approve ? 'private_circle.upgrade_approve' : 'private_circle.upgrade_reject',
+      targetType: 'private_circle_upgrade',
+      targetId: req.params.applicationId,
+      metadata: { approve },
+      traceId: req.adminTraceId,
+    });
+    res.status(200).json({ ok: true, ...out });
+  }));
+
   router.post('/circles', requireSuperAdmin(), asyncRoute(async (req, res) => {
     const body = req.body || {};
     const circle = await adminService.createCircleAdmin({
@@ -220,6 +248,122 @@ function createAdminRouter() {
       traceId: req.adminTraceId,
     });
     res.status(200).json({ ok: true, admin });
+  }));
+
+  router.get('/circles/:circleId/registry', asyncRoute(async (req, res) => {
+    const circleRegistryService = require('./circleRegistryService');
+    const bundle = await circleRegistryService.getRegistryBundleAdmin(req.params.circleId);
+    res.status(200).json({
+      ok: true,
+      circle: bundle.circle,
+      registry: bundle.registry,
+      certificate: circleRegistryService.mapCertificateRow(bundle.certificate),
+      growth: bundle.growth,
+    });
+  }));
+
+  router.put('/circles/:circleId/registry', requireSuperAdmin(), asyncRoute(async (req, res) => {
+    const body = req.body || {};
+    const circleRegistryService = require('./circleRegistryService');
+    if (
+      body.slug !== undefined ||
+      body.title !== undefined ||
+      body.sortOrder !== undefined ||
+      body.iconUrl !== undefined ||
+      body.bannerUrl !== undefined ||
+      body.rulesText !== undefined
+    ) {
+      await adminService.updateCircleAdmin(req.params.circleId, {
+        slug: body.slug,
+        title: body.title,
+        sortOrder: body.sortOrder,
+        iconUrl: body.iconUrl,
+        bannerUrl: body.bannerUrl,
+        rulesText: body.rulesText,
+      });
+    }
+    const bundle = await circleRegistryService.updateRegistryAdmin(req.params.circleId, {
+      ownerUserId: body.ownerUserId,
+      ageRestriction: body.ageRestriction,
+      securityLevelOverride: body.securityLevelOverride,
+    });
+    await logAdminAction({
+      actorUserId: req.circleUserId,
+      action: 'circles.registry_update',
+      targetType: 'circle',
+      targetId: req.params.circleId,
+      metadata: {
+        ownerUserId: body.ownerUserId !== undefined,
+        ageRestriction: body.ageRestriction !== undefined,
+        securityLevelOverride: body.securityLevelOverride !== undefined,
+      },
+      traceId: req.adminTraceId,
+    });
+    res.status(200).json({
+      ok: true,
+      circle: bundle.circle,
+      registry: bundle.registry,
+      certificate: circleRegistryService.mapCertificateRow(bundle.certificate),
+      growth: bundle.growth,
+    });
+  }));
+
+  router.post('/circles/:circleId/certificate', requireSuperAdmin(), asyncRoute(async (req, res) => {
+    const body = req.body || {};
+    const circleRegistryService = require('./circleRegistryService');
+    const approve = body.approve === true || body.status === 'approved';
+    const certificate = await circleRegistryService.issueCertificate({
+      circleId: req.params.circleId,
+      status: approve ? 'approved' : 'pending',
+      actorUserId: req.circleUserId,
+      reviewNotes: body.reviewNotes,
+      platformLiabilityPct: body.platformLiabilityPct,
+      adminLiabilityPct: body.adminLiabilityPct,
+      issuedBy: body.issuedBy,
+      issuerMotherNetwork: body.issuerMotherNetwork,
+      issuerPlatform: body.issuerPlatform,
+    });
+    await logAdminAction({
+      actorUserId: req.circleUserId,
+      action: approve ? 'circles.certificate_approve' : 'circles.certificate_pending',
+      targetType: 'circle_certificate',
+      targetId: req.params.circleId,
+      metadata: { status: certificate?.status },
+      traceId: req.adminTraceId,
+    });
+    res.status(200).json({ ok: true, certificate });
+  }));
+
+  router.put('/circles/:circleId/certificate', requireSuperAdmin(), asyncRoute(async (req, res) => {
+    const body = req.body || {};
+    const circleRegistryService = require('./circleRegistryService');
+    const certificate = await circleRegistryService.updateCertificateAdmin(req.params.circleId, {
+      status: body.status,
+      actorUserId: req.circleUserId,
+      reviewNotes: body.reviewNotes,
+      platformLiabilityPct: body.platformLiabilityPct,
+      adminLiabilityPct: body.adminLiabilityPct,
+      issuedBy: body.issuedBy,
+      issuerMotherNetwork: body.issuerMotherNetwork,
+      issuerPlatform: body.issuerPlatform,
+    });
+    await logAdminAction({
+      actorUserId: req.circleUserId,
+      action: 'circles.certificate_update',
+      targetType: 'circle_certificate',
+      targetId: req.params.circleId,
+      metadata: { status: body.status },
+      traceId: req.adminTraceId,
+    });
+    res.status(200).json({ ok: true, certificate });
+  }));
+
+  router.post('/circles/:circleId/metrics/recompute', requireSuperAdmin(), asyncRoute(async (req, res) => {
+    const circleRegistryService = require('./circleRegistryService');
+    const bundle = await circleRegistryService.getRegistryBundleAdmin(req.params.circleId);
+    await circleRegistryService.captureMetricSnapshot(bundle.circle.id, { force: true });
+    const growth = await circleRegistryService.computeGrowthMetrics(bundle.circle.id);
+    res.status(200).json({ ok: true, growth });
   }));
 
   router.delete('/circles/:circleId/admins/:userId', requireSuperAdmin(), asyncRoute(async (req, res) => {
@@ -642,8 +786,9 @@ function createAdminRouter() {
   }));
 
   router.get('/content/team-members', asyncRoute(async (_req, res) => {
-    const members = await adminService.getConfig('web.teamMembers', []);
-    res.status(200).json({ ok: true, members: Array.isArray(members) ? members : [] });
+    const membersRaw = await adminService.getConfig('web.teamMembers', []);
+    const members = resolveWebTeamMembers(membersRaw);
+    res.status(200).json({ ok: true, members });
   }));
 
   router.put('/content/team-members', requireSuperAdmin(), asyncRoute(async (req, res) => {
@@ -655,9 +800,19 @@ function createAdminRouter() {
         role: String(row?.role || '').trim().slice(0, 120),
         bio: String(row?.bio || '').trim().slice(0, 2000),
         focus: String(row?.focus || '').trim().slice(0, 200),
+        badge: String(row?.badge || '')
+          .trim()
+          .toLowerCase()
+          .replace(/_/g, '-')
+          .slice(0, 32),
         imageSeed: String(row?.imageSeed || '').trim().slice(0, 120),
         imageUrl: String(row?.imageUrl || '').trim().slice(0, 2048),
       }))
+      .map((row) => {
+        const out = { ...row };
+        if (!out.badge) delete out.badge;
+        return out;
+      })
       .filter((row) => row.id && row.name);
     await adminService.setConfig({
       key: 'web.teamMembers',

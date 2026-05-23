@@ -1,48 +1,63 @@
-// @ts-check
-const path = require('path');
 const { getDefaultConfig } = require('expo/metro-config');
-const { resolve: metroResolve } = require('metro-resolver');
-const { wrapWithReanimatedMetroConfig } = require('react-native-reanimated/metro-config');
+const os = require('os');
+const path = require('path');
 
-/** @type {import('expo/metro-config').MetroConfig} */
-const config = wrapWithReanimatedMetroConfig(getDefaultConfig(__dirname));
+const config = getDefaultConfig(__dirname);
 
-const upstreamResolveRequest = config.resolver.resolveRequest;
-config.resolver.resolveRequest = (context, moduleName, platform) => {
-  if (platform === 'web' && moduleName === 'expo-av') {
-    return {
-      type: 'sourceFile',
-      filePath: path.resolve(__dirname, 'shims/expo-av.web.js'),
-    };
-  }
-  if (typeof upstreamResolveRequest === 'function') {
-    return upstreamResolveRequest(context, moduleName, platform);
-  }
-  return metroResolve(context, moduleName, platform);
+// Faster dev resolution on large monorepos / Windows paths.
+config.resolver.unstable_enablePackageExports = true;
+config.cacheVersion = 'circle-v3';
+
+// More parallel transforms on dev machines (big Android graphs were stalling ~50–60%).
+const cpuCount = os.cpus()?.length ?? 4;
+config.maxWorkers = Math.max(2, Math.min(6, cpuCount - 1));
+
+if (process.platform === 'win32') {
+  config.watcher = {
+    ...config.watcher,
+    healthCheck: { enabled: false },
+  };
+}
+
+const workletsWebMock = path.resolve(__dirname, 'mocks', 'react-native-worklets.js');
+const realtimekitUiCjs = path.resolve(
+  __dirname,
+  'node_modules/@cloudflare/realtimekit-ui/dist/index.cjs.js'
+);
+const realtimekitReactUiCjs = path.resolve(
+  __dirname,
+  'node_modules/@cloudflare/realtimekit-react-ui/dist/index.js'
+);
+
+config.resolver = {
+  ...config.resolver,
+  resolveRequest: (context, moduleName, platform) => {
+    if (platform === 'web') {
+      // Redirect react-native-worklets to a web-safe no-op stub on web
+      if (moduleName === 'react-native-worklets') {
+        return { type: 'sourceFile', filePath: workletsWebMock };
+      }
+      // Expo export uses Metro; RealtimeKit ESM chunks use dynamic import() that Metro cannot parse.
+      // Force CJS entrypoints so `fly deploy` / `npm run build:web:pwa` succeed.
+      if (moduleName === '@cloudflare/realtimekit-ui') {
+        return { type: 'sourceFile', filePath: realtimekitUiCjs };
+      }
+      if (moduleName === '@cloudflare/realtimekit-react-ui') {
+        return { type: 'sourceFile', filePath: realtimekitReactUiCjs };
+      }
+    }
+    return context.resolveRequest(context, moduleName, platform);
+  },
 };
 
-/** Stop browsers (esp. embedded / aggressive cache) from serving stale web bundles in dev */
-const upstreamEnhance = config.server?.enhanceMiddleware;
-config.server = {
-  ...config.server,
-  enhanceMiddleware: (middleware, server) => {
-    const inner = upstreamEnhance
-      ? upstreamEnhance(middleware, server)
-      : middleware;
-    return (req, res, next) => {
-      const u = req.url || '';
-      const looksLikeBundle =
-        u.includes('.bundle') ||
-        u.includes('AppEntry') ||
-        u.includes('/_expo/static/js/');
-      if (looksLikeBundle && !res.headersSent) {
-        res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
-        res.setHeader('Pragma', 'no-cache');
-        res.setHeader('Expires', '0');
-      }
-      return inner(req, res, next);
-    };
-  },
+config.transformer = {
+  ...config.transformer,
+  getTransformOptions: async () => ({
+    transform: {
+      experimentalImportSupport: false,
+      inlineRequires: true,
+    },
+  }),
 };
 
 module.exports = config;

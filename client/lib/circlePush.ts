@@ -2,6 +2,7 @@ import Constants from 'expo-constants';
 import * as Device from 'expo-device';
 import { Platform } from 'react-native';
 
+import { isExpoGo } from './webVisualSafe';
 import { registerExpoPushToken, unregisterExpoPushToken } from './pushApi';
 import { emitChatOpenFromPush } from './pushNavigationBus';
 import type { ParsedChatRoute } from './chatRoute';
@@ -21,16 +22,26 @@ export type PushDebugSnapshot = {
 function parseChatRouteFromPushData(data: unknown): ParsedChatRoute | null {
   if (!data || typeof data !== 'object') return null;
   const d = data as Record<string, unknown>;
-  if (d.scope !== 'chat_message') return null;
-  const mode = d.chatMode === 'dm' ? 'dm' : d.chatMode === 'circle' ? 'circle' : null;
-  const targetId = typeof d.targetId === 'string' ? d.targetId.trim() : '';
+  const scope = d.scope;
+  if (scope !== 'chat_message' && scope !== 'private_circle_mention' && scope !== 'private_circle_event' && scope !== 'private_circle_voice') {
+    return null;
+  }
+  let mode: ParsedChatRoute['mode'] | null = null;
+  if (d.chatMode === 'dm') mode = 'dm';
+  else if (d.chatMode === 'circle') mode = 'circle';
+  else if (d.chatMode === 'group') mode = 'group';
+  else if (d.chatMode === 'privateCircle') mode = 'privateCircle';
+  let targetId = typeof d.targetId === 'string' ? d.targetId.trim() : '';
+  if (mode === 'privateCircle' && targetId.startsWith('private-circle:')) {
+    targetId = targetId.slice('private-circle:'.length);
+  }
   if (!mode || targetId.length < 1) return null;
   return { mode, targetId };
 }
 
 /** Native only: notification tap → open chat via `setChatOpenFromPushListener` in `App.js`. */
 export function startCirclePushListeners(): () => void {
-  if (Platform.OS === 'web') return () => {};
+  if (Platform.OS === 'web' || isExpoGo()) return () => {};
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const Notifications = require('expo-notifications') as typeof import('expo-notifications');
 
@@ -89,7 +100,7 @@ function resolveExpoProjectId(): string | undefined {
  * Requires `extra.eas.projectId` in the shipped app config (commit it under `expo.extra.eas.projectId` in app.json for store builds; env overrides are optional).
  */
 export async function syncExpoPushTokenWithServer(accessToken: string): Promise<void> {
-  if (Platform.OS === 'web' || !accessToken.trim()) return;
+  if (Platform.OS === 'web' || isExpoGo() || !accessToken.trim()) return;
   if (!Device.isDevice) return;
 
   // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -154,7 +165,7 @@ export async function readPushDebugSnapshot(): Promise<PushDebugSnapshot> {
     expoPushToken: null,
     lastRegisteredExpoToken,
   };
-  if (Platform.OS === 'web') return base;
+  if (Platform.OS === 'web' || isExpoGo()) return base;
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const Notifications = require('expo-notifications') as typeof import('expo-notifications');
   try {

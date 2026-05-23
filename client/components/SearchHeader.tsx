@@ -2,10 +2,13 @@ import React from 'react';
 import { Alert, Platform, Pressable, StyleSheet, TextInput, View } from 'react-native';
 import { Plus, Search, type LucideIcon } from 'lucide-react-native';
 import { AppScreenHeader } from './AppScreenHeader';
+import { BrandedHeaderMark } from './shell';
 import { useShellTheme } from '../contexts/ShellThemeContext';
 
 type Props = {
   title: React.ReactNode;
+  /** Show the Circle mark before the title (aligned with Explore tab chrome). */
+  brandMark?: boolean;
   /** One line under the title (e.g. value prop). */
   subtitle?: string;
   /** Rendered after the title row and before the search field. */
@@ -29,10 +32,13 @@ type Props = {
   rightAction2Icon?: LucideIcon;
   rightAction2Label?: string;
   onRightAction2Press?: () => void;
+  /** Icons inside the search row (e.g. filter, AI match). */
+  searchTrailing?: React.ReactNode;
 };
 
 export function SearchHeader({
   title,
+  brandMark = false,
   subtitle,
   betweenTitleAndSearch,
   topRowEnd,
@@ -48,6 +54,7 @@ export function SearchHeader({
   rightAction2Icon: RightAction2Icon,
   rightAction2Label = 'Action',
   onRightAction2Press,
+  searchTrailing,
 }: Props) {
   const { theme } = useShellTheme();
   const isDark = theme.mode === 'dark';
@@ -104,9 +111,12 @@ export function SearchHeader({
     </>
   );
 
+  const titleLeading = brandMark ? <BrandedHeaderMark /> : undefined;
+
   return (
     <AppScreenHeader
       title={title}
+      titleLeading={titleLeading}
       subtitle={subtitle}
       subtitleNumberOfLines={subtitle ? 2 : undefined}
       layout={topRowEnd ? 'segmentTabs' : 'default'}
@@ -123,6 +133,7 @@ export function SearchHeader({
             placeholderTextColor={theme.placeholder}
             style={[styles.input, styles.inputWebNoFocusRing, { color: theme.text }]}
           />
+          {searchTrailing ? <View style={styles.searchTrailing}>{searchTrailing}</View> : null}
         </View>
       }
     />
@@ -150,7 +161,13 @@ const styles = StyleSheet.create({
     gap: 8,
     borderWidth: StyleSheet.hairlineWidth,
   },
-  input: { flex: 1, fontSize: 14, fontWeight: '500', paddingVertical: 0 },
+  input: { flex: 1, fontSize: 14, fontWeight: '500', paddingVertical: 0, minWidth: 0 },
+  searchTrailing: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    flexShrink: 0,
+  },
   /** Web browsers draw a default focus outline; keep focus styling on the outer search pill only. */
   inputWebNoFocusRing: Platform.select({
     web: {

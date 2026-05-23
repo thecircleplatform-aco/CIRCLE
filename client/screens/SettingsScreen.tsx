@@ -30,21 +30,32 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { AppPreferenceSections } from '../components/AppPreferenceSections';
 import { AutoTranslateSettingsScreen } from '../components/AutoTranslateSettingsScreen';
+import { VoiceTranscriptionSettings } from '../components/VoiceTranscriptionSettings';
+import {
+  fetchVoiceTranscriptionPrefs,
+  saveVoiceTranscriptionPrefs,
+} from '../lib/voiceTranscriptionApi';
 import { useAppUiLocale } from '../contexts/AppUiLocaleContext';
 import { useAuthStore, setAuthSession } from '../hooks/useAuthStore';
+import { setShellBottomNavHidden } from '../hooks/useNavigationStore';
 import { updateProfile } from '../lib/authApi';
 import { readPushDebugSnapshot, syncExpoPushTokenWithServer, type PushDebugSnapshot } from '../lib/circlePush';
 import { loadStoredAuth, saveAuthBundle } from '../lib/circleSession';
 import { compressAndUploadPickedImage, pickImageAsset } from '../lib/imageSend';
 import { fetchMyPushDebug, type PushDebugMine } from '../lib/pushApi';
+import { settingsPageBackground } from '../components/profile/youPageColors';
 import { getShellTheme, type ShellTheme } from '../lib/shellTheme';
 import { avatarStyleForGender } from '../lib/userGender';
 import { circleApiBaseUrl, circleApiUrlLooksLocalDev } from '../lib/circleApiEnv';
+import SignOutConfirmModal from '../components/SignOutConfirmModal';
 import { CIRCLE_PUBLIC_PRIVACY_POLICY_URL } from '../lib/circlePublicLinks';
 import PrivacyPolicyScreen from './PrivacyPolicyScreen';
 import StorageManagementScreen from './settings/StorageManagementScreen';
+import CrewScreen from './settings/CrewScreen';
+import ChatAppearanceSettingsScreen from './settings/ChatAppearanceSettingsScreen';
 import FaqScreen from './settings/FaqScreen';
 import WhatsNewScreen from './settings/WhatsNewScreen';
+import CircleGuideScreen from './settings/CircleGuideScreen';
 
 export type SettingsScreenProps = {
   onBack: () => void;
@@ -171,7 +182,19 @@ export default function SettingsScreen({
   const [storageManagerOpen, setStorageManagerOpen] = useState(false);
   const [privacyPolicyOpen, setPrivacyPolicyOpen] = useState(false);
   const [whatsNewOpen, setWhatsNewOpen] = useState(false);
+  const [signOutModalOpen, setSignOutModalOpen] = useState(false);
+  const [signingOut, setSigningOut] = useState(false);
   const [faqOpen, setFaqOpen] = useState(false);
+  const [chatAppearanceOpen, setChatAppearanceOpen] = useState(false);
+  const [circleGuideOpen, setCircleGuideOpen] = useState(false);
+  const [crewOpen, setCrewOpen] = useState(false);
+  const [voiceAutoTranscribe, setVoiceAutoTranscribe] = useState(true);
+  const [voiceAiEnhance, setVoiceAiEnhance] = useState(true);
+  const [voiceShowAiBadge, setVoiceShowAiBadge] = useState(true);
+  useEffect(() => {
+    setShellBottomNavHidden(crewOpen);
+    return () => setShellBottomNavHidden(false);
+  }, [crewOpen]);
   const [pushDebug, setPushDebug] = useState<PushDebugSnapshot | null>(null);
   const [pushServerDebug, setPushServerDebug] = useState<PushDebugMine | null>(null);
   const [pushDebugLoading, setPushDebugLoading] = useState(false);
@@ -188,6 +211,35 @@ export default function SettingsScreen({
       setStoredGender(a.gender);
     });
   }, []);
+
+  useEffect(() => {
+    const uid = session?.userId ?? storedUserId;
+    if (!uid) return;
+    void fetchVoiceTranscriptionPrefs(uid)
+      .then((p) => {
+        setVoiceAutoTranscribe(p.autoTranscribeEnabled);
+        setVoiceAiEnhance(p.aiEnhanceEnabled);
+        setVoiceShowAiBadge(p.showAiBadge);
+      })
+      .catch((e) => console.warn('[voice transcription prefs]', e));
+  }, [session?.userId, storedUserId]);
+
+  const persistVoiceTranscriptionPref = useCallback(
+    async (patch: Partial<{
+      autoTranscribeEnabled: boolean;
+      aiEnhanceEnabled: boolean;
+      showAiBadge: boolean;
+    }>) => {
+      const uid = session?.userId ?? storedUserId;
+      if (!uid) return;
+      try {
+        await saveVoiceTranscriptionPrefs(uid, patch);
+      } catch (e) {
+        Alert.alert('Voice transcription', e instanceof Error ? e.message : String(e));
+      }
+    },
+    [session?.userId, storedUserId]
+  );
 
   const displayName = session?.displayName ?? storedName ?? 'Circle user';
   const circleId = session?.circleId ?? storedCircleId;
@@ -212,15 +264,18 @@ export default function SettingsScreen({
     }
   }, [circleId, t]);
 
-  const confirmSignOut = useCallback(() => {
+  const runSignOut = useCallback(async () => {
     if (!onSignOut) return;
-    const run = () => {
-      void Promise.resolve(onSignOut()).catch(() => {});
-    };
-    Alert.alert(t('settings.signOutConfirmTitle'), t('settings.signOutConfirmBody'), [
-      { text: t('settings.cancel'), style: 'cancel' },
-      { text: t('settings.signOut'), style: 'destructive', onPress: run },
-    ]);
+    setSigningOut(true);
+    try {
+      await Promise.resolve(onSignOut());
+      setSignOutModalOpen(false);
+    } catch (e) {
+      console.warn('[settings] sign out', e);
+      Alert.alert(t('settings.signOut'), e instanceof Error ? e.message : String(e));
+    } finally {
+      setSigningOut(false);
+    }
   }, [onSignOut, t]);
 
   const saveAvatarToProfile = useCallback(
@@ -360,8 +415,22 @@ export default function SettingsScreen({
     return <WhatsNewScreen theme={theme} onBack={() => setWhatsNewOpen(false)} />;
   }
 
+  if (chatAppearanceOpen) {
+    return (
+      <ChatAppearanceSettingsScreen theme={theme} onBack={() => setChatAppearanceOpen(false)} />
+    );
+  }
+
   if (faqOpen) {
     return <FaqScreen theme={theme} onBack={() => setFaqOpen(false)} />;
+  }
+
+  if (circleGuideOpen) {
+    return <CircleGuideScreen theme={theme} onBack={() => setCircleGuideOpen(false)} />;
+  }
+
+  if (crewOpen) {
+    return <CrewScreen theme={theme} onBack={() => setCrewOpen(false)} />;
   }
 
   if (storageManagerOpen && session?.userId) {
@@ -372,7 +441,10 @@ export default function SettingsScreen({
 
   return (
     <>
-    <SafeAreaView style={[styles.safe, { backgroundColor: theme.bg }]} edges={['top', 'left', 'right']}>
+    <SafeAreaView
+      style={[styles.safe, { backgroundColor: settingsPageBackground(darkMode ? 'dark' : 'light') }]}
+      edges={['top', 'left', 'right']}
+    >
       <StatusBar style={darkMode ? 'light' : 'dark'} />
       <View style={[styles.topBar, { borderBottomColor: theme.borderSubtle }]}>
         <Pressable
@@ -500,16 +572,20 @@ export default function SettingsScreen({
           onTogglePowerSaving={onTogglePowerSaving}
           onOpenTranslationLanguagePicker={onOpenTranslationLanguagePicker}
           onPrivacyNavigate={goYouOrHint}
+          onSecureChatNavigate={goYouOrHint}
+          onChatAppearanceNavigate={() => setChatAppearanceOpen(true)}
           onNotificationsNavigate={goYouOrHint}
           onDevicesNavigate={goYouOrHint}
           onAdminContactNavigate={goYouOrHint}
           onFaqNavigate={() => setFaqOpen(true)}
+          onCircleGuideNavigate={() => setCircleGuideOpen(true)}
           onDataStorageNavigate={openStorageManager}
           onPrivacyPolicyPress={() => setPrivacyPolicyOpen(true)}
           privacyPolicySubtitleOverride={CIRCLE_PUBLIC_PRIVACY_POLICY_URL}
           circleAccountStatusSeed={circleId ?? session?.userId ?? null}
           circleTrustSessionUserId={session?.userId ?? storedUserId ?? null}
           onWhatsNewPress={() => setWhatsNewOpen(true)}
+          onCrewNavigate={() => setCrewOpen(true)}
         />
 
         <Text style={[styles.sectionLabel, { color: theme.accent }]}>{t('settings.appearance')}</Text>
@@ -625,6 +701,28 @@ export default function SettingsScreen({
           />
         </View>
 
+        <Text style={[styles.sectionLabel, { color: theme.accent }]}>Voice messages</Text>
+        <View style={cardWrap}>
+          <VoiceTranscriptionSettings
+            theme={theme}
+            autoTranscribeEnabled={voiceAutoTranscribe}
+            aiEnhanceEnabled={voiceAiEnhance}
+            showAiBadge={voiceShowAiBadge}
+            onToggleAutoTranscribe={(next) => {
+              setVoiceAutoTranscribe(next);
+              void persistVoiceTranscriptionPref({ autoTranscribeEnabled: next });
+            }}
+            onToggleAiEnhance={(next) => {
+              setVoiceAiEnhance(next);
+              void persistVoiceTranscriptionPref({ aiEnhanceEnabled: next });
+            }}
+            onToggleShowAiBadge={(next) => {
+              setVoiceShowAiBadge(next);
+              void persistVoiceTranscriptionPref({ showAiBadge: next });
+            }}
+          />
+        </View>
+
         <Text style={[styles.sectionLabel, { color: theme.accent }]}>{t('profile.storageTitle')}</Text>
         <View style={cardWrap}>
           <SettingRow
@@ -654,13 +752,28 @@ export default function SettingsScreen({
               },
               pressed && { opacity: 0.88 },
             ]}
-            onPress={confirmSignOut}
+            onPress={() => setSignOutModalOpen(true)}
             accessibilityRole="button"
             accessibilityLabel={t('settings.signOut')}
           >
             <LogOut size={20} color="#b91c1c" />
             <Text style={styles.signOutText}>{t('settings.signOut')}</Text>
           </Pressable>
+        ) : null}
+
+        {signedIn && onSignOut ? (
+          <SignOutConfirmModal
+            visible={signOutModalOpen}
+            title={t('settings.signOutConfirmTitle')}
+            message={t('settings.signOutConfirmBody')}
+            confirmLabel={t('settings.signOut')}
+            cancelLabel={t('settings.cancel')}
+            busy={signingOut}
+            onCancel={() => {
+              if (!signingOut) setSignOutModalOpen(false);
+            }}
+            onConfirm={() => void runSignOut()}
+          />
         ) : null}
 
         <Text style={[styles.footerNote, { color: theme.textMuted }]}>

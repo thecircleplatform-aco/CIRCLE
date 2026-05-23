@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta httpEquiv="X-UA-Compatible" content="IE=edge" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, shrink-to-fit=no, viewport-fit=cover"
+    />
+    <meta name="theme-color" content="#ffffff" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <script src="/boot-theme.js"></script>
+    <link rel="stylesheet" href="/loading-shell.css" />
+    <title>Circle</title>
+    <style>
+      html,
+      body {
+        overscroll-behavior: none;
+      }
+      /* RN-web: kill halo / faux shadow around chat bubbles */
+      [data-chat-bubble='true'],
+      [data-chat-bubble='true'] > *,
+      [data-chat-bubble='true'] > * > * {
+        box-shadow: none !important;
+        -webkit-box-shadow: none !important;
+        filter: none !important;
+        -webkit-filter: none !important;
+        outline: none !important;
+      }
+      /* RN-web: light text on dark bubbles (nested Text renders as spans) */
+      [data-chat-bubble='true'][data-bubble-theme='dark'][data-bubble-side='incoming'],
+      [data-chat-bubble='true'][data-bubble-theme='dark'][data-bubble-side='incoming'] span {
+        color: #ffffff !important;
+      }
+      [data-chat-bubble='true'][data-bubble-theme='dark'][data-bubble-side='outgoing'],
+      [data-chat-bubble='true'][data-bubble-theme='dark'][data-bubble-side='outgoing'] span {
+        color: #ffffff !important;
+      }
+      /* Pressable + SwipeableMessageBubble wrappers around bubbles */
+      [data-bubble-outer='true'] {
+        background-color: transparent !important;
+        box-shadow: none !important;
+        border: none !important;
+        outline: none !important;
+      }
+      [data-bubble-outer='true'] > div {
+        background-color: transparent !important;
+        box-shadow: none !important;
+        border: none !important;
+        outline: none !important;
+        overflow: visible !important;
+        border-radius: 0 !important;
+      }
+      [data-bubble-outer='true'] > div > div {
+        background-color: transparent !important;
+        box-shadow: none !important;
+        border: none !important;
+        outline: none !important;
+      }
+      [data-agent-comments-bar='true'],
+      [data-agent-comments-bar='true'] * {
+        box-shadow: none !important;
+        -webkit-box-shadow: none !important;
+        filter: none !important;
+        -webkit-filter: none !important;
+        outline: none !important;
+      }
+      /* Web app: prevent GPU layer corruption on Explore / Circle info */
+      [data-mobile-safe-shell='true'],
+      [data-explore-scroll-feed='true'] {
+        isolation: isolate;
+        overflow-x: hidden;
+        max-width: 100%;
+      }
+      [data-explore-scroll-feed='true'] {
+        background-color: inherit;
+      }
+      [data-scroll-rail='true'] img {
+        -webkit-transform: none !important;
+        transform: none !important;
+      }
+      @media (hover: none) and (pointer: coarse) {
+        [data-mobile-safe-shell='true'],
+        [data-explore-scroll-feed='true'] {
+          max-width: 100vw;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div id="circle-web-boot-splash" aria-hidden="true">
+      <div class="circle-web-boot-main">
+        <div class="circle-web-boot-logo-wrap">
+          <img
+            class="circle-web-boot-logo"
+            src="/circle-icon.svg"
+            alt=""
+            width="132"
+            height="132"
+            decoding="async"
+            fetchpriority="high"
+          />
+        </div>
+        <div class="circle-web-boot-name">Circle</div>
+        <div class="circle-web-boot-progress" role="presentation" aria-hidden="true">
+          <div class="circle-web-boot-progress-fill"></div>
+        </div>
+      </div>
+      <div class="circle-web-boot-footer">
+        <div class="circle-web-boot-footer-ver" id="circle-web-boot-version">v2.0.0</div>
+        <div class="circle-web-boot-powered">Powered by ACO</div>
+      </div>
+    </div>
+    <div id="root"></div>
+  </body>
+</html>

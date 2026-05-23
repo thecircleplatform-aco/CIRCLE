@@ -4,6 +4,7 @@ import type { CustomerInfo, PurchasesOffering } from 'react-native-purchases';
 import {
   CIRCLE_PRO_ENTITLEMENT_ID,
   CIRCLE_PRO_PRODUCT_IDS,
+  revenueCatActive,
   revenueCatApiKey,
 } from './revenueCatConfig';
 
@@ -18,6 +19,10 @@ let purchasesRuntime: Promise<{
 
 export function revenueCatSupported(): boolean {
   return Platform.OS === 'ios' || Platform.OS === 'android';
+}
+
+export function revenueCatEnabled(): boolean {
+  return revenueCatSupported() && revenueCatActive();
 }
 
 async function loadRevenueCatRuntime() {
@@ -43,13 +48,13 @@ function readableRcError(e: unknown): string {
 }
 
 export async function configureRevenueCat(appUserId: string | null): Promise<void> {
-  if (!revenueCatSupported()) return;
+  if (!revenueCatEnabled()) return;
   const apiKey = revenueCatApiKey();
   if (!apiKey) throw new Error('RevenueCat API key missing.');
 
   if (!configured) {
     const { Purchases, LOG_LEVEL } = await loadRevenueCatRuntime();
-    Purchases.setLogLevel(__DEV__ ? LOG_LEVEL.DEBUG : LOG_LEVEL.WARN);
+    Purchases.setLogLevel(__DEV__ && Platform.OS === 'ios' ? LOG_LEVEL.DEBUG : LOG_LEVEL.WARN);
     await Purchases.configure({ apiKey, appUserID: appUserId || undefined });
     configured = true;
     configuredUserId = appUserId || null;
@@ -68,7 +73,7 @@ export async function configureRevenueCat(appUserId: string | null): Promise<voi
 }
 
 export async function getRevenueCatCustomerInfo(): Promise<CustomerInfo | null> {
-  if (!revenueCatSupported()) return null;
+  if (!revenueCatEnabled()) return null;
   if (!configured) await configureRevenueCat(null);
   const { Purchases } = await loadRevenueCatRuntime();
   return Purchases.getCustomerInfo();
@@ -80,7 +85,7 @@ export function hasCircleProEntitlement(info: CustomerInfo | null | undefined): 
 }
 
 export async function getCurrentOffering(): Promise<PurchasesOffering | null> {
-  if (!revenueCatSupported()) return null;
+  if (!revenueCatEnabled()) return null;
   if (!configured) await configureRevenueCat(null);
   const { Purchases } = await loadRevenueCatRuntime();
   const offerings = await Purchases.getOfferings();
@@ -90,7 +95,7 @@ export async function getCurrentOffering(): Promise<PurchasesOffering | null> {
 export async function purchaseCircleProProduct(
   productId: keyof typeof CIRCLE_PRO_PRODUCT_IDS
 ): Promise<CustomerInfo | null> {
-  if (!revenueCatSupported()) throw new Error('Subscriptions are only available on iOS and Android.');
+  if (!revenueCatEnabled()) throw new Error('Subscriptions are only available on iOS and Android.');
   const offering = await getCurrentOffering();
   if (!offering) throw new Error('No active RevenueCat offering configured.');
   const targetStoreId = CIRCLE_PRO_PRODUCT_IDS[productId];
@@ -102,14 +107,14 @@ export async function purchaseCircleProProduct(
 }
 
 export async function restoreRevenueCatPurchases(): Promise<CustomerInfo | null> {
-  if (!revenueCatSupported()) throw new Error('Restore is only available on iOS and Android.');
+  if (!revenueCatEnabled()) throw new Error('Restore is only available on iOS and Android.');
   if (!configured) await configureRevenueCat(null);
   const { Purchases } = await loadRevenueCatRuntime();
   return Purchases.restorePurchases();
 }
 
 export async function presentCircleProPaywall(): Promise<'purchased' | 'restored' | 'cancelled' | 'error' | 'not_supported'> {
-  if (!revenueCatSupported()) return 'not_supported';
+  if (!revenueCatEnabled()) return 'not_supported';
   if (!configured) await configureRevenueCat(null);
   const { RevenueCatUI } = await loadRevenueCatRuntime();
   try {
@@ -135,14 +140,14 @@ export async function presentCircleProPaywall(): Promise<'purchased' | 'restored
 }
 
 export async function presentRevenueCatCustomerCenter(): Promise<void> {
-  if (!revenueCatSupported()) throw new Error('Customer Center is only available on iOS and Android.');
+  if (!revenueCatEnabled()) throw new Error('Customer Center is only available on iOS and Android.');
   if (!configured) await configureRevenueCat(null);
   const { RevenueCatUI } = await loadRevenueCatRuntime();
   await RevenueCatUI.presentCustomerCenter();
 }
 
 export function subscribeRevenueCatCustomerInfo(handler: (info: CustomerInfo) => void): () => void {
-  if (!revenueCatSupported()) return () => {};
+  if (!revenueCatEnabled()) return () => {};
   let active = true;
   void loadRevenueCatRuntime().then(({ Purchases }) => {
     if (!active) return;

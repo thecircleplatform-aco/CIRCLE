@@ -3,11 +3,13 @@ import { BackHandler, Platform } from 'react-native';
 
 import LoginScreen from '../screens/LoginScreen';
 import RegisterScreen from '../screens/RegisterScreen';
+import MultiStepRegisterScreen from '../screens/MultiStepRegisterScreen';
 import CompleteLegacyAccountScreen from '../screens/CompleteLegacyAccountScreen';
 import WelcomeOnboardingScreen from '../screens/WelcomeOnboardingScreen';
 import ForgotPasswordScreen from '../screens/ForgotPasswordScreen';
 import type { AuthSuccess } from '../lib/authApi';
-import { resolveAbsoluteCircleMediaUrl } from '../lib/circleApiEnv';
+import { profileMediaUri } from './profile/profileMediaUri';
+import { consumePendingNewAccountRegistration } from '../lib/circleMultiAccount';
 import { loadStoredAuth, setMemoryAccessToken } from '../lib/circleSession';
 import { setAuthSession } from '../hooks/useAuthStore';
 import { shellPathForTab } from '../lib/chatRoute';
@@ -54,7 +56,8 @@ export default function AuthGate({ onAuthenticated }: Props) {
           accessToken: a.accessToken,
           requiresCompletion: a.requiresCompletion,
           needsOnboarding: a.needsOnboarding,
-          avatarUrl: resolveAbsoluteCircleMediaUrl(a.avatarUrl),
+          avatarUrl: profileMediaUri(a.avatarUrl),
+          profileBannerUrl: profileMediaUri(a.profileBannerUrl),
           gender: a.gender,
           country: a.country,
         });
@@ -68,6 +71,11 @@ export default function AuthGate({ onAuthenticated }: Props) {
         }
         setPhase('ready');
         onAuthenticatedRef.current();
+        return;
+      }
+      if (consumePendingNewAccountRegistration()) {
+        pushWeb('/signup');
+        setPhase('register');
         return;
       }
       setPhase('login');
@@ -106,7 +114,7 @@ export default function AuthGate({ onAuthenticated }: Props) {
 
   if (phase === 'register') {
     return (
-      <RegisterScreen
+      <MultiStepRegisterScreen
         onGoSignIn={() => {
           pushWeb('/login');
           setPhase('login');

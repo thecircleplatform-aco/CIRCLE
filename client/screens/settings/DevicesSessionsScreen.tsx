@@ -20,6 +20,7 @@ import QRCode from 'react-native-qrcode-svg';
 import QrLoginEntryPanel from '../../components/auth/QrLoginEntryPanel';
 import { SegmentTabs } from '../../components/SegmentTabs';
 import { useShellTheme } from '../../contexts/ShellThemeContext';
+import { settingsPageBackground } from '../../components/profile/youPageColors';
 import type { AuthSuccess } from '../../lib/authApi';
 import { createQrLoginChallenge } from '../../lib/accountCenterApi';
 import { circleApiBaseUrl } from '../../lib/circleApiEnv';
@@ -283,7 +284,7 @@ export default function DevicesSessionsScreen({
   const qrSaveStripeBg = dark ? 'rgba(52, 211, 153, 0.1)' : '#ecfdf5';
 
   return (
-    <View style={[styles.root, { backgroundColor: theme.bg }]}>
+    <View style={[styles.root, { backgroundColor: settingsPageBackground(mode) }]}>
       <StatusBar style={dark ? 'light' : 'dark'} />
       <View style={[styles.topBar, { backgroundColor: theme.surface, borderBottomColor: theme.border }]}>
         <Pressable

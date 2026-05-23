@@ -3,6 +3,7 @@ import {
   Bell,
   BookOpen,
   ChevronRight,
+  Compass,
   Folder,
   HardDrive,
   Languages,
@@ -10,6 +11,7 @@ import {
   Shield,
   Smartphone,
   Sparkles,
+  Users,
 } from 'lucide-react-native';
 import React from 'react';
 import { Alert, Linking, Platform, Pressable, StyleSheet, Switch, Text, View } from 'react-native';
@@ -17,6 +19,9 @@ import { useAppUiLocale } from '../contexts/AppUiLocaleContext';
 import { CIRCLE_PUBLIC_PRIVACY_POLICY_URL } from '../lib/circlePublicLinks';
 import type { ShellTheme } from '../lib/shellTheme';
 import { CircleAccountStatusSection } from './CircleAccountStatusSection';
+import { SettingsRow } from './ui/SettingsRow';
+import { SettingsSection } from './ui/SettingsSection';
+import { SettingsToggleRow } from './ui/SettingsToggleRow';
 
 const SQUIRCLE = 34;
 const S_RADIUS = 8;
@@ -105,11 +110,15 @@ export type AppPreferenceSectionsProps = {
   /** You tab: open app UI language picker (device default + user override). */
   onOpenAppLanguage?: () => void;
   onPrivacyNavigate: () => void;
+  onSecureChatNavigate?: () => void;
+  onChatAppearanceNavigate?: () => void;
   onNotificationsNavigate: () => void;
   onDevicesNavigate: () => void;
   onAdminContactNavigate?: () => void;
   /** In-app FAQ; when omitted, opens the public marketing site. */
   onFaqNavigate?: () => void;
+  /** Premium Circle Guide (tutorials, gestures, what's new) — separate from FAQ. */
+  onCircleGuideNavigate?: () => void;
   onDataStorageNavigate?: () => void;
   /** When set, opens in-app policy instead of the system browser. */
   onPrivacyPolicyPress?: () => void;
@@ -121,6 +130,10 @@ export type AppPreferenceSectionsProps = {
   circleTrustSessionUserId?: string | null;
   /** You tab: open in-app What’s new (admin blog + release notes). Chat settings: omit to keep legacy alert. */
   onWhatsNewPress?: () => void;
+  /** You tab / settings: open in-app Crew (team members). */
+  onCrewNavigate?: () => void;
+  /** You tab footer: scroll target Y for Circle status block (layout.y in profile scroll). */
+  onStatusSectionLayout?: (y: number) => void;
 };
 
 export function AppPreferenceSections({
@@ -132,16 +145,21 @@ export function AppPreferenceSections({
   onOpenTranslationLanguagePicker,
   onOpenAppLanguage,
   onPrivacyNavigate,
+  onSecureChatNavigate,
+  onChatAppearanceNavigate,
   onNotificationsNavigate,
   onDevicesNavigate,
   onAdminContactNavigate,
   onFaqNavigate,
+  onCircleGuideNavigate,
   onDataStorageNavigate,
   onPrivacyPolicyPress,
   privacyPolicySubtitleOverride,
   circleAccountStatusSeed,
   circleTrustSessionUserId,
   onWhatsNewPress,
+  onCrewNavigate,
+  onStatusSectionLayout,
 }: AppPreferenceSectionsProps) {
   const { t, label: appLangLabel } = useAppUiLocale();
 
@@ -163,32 +181,201 @@ export function AppPreferenceSections({
       ? `${appLangLabel} · ${t('pref.languageHint')}`
       : translationLanguageLabel;
 
+  if (variant === 'profile') {
+    return (
+      <>
+        <View
+          collapsable={false}
+          onLayout={(e) => onStatusSectionLayout?.(e.nativeEvent.layout.y)}
+        />
+        <SettingsSection title="Account">
+          <CircleAccountStatusSection
+            theme={theme}
+            accountSeed={circleAccountStatusSeed}
+            trustSessionUserId={circleTrustSessionUserId}
+          />
+          <SettingsRow
+            icon={<Smartphone size={18} color="#f0fdf4" strokeWidth={2} />}
+            iconBg="#16a34a"
+            title={t('pref.devices')}
+            subtitle={t('pref.devicesP')}
+            isLast
+            onPress={onDevicesNavigate}
+          />
+        </SettingsSection>
+
+        <SettingsSection title="Preferences">
+          <SettingsRow
+            icon={<Languages size={18} color="#f5f3ff" strokeWidth={2} />}
+            iconBg="#7c3aed"
+            title={t('pref.language')}
+            subtitle={langSubtitle}
+            onPress={onLanguage}
+            disabled={!onOpenAppLanguage}
+          />
+          <SettingsToggleRow
+            icon={<BatteryMedium size={18} color="#fff7ed" strokeWidth={2} />}
+            iconBg="#ea580c"
+            title={t('pref.powerSaving')}
+            subtitle={
+              onTogglePowerSaving
+                ? powerSavingEnabled
+                  ? t('pref.powerOn')
+                  : t('pref.powerOff')
+                : t('pref.powerUnavailable')
+            }
+            value={powerSavingEnabled}
+            onValueChange={onTogglePowerSaving ?? (() => {})}
+            disabled={!onTogglePowerSaving}
+          />
+          <SettingsRow
+            icon={<MessageSquare size={18} color="#eff6ff" strokeWidth={2} />}
+            iconBg="#2563eb"
+            title={t('pref.chatSet')}
+            subtitle={t('pref.chatSetSub')}
+            onPress={onChatAppearanceNavigate ?? (() => Alert.alert('Chat settings', 'Open from Settings on web.'))}
+          />
+          <SettingsRow
+            icon={<Shield size={18} color="#ecfdf5" strokeWidth={2} />}
+            iconBg="#059669"
+            title={t('pref.privacy')}
+            subtitle={t('pref.privacySub')}
+            onPress={onPrivacyNavigate}
+          />
+          {onSecureChatNavigate ? (
+            <SettingsRow
+              icon={<Shield size={18} color="#7dd3fc" strokeWidth={2} />}
+              iconBg="#0f172a"
+              title="Secure Chat"
+              subtitle="Lock chats, biometrics, hidden vault, and notification privacy"
+              onPress={onSecureChatNavigate}
+            />
+          ) : null}
+          <SettingsRow
+            icon={<Bell size={18} color="#fff1f2" strokeWidth={2} />}
+            iconBg="#e11d48"
+            title={t('pref.notify')}
+            subtitle={t('pref.notifySub')}
+            onPress={onNotificationsNavigate}
+            isLast
+          />
+        </SettingsSection>
+
+        <SettingsSection title="Data & Storage">
+          <SettingsRow
+            icon={<HardDrive size={18} color="#f0f9ff" strokeWidth={2} />}
+            iconBg="#0284c7"
+            title={t('pref.data')}
+            subtitle={t('pref.dataSub')}
+            onPress={onDataStorageNavigate ?? (() => Alert.alert('Data and storage', 'Open Storage from Settings.'))}
+          />
+          <SettingsRow
+            icon={<Folder size={18} color="#f0f9ff" strokeWidth={2} />}
+            iconBg="#0ea5e9"
+            title={t('pref.folders')}
+            subtitle={t('pref.foldersSub')}
+            isLast
+            onPress={() => Alert.alert('Chat folders', 'Custom folders are on the roadmap.')}
+          />
+        </SettingsSection>
+
+        <SettingsSection title={t('pref.help')}>
+          {onCircleGuideNavigate ? (
+            <SettingsRow
+              icon={<Compass size={18} color="#f0f9ff" strokeWidth={2} />}
+              iconBg="#229ED9"
+              title={t('pref.circleGuide')}
+              subtitle={t('pref.circleGuideSub')}
+              onPress={onCircleGuideNavigate}
+            />
+          ) : null}
+          <SettingsRow
+            icon={<MessageSquare size={18} color="#f0f9ff" strokeWidth={2} />}
+            iconBg="#0ea5e9"
+            title={t('pref.admin')}
+            subtitle={t('pref.adminSub')}
+            onPress={() => {
+              if (onAdminContactNavigate) {
+                onAdminContactNavigate();
+                return;
+              }
+              Alert.alert('Admin contact', 'Open the You tab to start a live chat with Circle support.');
+            }}
+          />
+          <SettingsRow
+            icon={<BookOpen size={18} color="#eff6ff" strokeWidth={2} />}
+            iconBg="#2563eb"
+            title={t('pref.faq')}
+            subtitle={t('pref.faqSub')}
+            onPress={() => {
+              if (onFaqNavigate) {
+                onFaqNavigate();
+                return;
+              }
+              void Linking.openURL('https://circle.app').catch(() =>
+                Alert.alert('FAQ', 'Could not open the browser. Try again on a network connection.')
+              );
+            }}
+          />
+          <SettingsRow
+            icon={<Sparkles size={18} color="#f5f3ff" strokeWidth={2} />}
+            iconBg="#7c3aed"
+            title={t('pref.whats')}
+            subtitle={t('pref.whatsSub')}
+            onPress={
+              onWhatsNewPress
+                ? onWhatsNewPress
+                : () => Alert.alert('What’s new', 'Voice rooms, saved drops, translation, and Circle ID profiles.')
+            }
+          />
+          <SettingsRow
+            icon={<Users size={18} color="#fffbeb" strokeWidth={2} />}
+            iconBg="#d97706"
+            title={t('pref.crew')}
+            subtitle={t('pref.crewSub')}
+            onPress={() => {
+              if (onCrewNavigate) {
+                onCrewNavigate();
+                return;
+              }
+              Alert.alert('Crew', 'Open the You tab to meet the Circle team.');
+            }}
+          />
+          <SettingsRow
+            icon={<Shield size={18} color="#ecfdf5" strokeWidth={2} />}
+            iconBg="#059669"
+            title={t('pref.policy')}
+            subtitle={privacyPolicySubtitleOverride ?? t('pref.policySub')}
+            isLast
+            onPress={() => {
+              if (onPrivacyPolicyPress) {
+                onPrivacyPolicyPress();
+                return;
+              }
+              void Linking.openURL(CIRCLE_PUBLIC_PRIVACY_POLICY_URL).catch(() =>
+                Alert.alert('Privacy', 'Could not open the link. Try again when online.')
+              );
+            }}
+          />
+        </SettingsSection>
+      </>
+    );
+  }
+
   return (
     <>
-      <Text style={[styles.sectionLabel, { color: theme.accent }]}>{t('pref.general')}</Text>
-      <View style={cardWrap}>
-        <PrefRow
-          theme={theme}
-          icon={
-            <Squircle backgroundColor="#7c3aed">
-              <Languages size={18} color="#f5f3ff" strokeWidth={2} />
-            </Squircle>
-          }
+      <SettingsSection title={t('pref.general')}>
+        <SettingsRow
+          icon={<Languages size={18} color="#f5f3ff" strokeWidth={2} />}
+          iconBg="#7c3aed"
           title={t('pref.language')}
           subtitle={langSubtitle}
           onPress={onLanguage}
-          disabled={
-            (variant === 'chat' && !onOpenTranslationLanguagePicker) ||
-            (variant === 'profile' && !onOpenAppLanguage)
-          }
+          disabled={!onOpenTranslationLanguagePicker}
         />
-        <PrefRow
-          theme={theme}
-          icon={
-            <Squircle backgroundColor="#ea580c">
-              <BatteryMedium size={18} color="#fff7ed" strokeWidth={2} />
-            </Squircle>
-          }
+        <SettingsToggleRow
+          icon={<BatteryMedium size={18} color="#fff7ed" strokeWidth={2} />}
+          iconBg="#ea580c"
           title={t('pref.powerSaving')}
           subtitle={
             onTogglePowerSaving
@@ -197,72 +384,64 @@ export function AppPreferenceSections({
                 : t('pref.powerOff')
               : t('pref.powerUnavailable')
           }
+          value={powerSavingEnabled}
+          onValueChange={onTogglePowerSaving ?? (() => {})}
+          disabled={!onTogglePowerSaving}
           isLast
-          right={
-            <Switch
-              value={powerSavingEnabled}
-              onValueChange={onTogglePowerSaving}
-              disabled={!onTogglePowerSaving}
-              thumbColor={powerSavingEnabled ? '#fef3c7' : '#f8fafc'}
-              trackColor={{ false: '#cbd5e1', true: '#ea580c' }}
-            />
-          }
         />
-      </View>
+      </SettingsSection>
 
+      <View
+        collapsable={false}
+        onLayout={(e) => onStatusSectionLayout?.(e.nativeEvent.layout.y)}
+      />
       <CircleAccountStatusSection
         theme={theme}
         accountSeed={circleAccountStatusSeed}
         trustSessionUserId={circleTrustSessionUserId}
       />
 
-      <Text style={[styles.sectionLabel, { color: theme.accent }]}>{t('pref.chatData')}</Text>
-      <View style={cardWrap}>
-        <PrefRow
-          theme={theme}
-          icon={
-            <Squircle backgroundColor="#2563eb">
-              <MessageSquare size={18} color="#eff6ff" strokeWidth={2} />
-            </Squircle>
-          }
+      <SettingsSection title={t('pref.chatData')}>
+        <SettingsRow
+          icon={<MessageSquare size={18} color="#eff6ff" strokeWidth={2} />}
+          iconBg="#2563eb"
           title={t('pref.chatSet')}
           subtitle={t('pref.chatSetSub')}
-          onPress={() =>
-            Alert.alert(
-              'Chat settings',
-              'Use Appearance → Theme for light or dark mode. Chat wallpapers may arrive in a later release.'
-            )
+          onPress={
+            onChatAppearanceNavigate ??
+            (() =>
+              Alert.alert(
+                t('pref.chatSet'),
+                t('settings.appearanceThemeHint')
+              ))
           }
         />
-        <PrefRow
-          theme={theme}
-          icon={
-            <Squircle backgroundColor="#059669">
-              <Shield size={18} color="#ecfdf5" strokeWidth={2} />
-            </Squircle>
-          }
+        <SettingsRow
+          icon={<Shield size={18} color="#ecfdf5" strokeWidth={2} />}
+          iconBg="#059669"
           title={t('pref.privacy')}
           subtitle={t('pref.privacySub')}
           onPress={onPrivacyNavigate}
         />
-        <PrefRow
-          theme={theme}
-          icon={
-            <Squircle backgroundColor="#e11d48">
-              <Bell size={18} color="#fff1f2" strokeWidth={2} />
-            </Squircle>
-          }
+        {onSecureChatNavigate ? (
+          <SettingsRow
+            icon={<Shield size={18} color="#7dd3fc" strokeWidth={2} />}
+            iconBg="#0f172a"
+            title="Secure Chat"
+            subtitle="Lock chats, biometrics, hidden vault, and notification privacy"
+            onPress={onSecureChatNavigate}
+          />
+        ) : null}
+        <SettingsRow
+          icon={<Bell size={18} color="#fff1f2" strokeWidth={2} />}
+          iconBg="#e11d48"
           title={t('pref.notify')}
           subtitle={t('pref.notifySub')}
           onPress={onNotificationsNavigate}
         />
-        <PrefRow
-          theme={theme}
-          icon={
-            <Squircle backgroundColor="#0284c7">
-              <HardDrive size={18} color="#f0f9ff" strokeWidth={2} />
-            </Squircle>
-          }
+        <SettingsRow
+          icon={<HardDrive size={18} color="#f0f9ff" strokeWidth={2} />}
+          iconBg="#0284c7"
           title={t('pref.data')}
           subtitle={t('pref.dataSub')}
           onPress={
@@ -275,42 +454,38 @@ export function AppPreferenceSections({
                   )
           }
         />
-        <PrefRow
-          theme={theme}
-          icon={
-            <Squircle backgroundColor="#0ea5e9">
-              <Folder size={18} color="#f0f9ff" strokeWidth={2} />
-            </Squircle>
-          }
+        <SettingsRow
+          icon={<Folder size={18} color="#f0f9ff" strokeWidth={2} />}
+          iconBg="#0ea5e9"
           title={t('pref.folders')}
           subtitle={t('pref.foldersSub')}
           onPress={() =>
             Alert.alert('Chat folders', 'Circle opens one chat at a time. Custom folders are on the roadmap.')
           }
         />
-        <PrefRow
-          theme={theme}
-          icon={
-            <Squircle backgroundColor="#16a34a">
-              <Smartphone size={18} color="#f0fdf4" strokeWidth={2} />
-            </Squircle>
-          }
+        <SettingsRow
+          icon={<Smartphone size={18} color="#f0fdf4" strokeWidth={2} />}
+          iconBg="#16a34a"
           title={t('pref.devices')}
-          subtitle={variant === 'profile' ? t('pref.devicesP') : t('pref.devicesC')}
+          subtitle={t('pref.devicesC')}
           isLast
           onPress={onDevicesNavigate}
         />
-      </View>
+      </SettingsSection>
 
-      <View style={cardWrap}>
-        <Text style={[styles.helpInCardTitle, { color: theme.accent }]}>{t('pref.help')}</Text>
-        <PrefRow
-          theme={theme}
-          icon={
-            <Squircle backgroundColor="#0ea5e9">
-              <MessageSquare size={18} color="#f0f9ff" strokeWidth={2} />
-            </Squircle>
-          }
+      <SettingsSection title={t('pref.help')}>
+        {onCircleGuideNavigate ? (
+          <SettingsRow
+            icon={<Compass size={18} color="#f0f9ff" strokeWidth={2} />}
+            iconBg="#229ED9"
+            title={t('pref.circleGuide')}
+            subtitle={t('pref.circleGuideSub')}
+            onPress={onCircleGuideNavigate}
+          />
+        ) : null}
+        <SettingsRow
+          icon={<MessageSquare size={18} color="#f0f9ff" strokeWidth={2} />}
+          iconBg="#0ea5e9"
           title={t('pref.admin')}
           subtitle={t('pref.adminSub')}
           onPress={() => {
@@ -321,13 +496,9 @@ export function AppPreferenceSections({
             Alert.alert('Admin contact', 'Open the You tab to start a live chat with Circle support.');
           }}
         />
-        <PrefRow
-          theme={theme}
-          icon={
-            <Squircle backgroundColor="#2563eb">
-              <BookOpen size={18} color="#eff6ff" strokeWidth={2} />
-            </Squircle>
-          }
+        <SettingsRow
+          icon={<BookOpen size={18} color="#eff6ff" strokeWidth={2} />}
+          iconBg="#2563eb"
           title={t('pref.faq')}
           subtitle={t('pref.faqSub')}
           onPress={() => {
@@ -340,13 +511,9 @@ export function AppPreferenceSections({
             );
           }}
         />
-        <PrefRow
-          theme={theme}
-          icon={
-            <Squircle backgroundColor="#7c3aed">
-              <Sparkles size={18} color="#f5f3ff" strokeWidth={2} />
-            </Squircle>
-          }
+        <SettingsRow
+          icon={<Sparkles size={18} color="#f5f3ff" strokeWidth={2} />}
+          iconBg="#7c3aed"
           title={t('pref.whats')}
           subtitle={t('pref.whatsSub')}
           onPress={
@@ -359,13 +526,22 @@ export function AppPreferenceSections({
                   )
           }
         />
-        <PrefRow
-          theme={theme}
-          icon={
-            <Squircle backgroundColor="#059669">
-              <Shield size={18} color="#ecfdf5" strokeWidth={2} />
-            </Squircle>
-          }
+        <SettingsRow
+          icon={<Users size={18} color="#fffbeb" strokeWidth={2} />}
+          iconBg="#d97706"
+          title={t('pref.crew')}
+          subtitle={t('pref.crewSub')}
+          onPress={() => {
+            if (onCrewNavigate) {
+              onCrewNavigate();
+              return;
+            }
+            Alert.alert('Crew', 'Open the You tab to meet the Circle team.');
+          }}
+        />
+        <SettingsRow
+          icon={<Shield size={18} color="#ecfdf5" strokeWidth={2} />}
+          iconBg="#059669"
           title={t('pref.policy')}
           subtitle={privacyPolicySubtitleOverride ?? t('pref.policySub')}
           isLast
@@ -379,7 +555,7 @@ export function AppPreferenceSections({
             );
           }}
         />
-      </View>
+      </SettingsSection>
     </>
   );
 }

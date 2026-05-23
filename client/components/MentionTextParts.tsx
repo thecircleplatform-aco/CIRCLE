@@ -2,7 +2,7 @@ import React, { useMemo } from 'react';
 import { Platform, Text, type StyleProp, type TextStyle } from 'react-native';
 
 import { CHAT_BUBBLE } from '../lib/chatBubbleTheme';
-import { splitMessageTextWithMentions } from '../lib/chatMentionUtils';
+import { splitMessageTextWithMentionsAndCommands } from '../lib/chatMentionUtils';
 import { splitTextForSearchHighlight } from '../lib/splitTextForSearchHighlight';
 
 const WEB_LINK_CURSOR: TextStyle =
@@ -15,6 +15,8 @@ type Props = {
   plainStyle?: StyleProp<TextStyle>;
   /** Fires with the full mention including `@`, e.g. `@Kalana_test`. */
   onMentionPress?: (mentionWithAt: string) => void;
+  /** Fires with `/eddie`, `/ghost`, or `/ghist` — use to prefill the composer. */
+  onAgentCommandPress?: (command: string) => void;
   /** In-chat search: case-insensitive substring highlights inside segments. */
   highlightQuery?: string;
   highlightMatchStyle?: StyleProp<TextStyle>;
@@ -29,10 +31,11 @@ export function MentionTextParts({
   isOutgoing,
   plainStyle,
   onMentionPress,
+  onAgentCommandPress,
   highlightQuery,
   highlightMatchStyle,
 }: Props): React.ReactNode {
-  const segments = useMemo(() => splitMessageTextWithMentions(text), [text]);
+  const segments = useMemo(() => splitMessageTextWithMentionsAndCommands(text), [text]);
   const mentionStyle = useMemo<TextStyle>(
     () => ({
       color: isOutgoing ? CHAT_BUBBLE.mentionLinkOutgoing : CHAT_BUBBLE.mentionLinkIncoming,
@@ -54,16 +57,38 @@ export function MentionTextParts({
   );
   const hl = highlightMatchStyle ?? defaultHl;
 
+  const commandStyle = useMemo<TextStyle>(
+    () => ({
+      color: isOutgoing ? CHAT_BUBBLE.mentionLinkOutgoing : CHAT_BUBBLE.mentionLinkIncoming,
+      fontWeight: '700',
+      ...WEB_LINK_CURSOR,
+    }),
+    [isOutgoing]
+  );
+
   const nodes = segments.flatMap((seg, i) => {
     const isMention = seg.type === 'mention';
-    const base = isMention ? ([plainStyle, mentionStyle] as StyleProp<TextStyle>) : plainStyle;
+    const isCommand = seg.type === 'agentCommand';
+    const base = isMention
+      ? ([plainStyle, mentionStyle] as StyleProp<TextStyle>)
+      : isCommand
+        ? ([plainStyle, commandStyle] as StyleProp<TextStyle>)
+        : plainStyle;
     if (!q) {
       return [
         <Text
           key={`seg-${i}`}
           style={base}
-          accessibilityRole={isMention && onMentionPress ? 'link' : undefined}
-          onPress={isMention && onMentionPress ? () => onMentionPress(seg.value) : undefined}
+          accessibilityRole={
+            (isMention && onMentionPress) || (isCommand && onAgentCommandPress) ? 'link' : undefined
+          }
+          onPress={
+            isMention && onMentionPress
+              ? () => onMentionPress(seg.value)
+              : isCommand && onAgentCommandPress
+                ? () => onAgentCommandPress(seg.value)
+                : undefined
+          }
         >
           {seg.value}
         </Text>,
@@ -75,20 +100,36 @@ export function MentionTextParts({
         <Text
           key={`seg-${i}`}
           style={base}
-          accessibilityRole={isMention && onMentionPress ? 'link' : undefined}
-          onPress={isMention && onMentionPress ? () => onMentionPress(seg.value) : undefined}
+          accessibilityRole={
+            (isMention && onMentionPress) || (isCommand && onAgentCommandPress) ? 'link' : undefined
+          }
+          onPress={
+            isMention && onMentionPress
+              ? () => onMentionPress(seg.value)
+              : isCommand && onAgentCommandPress
+                ? () => onAgentCommandPress(seg.value)
+                : undefined
+          }
         >
           {seg.value}
         </Text>,
       ];
     }
-    if (isMention) {
+    if (isMention || isCommand) {
       return [
         <Text
           key={`seg-${i}`}
           style={base}
-          accessibilityRole={onMentionPress ? 'link' : undefined}
-          onPress={onMentionPress ? () => onMentionPress(seg.value) : undefined}
+          accessibilityRole={
+            (isMention && onMentionPress) || (isCommand && onAgentCommandPress) ? 'link' : undefined
+          }
+          onPress={
+            isMention && onMentionPress
+              ? () => onMentionPress(seg.value)
+              : isCommand && onAgentCommandPress
+                ? () => onAgentCommandPress(seg.value)
+                : undefined
+          }
         >
           {chunks.map((c, j) => (
             <Text key={`m-${j}`} style={c.match ? [base, hl] : base}>

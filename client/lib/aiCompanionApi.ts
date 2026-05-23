@@ -31,6 +31,24 @@ function newStreamRid(): string {
   return `${Date.now()}-${Math.random().toString(36).slice(2, 12)}`;
 }
 
+function humanizeGeminiFailedReason(reason: string): Error {
+  const low = reason.toLowerCase();
+  if (/deepseek|api\.deepseek/.test(low)) {
+    if (/api\s*key|expired|invalid|unauthorized|authentication/.test(low)) {
+      return new Error(
+        'DeepSeek API key on the server is missing or invalid. Set DEEPSEEK_API_KEY in server/.env and restart the API.'
+      );
+    }
+    return new Error(reason.length > 400 ? `${reason.slice(0, 400)}…` : reason);
+  }
+  if (/api\s*key.*expired|expired.*api\s*key/i.test(reason)) {
+    return new Error(
+      'Server text AI uses DeepSeek. Add DEEPSEEK_API_KEY to server/.env (Gemini is only needed for photo AI). Restart the API after saving.'
+    );
+  }
+  return new Error(reason.length > 400 ? `${reason.slice(0, 400)}…` : reason);
+}
+
 function makeSocketAiError(rec: Record<string, unknown>, intent: 'companion' | 'support' | undefined): Error {
   const err = String(rec.error || '');
   const reason = String(rec.reason || '').trim();
@@ -51,7 +69,7 @@ function makeSocketAiError(rec: Record<string, unknown>, intent: 'companion' | '
     return new Error(`AI is not enabled on this server yet. ${hint}`);
   }
   if (err === 'gemini_failed' && reason) {
-    return new Error(reason.length > 400 ? `${reason.slice(0, 400)}…` : reason);
+    return humanizeGeminiFailedReason(reason);
   }
   if (err === 'bad_request') return new Error('Bad request');
   return new Error(reason || err || 'AI stream failed');
@@ -277,7 +295,7 @@ export async function aiCompanionGeminiRequest(input: {
     }
     if (!res.ok && res.status === 429) throw new Error('Too many AI requests — try again shortly.');
     if (!res.ok && errCode === 'gemini_failed' && errReason) {
-      throw new Error(errReason.length > 400 ? `${errReason.slice(0, 400)}…` : errReason);
+      throw humanizeGeminiFailedReason(errReason);
     }
     throw new Error(detail || 'AI request failed');
   }
@@ -318,7 +336,7 @@ function throwFromAiCompanionErrorPayload(
   }
   if (!res.ok && res.status === 429) throw new Error('Too many AI requests — try again shortly.');
   if (!res.ok && errCode === 'gemini_failed' && errReason) {
-    throw new Error(errReason.length > 400 ? `${errReason.slice(0, 400)}…` : errReason);
+    throw humanizeGeminiFailedReason(errReason);
   }
   throw new Error(detail || 'AI request failed');
 }
@@ -342,7 +360,7 @@ function throwFromStreamEvent(rec: Record<string, unknown>, intent: 'companion' 
     throw new Error(`AI is not enabled on this server yet. ${hint}`);
   }
   if (errCode === 'gemini_failed' && errReason) {
-    throw new Error(errReason.length > 400 ? `${errReason.slice(0, 400)}…` : errReason);
+    throw humanizeGeminiFailedReason(errReason);
   }
   if (String(rec.error) === 'bad_request') throw new Error('Bad request');
   throw new Error(errReason || errCode || 'AI stream failed');

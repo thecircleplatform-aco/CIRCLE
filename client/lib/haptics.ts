@@ -35,3 +35,33 @@ export function navSelectionHaptic(): void {
     /* ignore */
   }
 }
+
+/** Success / send / commit — slightly richer than light tap */
+export function uiImpactSuccess(): void {
+  if (Platform.OS === 'web') return;
+  try {
+    void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+  } catch {
+    uiImpactLight();
+  }
+}
+
+/** Warning / destructive confirm */
+export function uiImpactWarning(): void {
+  if (Platform.OS === 'web') return;
+  try {
+    void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
+  } catch {
+    /* ignore */
+  }
+}
+
+/** Long-press menu opened */
+export function uiImpactHeavy(): void {
+  if (Platform.OS === 'web') return;
+  try {
+    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy);
+  } catch {
+    /* ignore */
+  }
+}

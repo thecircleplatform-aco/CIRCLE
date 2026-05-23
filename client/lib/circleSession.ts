@@ -1,5 +1,6 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Crypto from 'expo-crypto';
+import { Platform } from 'react-native';
 
 import { circleApiBaseUrl } from './circleApiEnv';
 
@@ -14,6 +15,7 @@ const STORAGE_VERIFIED = 'circle_email_verified_v1';
 const STORAGE_REQUIRES_COMPLETION = 'circle_requires_completion_v1';
 const STORAGE_NEEDS_ONBOARDING = 'circle_needs_onboarding_v1';
 const STORAGE_AVATAR_URL = 'circle_avatar_url_v1';
+const STORAGE_PROFILE_BANNER_URL = 'circle_profile_banner_url_v1';
 const STORAGE_GENDER = 'circle_gender_v1';
 const STORAGE_COUNTRY = 'circle_country_v1';
 
@@ -40,6 +42,8 @@ export type CircleSession = {
   requiresCompletion?: boolean;
   needsOnboarding?: boolean;
   avatarUrl?: string | null;
+  /** Cached from account center for instant You-tab cover before refetch. */
+  profileBannerUrl?: string | null;
   gender?: 'male' | 'female' | 'other';
   country?: string | null;
 };
@@ -65,6 +69,7 @@ export async function loadStoredAuth(): Promise<{
   requiresCompletion: boolean;
   needsOnboarding: boolean;
   avatarUrl: string | null;
+  profileBannerUrl: string | null;
   gender: 'male' | 'female' | 'other';
   country: string | null;
 }> {
@@ -80,6 +85,7 @@ export async function loadStoredAuth(): Promise<{
     requiresCompletion,
     needsOnboarding,
     avatarUrl,
+    profileBannerUrl,
     gender,
     country,
   ] = await Promise.all([
@@ -94,6 +100,7 @@ export async function loadStoredAuth(): Promise<{
     AsyncStorage.getItem(STORAGE_REQUIRES_COMPLETION),
     AsyncStorage.getItem(STORAGE_NEEDS_ONBOARDING),
     AsyncStorage.getItem(STORAGE_AVATAR_URL),
+    AsyncStorage.getItem(STORAGE_PROFILE_BANNER_URL),
     AsyncStorage.getItem(STORAGE_GENDER),
     AsyncStorage.getItem(STORAGE_COUNTRY),
   ]);
@@ -110,6 +117,7 @@ export async function loadStoredAuth(): Promise<{
     requiresCompletion: requiresCompletion === '1',
     needsOnboarding: needsOnboarding === '1',
     avatarUrl: avatarUrl || null,
+    profileBannerUrl: profileBannerUrl || null,
     gender: gender === 'male' || gender === 'female' ? gender : 'other',
     country: country?.trim() || null,
   };
@@ -127,6 +135,7 @@ export async function saveAuthBundle(s: {
   requiresCompletion?: boolean;
   needsOnboarding?: boolean;
   avatarUrl?: string | null;
+  profileBannerUrl?: string | null;
   gender?: 'male' | 'female' | 'other';
   country?: string | null;
 }) {
@@ -142,10 +151,32 @@ export async function saveAuthBundle(s: {
     [STORAGE_REQUIRES_COMPLETION, s.requiresCompletion ? '1' : '0'],
     [STORAGE_NEEDS_ONBOARDING, s.needsOnboarding ? '1' : '0'],
     [STORAGE_AVATAR_URL, s.avatarUrl ?? ''],
+    [STORAGE_PROFILE_BANNER_URL, s.profileBannerUrl ?? ''],
     [STORAGE_GENDER, s.gender ?? 'other'],
     [STORAGE_COUNTRY, s.country?.trim() ? s.country.trim().slice(0, 96) : ''],
   ]);
   memoryAccessToken = s.accessToken;
+  try {
+    const { upsertSavedAccount } = await import('./circleMultiAccount');
+    await upsertSavedAccount({
+      userId: s.userId,
+      displayName: s.displayName,
+      chatId: s.chatId,
+      accessToken: s.accessToken,
+      refreshToken: s.refreshToken,
+      circleId: s.circleId ?? null,
+      email: s.email ?? null,
+      isVerified: s.isVerified,
+      requiresCompletion: s.requiresCompletion,
+      needsOnboarding: s.needsOnboarding,
+      avatarUrl: s.avatarUrl ?? null,
+      profileBannerUrl: s.profileBannerUrl ?? null,
+      gender: s.gender,
+      country: s.country ?? null,
+    });
+  } catch {
+    /* multi-account index is best-effort */
+  }
 }
 
 /** Proactive access-token refresh so Cloudflare voice Worker (15m access JWT) still accepts Bearer tokens. */
@@ -284,23 +315,38 @@ export async function refreshAccessTokenForced(): Promise<boolean> {
   }
 }
 
+const AUTH_STORAGE_KEYS = [
+  STORAGE_USER,
+  STORAGE_NAME,
+  STORAGE_CHAT,
+  STORAGE_ACCESS,
+  STORAGE_REFRESH,
+  STORAGE_CIRCLE_ID,
+  STORAGE_EMAIL,
+  STORAGE_VERIFIED,
+  STORAGE_REQUIRES_COMPLETION,
+  STORAGE_NEEDS_ONBOARDING,
+  STORAGE_AVATAR_URL,
+  STORAGE_GENDER,
+  STORAGE_COUNTRY,
+] as const;
+
+/** Web: clear localStorage synchronously so AuthGate cannot read stale tokens on the next paint. */
+function clearAuthStorageSyncWeb() {
+  if (Platform.OS !== 'web' || typeof localStorage === 'undefined') return;
+  for (const key of AUTH_STORAGE_KEYS) {
+    try {
+      localStorage.removeItem(key);
+    } catch {
+      /* */
+    }
+  }
+}
+
 export async function clearAuthBundle() {
   memoryAccessToken = null;
-  await AsyncStorage.multiRemove([
-    STORAGE_USER,
-    STORAGE_NAME,
-    STORAGE_CHAT,
-    STORAGE_ACCESS,
-    STORAGE_REFRESH,
-    STORAGE_CIRCLE_ID,
-    STORAGE_EMAIL,
-    STORAGE_VERIFIED,
-    STORAGE_REQUIRES_COMPLETION,
-    STORAGE_NEEDS_ONBOARDING,
-    STORAGE_AVATAR_URL,
-    STORAGE_GENDER,
-    STORAGE_COUNTRY,
-  ]);
+  clearAuthStorageSyncWeb();
+  await AsyncStorage.multiRemove([...AUTH_STORAGE_KEYS]);
 }
 
 export async function ensureSession(displayName?: string): Promise<CircleSession> {

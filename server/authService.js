@@ -263,6 +263,25 @@ async function login({ emailOrCircleId, password }) {
     throw e;
   }
 
+  const deletedAt = readAccountDeletedAt(row);
+  if (deletedAt) {
+    if (await purgeUserIfDeletionExpired(row.id, deletedAt)) {
+      const e = new Error('BAD_CREDENTIALS');
+      e.code = 'BAD_CREDENTIALS';
+      throw e;
+    }
+    return {
+      ok: true,
+      pendingDeletion: true,
+      userId: row.id,
+      circleId: row.circle_id || null,
+      displayName: row.display_name,
+      email: row.email || null,
+      deletedAt,
+      restoreUntil: deletedAt + ACCOUNT_DELETION_GRACE_MS,
+    };
+  }
+
   return await buildAuthBundleForUser(row.id);
 }
 
@@ -303,9 +322,14 @@ async function refresh(refreshToken) {
   const accessToken = signAccess(userId);
 
   const u = await one(
-    'SELECT display_name, email, circle_id, is_verified, account_status, profile_completed, onboarding_completed, avatar_url, gender, country FROM users WHERE id = ?',
+    'SELECT display_name, email, circle_id, is_verified, account_status, profile_completed, onboarding_completed, avatar_url, gender, country, account_deleted_at FROM users WHERE id = ?',
     [userId]
   );
+  if (u && readAccountDeletedAt(u)) {
+    const e = new Error('ACCOUNT_PENDING_DELETION');
+    e.code = 'ACCOUNT_PENDING_DELETION';
+    throw e;
+  }
   const chatRow = await one(
     'SELECT chat_id FROM chat_members WHERE user_id = ? ORDER BY joined_at DESC LIMIT 1',
     [userId]
@@ -511,6 +535,12 @@ function buildSecurityScanNote(snap) {
   } else {
     parts.push('Posting limits are in the normal tier.');
   }
+  const nGhost = Number(snap.ghostLanguageRemovals || 0);
+  if (nGhost > 0) {
+    parts.push(
+      `${nGhost} message(s) were removed by Ghost for language that breaks circle rules (profanity, slurs, or racism).`
+    );
+  }
   return parts.join(' ');
 }
 
@@ -546,20 +576,34 @@ async function computeAccountTrustSnapshot(userId) {
       WHERE target_type = 'user' AND target_id = ? AND status = 'pending'`,
     [uid]
   );
+  const ghostLanguageRemovals = await one(
+    `SELECT COUNT(*) AS c
+       FROM moderation_reports mr
+       INNER JOIN messages m ON m.id = mr.target_id
+      WHERE mr.target_type = 'message'
+        AND mr.reason = 'ghost_auto_profanity'
+        AND m.sender_id = ?`,
+    [uid]
+  );
   const nBlockedBy = Number(blockedBy?.c || 0);
   const nIBlocked = Number(iBlocked?.c || 0);
   const nPending = Number(pendingReports?.c || 0);
+  const nGhostRemovals = Number(ghostLanguageRemovals?.c || 0);
   const mutedUntil = Number(row.posting_muted_until || 0);
   const postingMuted = mutedUntil > Date.now();
 
   let health = 94;
   health -= Math.min(36, nBlockedBy * 6);
   health -= Math.min(18, nPending * 6);
+  health -= Math.min(28, nGhostRemovals * 9);
   if (postingMuted) health -= 22;
   health -= Math.min(12, nIBlocked * 2);
-  health = Math.round(Math.max(38, Math.min(98, health)));
+  health = Math.round(Math.max(32, Math.min(98, health)));
   const attention = 100 - health;
-  const shadowRisk = Math.min(28, nBlockedBy * 4 + nPending * 5 + (postingMuted ? 10 : 0));
+  const shadowRisk = Math.min(
+    32,
+    nBlockedBy * 4 + nPending * 5 + nGhostRemovals * 6 + (postingMuted ? 10 : 0)
+  );
 
   const scanAt = Number(row.profile_security_scan_at || 0);
   const scanNoteRaw = typeof row.profile_security_scan_note === 'string' ? row.profile_security_scan_note.trim() : '';
@@ -568,6 +612,7 @@ async function computeAccountTrustSnapshot(userId) {
     blockedByCount: nBlockedBy,
     iBlockedCount: nIBlocked,
     pendingModerationReports: nPending,
+    ghostLanguageRemovals: nGhostRemovals,
     postingMuted,
     healthPercent: health,
     attentionPercent: attention,
@@ -991,8 +1036,75 @@ async function redeemQrLoginChallenge(challengeId) {
   return bundle;
 }
 
+const ACCOUNT_DELETION_GRACE_MS = 30 * 24 * 60 * 60 * 1000;
+
+function readAccountDeletedAt(row) {
+  if (!row) return null;
+  const n = Number(row.account_deleted_at);
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
+
+async function purgeUserIfDeletionExpired(userId, deletedAt) {
+  if (Date.now() - deletedAt >= ACCOUNT_DELETION_GRACE_MS) {
+    await q('DELETE FROM users WHERE id = ?', [userId]);
+    return true;
+  }
+  return false;
+}
+
 async function deleteAccount(userId) {
-  await q('DELETE FROM users WHERE id = ?', [userId]);
+  const now = Date.now();
+  await q('DELETE FROM refresh_tokens WHERE user_id = ?', [userId]);
+  await q(
+    `UPDATE users SET account_deleted_at = ?, account_status = 'pending_deletion' WHERE id = ?`,
+    [now, userId]
+  );
+}
+
+async function restoreDeletedAccount({ emailOrCircleId, password }) {
+  const raw = String(emailOrCircleId || '').trim();
+  if (!raw || typeof password !== 'string' || password.length < 1) {
+    const e = new Error('BAD_CREDENTIALS');
+    e.code = 'BAD_CREDENTIALS';
+    throw e;
+  }
+
+  let row = null;
+  if (raw.includes('@')) {
+    row = await one('SELECT * FROM users WHERE email = ?', [raw.toLowerCase()]);
+  } else {
+    const idPart = raw.toUpperCase().replace(/\s+/g, '');
+    row = await one('SELECT * FROM users WHERE circle_id = ?', [idPart]);
+  }
+
+  if (!row || !row.password_hash) {
+    const e = new Error('BAD_CREDENTIALS');
+    e.code = 'BAD_CREDENTIALS';
+    throw e;
+  }
+  if (!bcrypt.compareSync(password, row.password_hash)) {
+    const e = new Error('BAD_CREDENTIALS');
+    e.code = 'BAD_CREDENTIALS';
+    throw e;
+  }
+
+  const deletedAt = readAccountDeletedAt(row);
+  if (!deletedAt) {
+    const e = new Error('NOT_PENDING_DELETION');
+    e.code = 'NOT_PENDING_DELETION';
+    throw e;
+  }
+  if (await purgeUserIfDeletionExpired(row.id, deletedAt)) {
+    const e = new Error('DELETION_EXPIRED');
+    e.code = 'DELETION_EXPIRED';
+    throw e;
+  }
+
+  await q(
+    `UPDATE users SET account_deleted_at = NULL, account_status = 'active' WHERE id = ?`,
+    [row.id]
+  );
+  return await buildAuthBundleForUser(row.id);
 }
 
 async function verifyEmail(token) {
@@ -1181,6 +1293,7 @@ module.exports = {
   createQrLoginChallenge,
   redeemQrLoginChallenge,
   deleteAccount,
+  restoreDeletedAccount,
   signAccess,
   hashRefreshToken,
   publicBaseUrl,

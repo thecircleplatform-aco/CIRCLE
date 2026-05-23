@@ -41,14 +41,18 @@ export default function ForgotPasswordScreen({ onBack, initialToken }: Props) {
   const [error, setError] = useState<string | null>(null);
 
   const cardVisible = useSharedValue(0);
+  const cardTranslateY = useSharedValue(16);
 
   useEffect(() => {
+    cardVisible.value = 0;
+    cardTranslateY.value = 16;
     cardVisible.value = withTiming(1, { duration: motionMs.enter, easing: motionEaseOut });
-  }, [cardVisible, step]);
+    cardTranslateY.value = withSpring(0, motionSpringCard);
+  }, [cardVisible, cardTranslateY, step]);
 
   const cardAnim = useAnimatedStyle(() => ({
     opacity: cardVisible.value,
-    transform: [{ translateY: withSpring(cardVisible.value ? 0 : 16, motionSpringCard) }],
+    transform: [{ translateY: cardTranslateY.value }],
   }));
 
   const submitRequest = useCallback(async () => {

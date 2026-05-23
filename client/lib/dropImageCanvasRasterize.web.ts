@@ -1,4 +1,5 @@
 import type { ImageStudioEdits, PaintStroke } from './dropImageStudioTypes';
+import { toneAdjustmentsFilter } from './dropImageStudioTypes';
 import { exportDropImageWithEdits } from './dropImageEditExport.web';
 
 function loadHtmlImage(src: string): Promise<HTMLImageElement> {
@@ -12,8 +13,7 @@ function loadHtmlImage(src: string): Promise<HTMLImageElement> {
 }
 
 function toneFilter(tone: ImageStudioEdits['tone']): string {
-  const { brightness, contrast, saturation } = tone;
-  return `brightness(${100 + brightness}%) contrast(${100 + contrast}%) saturate(${100 + saturation}%)`;
+  return toneAdjustmentsFilter(tone);
 }
 
 function drawStroke(ctx: CanvasRenderingContext2D, stroke: PaintStroke, sx: number, sy: number) {

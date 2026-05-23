@@ -29,4 +29,6 @@ if (-not $flyAuthOk) {
   exit 1
 }
 
-fly deploy --ha=false
+$extra = @()
+if ($env:FLY_DEPLOY_LOCAL -eq '1') { $extra += '--local-only' }
+fly deploy --ha=false @extra

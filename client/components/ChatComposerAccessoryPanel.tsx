@@ -31,6 +31,7 @@ import {
   Zap,
 } from 'lucide-react-native';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { EDDIE_MASCOT_IMAGE } from '../lib/eddieBrand';
 import {
   ActivityIndicator,
   Alert,
@@ -469,7 +470,7 @@ export function ChatComposerAccessoryPanel({
     () =>
       [
         { key: 'emoji' as const, tab: 'emoji' as const, label: 'Emoji', Icon: Smile },
-        { key: 'eddie' as const, tab: 'eddie' as const, label: 'Eddie', Icon: Sparkles },
+        { key: 'eddie' as const, tab: 'eddie' as const, label: 'Eddie', Icon: null },
         { key: 'stickers' as const, tab: 'stickers' as const, label: 'Stickers', Icon: Sticker },
         { key: 'search' as const, tab: null, label: 'Search', Icon: Search },
         { key: 'done' as const, tab: null, label: 'Done', Icon: X },
@@ -998,7 +999,16 @@ export function ChatComposerAccessoryPanel({
                   pressed && { opacity: 0.75 },
                 ]}
               >
-                <Icon size={17} color={active ? palette.text : palette.muted} strokeWidth={2.2} />
+                {item.key === 'eddie' ? (
+                  <Image
+                    source={EDDIE_MASCOT_IMAGE}
+                    style={styles.eddieNavMascot}
+                    contentFit="contain"
+                    accessibilityLabel="Eddie"
+                  />
+                ) : Icon ? (
+                  <Icon size={17} color={active ? palette.text : palette.muted} strokeWidth={2.2} />
+                ) : null}
                 <Text
                   style={[styles.bottomNavLabel, { color: active ? palette.text : palette.tabInactive }]}
                   numberOfLines={1}
@@ -1140,6 +1150,10 @@ const styles = StyleSheet.create({
     gap: 3,
     borderRadius: 7,
     marginHorizontal: 1,
+  },
+  eddieNavMascot: {
+    width: 17,
+    height: 17,
   },
   bottomNavLabel: {
     fontSize: 9,

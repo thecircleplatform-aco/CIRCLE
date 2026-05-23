@@ -23,6 +23,8 @@ type Props = {
   metaIncomingColor: string;
   metaOutgoingColor: string;
   onMentionPress?: (mentionWithAt: string) => void;
+  /** Tap `/eddie` or `/ghost` in a bubble to prefill the composer. */
+  onAgentCommandPress?: (command: string) => void;
   /** Lowercased or raw query; MentionTextParts trims for matching. */
   highlightQuery?: string;
 };
@@ -37,6 +39,7 @@ function MessageBubbleInner({
   metaIncomingColor,
   metaOutgoingColor,
   onMentionPress,
+  onAgentCommandPress,
   highlightQuery,
 }: Props) {
   const normalized = normalizePlainMessageBody(text);
@@ -63,6 +66,7 @@ function MessageBubbleInner({
                 text={part.text || ''}
                 isOutgoing={isOutgoing}
                 onMentionPress={onMentionPress}
+                onAgentCommandPress={onAgentCommandPress}
                 highlightQuery={highlightQuery}
               />
             </Text>
@@ -90,8 +94,8 @@ export const MessageBubble = memo(MessageBubbleInner);
 
 const styles = StyleSheet.create({
   body: {
-    fontSize: 14,
-    lineHeight: 20,
+    fontSize: 16,
+    lineHeight: 22,
     maxWidth: '100%',
     flexShrink: 1,
   },
@@ -106,9 +110,10 @@ const styles = StyleSheet.create({
   strike: { textDecorationLine: 'line-through' },
   mono: { fontFamily: 'monospace' },
   meta: {
-    fontSize: 11,
+    fontSize: 10,
     fontWeight: '500',
     fontVariant: ['tabular-nums'],
-    letterSpacing: 0.08,
+    letterSpacing: 0.04,
+    opacity: 0.72,
   },
 });

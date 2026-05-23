@@ -1,15 +1,26 @@
 import { StatusBar } from 'expo-status-bar';
 import * as Haptics from 'expo-haptics';
-import { Briefcase, Home, LayoutGrid, Shirt, Smartphone, Users, Zap, type LucideIcon } from 'lucide-react-native';
+import {
+  Briefcase,
+  Home,
+  LayoutGrid,
+  Shirt,
+  SlidersHorizontal,
+  Smartphone,
+  Sparkles,
+  Users,
+  Zap,
+  type LucideIcon,
+} from 'lucide-react-native';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Alert,
   Platform,
   Pressable,
   RefreshControl,
   ScrollView,
   StyleSheet,
-  Switch,
   Text,
   useWindowDimensions,
   View,
@@ -17,23 +28,58 @@ import {
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import CircleMartDepartmentsModal from '../components/circleMart/CircleMartDepartmentsModal';
+import { circleInfoPreviewFromDiscover, prefetchCircleContext } from '../lib/circleInfoPreview';
 import MartProductTile from '../components/circleMart/MartProductTile';
+import { DiscoverPersonList } from '../components/explore/DiscoverPersonCard';
+import DiscoverPersonCardSwipeable from '../components/explore/DiscoverPersonCardSwipeable';
+import DiscoverUserActiveStrip from '../components/explore/DiscoverUserActiveStrip';
+import DiscoverUsersFilterSheet from '../components/explore/DiscoverUsersFilterSheet';
+import { SegmentTabs } from '../components/SegmentTabs';
 import { SearchHeader } from '../components/SearchHeader';
 import { AppListStateBlock } from '../components/ui/AppListStateBlock';
+import { UserProfileModal } from '../components/UserProfileModal';
 import { CircleLiveProvider, useCircleLiveSyncDiscoverIds } from '../contexts/CircleLiveContext';
 import { useAppUiLocale } from '../contexts/AppUiLocaleContext';
 import { useShellTheme } from '../contexts/ShellThemeContext';
+import { shellScrollPaddingBottom } from '../lib/shellLayout';
+import { useDiscoverUsersFilters } from '../hooks/useDiscoverUsersFilters';
+import { useDiscoverUserRowActions } from '../hooks/useDiscoverUserRowActions';
 import { type MartDeptId } from '../lib/circleMartCatalog';
-import { discoverCirclesApi, discoverUsersForDmApi, joinCircleApi, type DiscoverCircle, type DiscoverableDmUser } from '../lib/circleSpacesApi';
+import {
+  discoverPublicPrivateCirclesApi,
+  joinPublicPrivateCircleApi,
+  privateCircleRouteId,
+} from '../lib/community/privateCirclesApi';
+import type { PrivateCircleSummary } from '../lib/community/types';
+import {
+  discoverCirclesApi,
+  discoverUsersForDmApi,
+  joinCircleApi,
+  type DiscoverCircle,
+  type DiscoverableDmUser,
+  type PublicUserProfile,
+} from '../lib/circleSpacesApi';
 import { ensureSession } from '../lib/circleSession';
+import {
+  discoverUserToPublicProfilePreview,
+  prefetchUserPublicProfile,
+} from '../lib/discoverProfilePreview';
+import { pickDiscoverBestMatchUsers } from '../lib/discoverBestMatch';
+import { isUserOnTime } from '../lib/exploreOnTime';
 
 type Props = {
-  darkMode?: boolean;
   webPathname?: string;
+  initialExploreMode?: ExploreMode;
+  onExploreModeChange?: (mode: ExploreMode) => void;
   onOpenCircle: (circleId: string) => void;
-  onOpenCircleInfo?: (circleSlug: string) => void;
+  onOpenCircleInfo?: (circleSlug: string, preview?: import('../lib/circleInfoPreview').CircleInfoPreview) => void;
   onOpenCreatorStudio?: () => void;
+  onOpenUserProfile?: (userId: string) => void;
+  onOpenDirectMessage?: (peerUserId: string) => void;
 };
+
+type ExploreMode = 'circles' | 'people';
+const BEST_MATCH_RAIL_MAX = 12;
 
 const FETCH_LIMIT = 50;
 const DEBOUNCE_MS = 360;
@@ -77,18 +123,32 @@ type SectionHeadingProps = {
   onAction?: () => void;
   textColor: string;
   accentColor: string;
+  accentFg: string;
+  segmentTrackBg: string;
   showSegmentedControl?: boolean;
   segmentedControlOptions?: string[];
   onSegmentedControlChange?: (selectedIndex: number) => void;
   selectedSegmentedControlIndex?: number;
 };
 
-function MartExploreSectionHeading({ title, actionLabel, onAction, textColor, accentColor, showSegmentedControl, segmentedControlOptions, onSegmentedControlChange, selectedSegmentedControlIndex }: SectionHeadingProps) {
+function MartExploreSectionHeading({
+  title,
+  actionLabel,
+  onAction,
+  textColor,
+  accentColor,
+  accentFg,
+  segmentTrackBg,
+  showSegmentedControl,
+  segmentedControlOptions,
+  onSegmentedControlChange,
+  selectedSegmentedControlIndex,
+}: SectionHeadingProps) {
   return (
     <View style={styles.sectionHeadRow}>
       <Text style={[styles.sectionHeadTitle, { color: textColor }]}>{title}</Text>
       {segmentedControlOptions && (
-        <View style={styles.segmentedControl}>
+        <View style={[styles.segmentedControl, { backgroundColor: segmentTrackBg }]}>
           {segmentedControlOptions.map((option, index) => (
             <Pressable
               key={index}
@@ -102,7 +162,7 @@ function MartExploreSectionHeading({ title, actionLabel, onAction, textColor, ac
             >
               <Text style={[
                 styles.segmentedControlItemText,
-                { color: selectedSegmentedControlIndex === index ? '#ffffff' : textColor }
+                { color: selectedSegmentedControlIndex === index ? accentFg : textColor }
               ]}>
                 {option}
               </Text>
@@ -142,71 +202,75 @@ function circleMatchesDept(circle: DiscoverCircle, dept: MartDeptId): boolean {
   return true;
 }
 
-function DiscoverSkeletonCard({ darkMode }: { darkMode: boolean }) {
-  return (
-    <View style={[styles.skeletonCard, darkMode && styles.skeletonCardDark]}>
-      <View style={[styles.skeletonCover, darkMode && styles.skeletonCoverDark]} />
-      <View style={styles.skeletonContent}>
-        <View>
-          <View style={[styles.skeletonTitle, darkMode && styles.skeletonLineDark]} />
-          <View style={[styles.skeletonSub, darkMode && styles.skeletonLineMuted]} />
-        </View>
-        <View style={styles.skeletonBottom}>
-          <View style={[styles.skeletonMeta, darkMode && styles.skeletonLineMuted]} />
-          <View style={[styles.skeletonBtn, darkMode && styles.skeletonBtnDark]} />
-        </View>
-      </View>
-    </View>
-  );
+function privateCommunityMatchesDept(community: PrivateCircleSummary, dept: MartDeptId): boolean {
+  if (dept === 'all' || dept === 'spaces') return true;
+  const hay = `${community.title} ${community.description || ''} ${community.category || ''}`.toLowerCase();
+  if (dept === 'flash') {
+    return /(trend|trending|hot|live|active|daily|today|popular|news)/.test(hay);
+  }
+  if (dept === 'gadgets') {
+    return /(tech|ai|code|coding|dev|developer|gadget|crypto|web3|startup)/.test(hay);
+  }
+  if (dept === 'fashion') {
+    return /(fashion|style|beauty|design|creative|art|dance|music|lifestyle)/.test(hay);
+  }
+  if (dept === 'home') {
+    return /(home|local|family|friends|community|city|school|study|neighborhood)/.test(hay);
+  }
+  return true;
 }
 
-function UserTile({ user, darkMode, theme }: { user: DiscoverableDmUser; darkMode: boolean; theme: any }) {
+function DiscoverSkeletonCard({
+  borderColor,
+  cardBg,
+  coverBg,
+  lineBg,
+  lineMutedBg,
+  btnBg,
+}: {
+  borderColor: string;
+  cardBg: string;
+  coverBg: string;
+  lineBg: string;
+  lineMutedBg: string;
+  btnBg: string;
+}) {
   return (
-    <View style={[styles.userTile, darkMode && styles.userTileDark]}>
-      <View style={styles.userAvatarContainer}>
-        {user.avatarUrl ? (
-          <View style={[styles.userAvatar, { backgroundColor: theme.surface }]}>
-            <Text style={styles.userAvatarText}>{user.displayName.charAt(0).toUpperCase()}</Text>
-          </View>
-        ) : (
-          <View style={[styles.userAvatar, { backgroundColor: theme.accent }]}>
-            <Text style={styles.userAvatarText}>{user.displayName.charAt(0).toUpperCase()}</Text>
-          </View>
-        )}
-      </View>
-      <View style={styles.userInfo}>
-        <Text style={[styles.userName, { color: theme.text }]} numberOfLines={1}>{user.displayName}</Text>
-        {user.bio ? <Text style={[styles.userBio, { color: theme.textMuted }]} numberOfLines={2}>{user.bio}</Text> : null}
-        {user.interests && user.interests.length > 0 ? (
-          <View style={styles.userInterests}>
-            {user.interests.slice(0, 3).map((interest, idx) => (
-              <View key={idx} style={[styles.interestTag, { backgroundColor: theme.accentSoft }]}>
-                <Text style={[styles.interestTagText, { color: theme.accent }]}>{interest}</Text>
-              </View>
-            ))}
-          </View>
-        ) : null}
+    <View style={[styles.skeletonCard, { borderColor, backgroundColor: cardBg }]}>
+      <View style={[styles.skeletonCover, { backgroundColor: coverBg }]} />
+      <View style={styles.skeletonContent}>
+        <View>
+          <View style={[styles.skeletonTitle, { backgroundColor: lineBg }]} />
+          <View style={[styles.skeletonSub, { backgroundColor: lineMutedBg }]} />
+        </View>
+        <View style={styles.skeletonBottom}>
+          <View style={[styles.skeletonMeta, { backgroundColor: lineMutedBg }]} />
+          <View style={[styles.skeletonBtn, { backgroundColor: btnBg }]} />
+        </View>
       </View>
     </View>
   );
 }
 
 function DiscoverCirclesScreenInner({
-  darkMode = false,
+  initialExploreMode = 'circles',
+  onExploreModeChange,
   onOpenCircle,
   onOpenCircleInfo,
   onOpenCreatorStudio,
+  onOpenUserProfile,
+  onOpenDirectMessage,
 }: Props) {
   const { t } = useAppUiLocale();
   const { theme } = useShellTheme();
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
-  const exploreTitle = t('nav.explore');
 
   const listMaxWidth = Math.min(960, width);
 
   const [userId, setUserId] = useState<string | null>(null);
   const [items, setItems] = useState<DiscoverCircle[]>([]);
+  const [publicCommunities, setPublicCommunities] = useState<PrivateCircleSummary[]>([]);
   const [users, setUsers] = useState<DiscoverableDmUser[]>([]);
   const [searchInput, setSearchInput] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
@@ -216,9 +280,33 @@ function DiscoverCirclesScreenInner({
   const [joiningId, setJoiningId] = useState<string | null>(null);
   const [dept, setDept] = useState<MartDeptId>('all');
   const [deptModalOpen, setDeptModalOpen] = useState(false);
-  const [selectedSegment, setSelectedSegment] = useState(0); // 0 = Circles, 1 = Users
+  const [exploreMode, setExploreMode] = useState<ExploreMode>(initialExploreMode);
+  const onExploreMode = useCallback(
+    (mode: ExploreMode) => {
+      setExploreMode(mode);
+      onExploreModeChange?.(mode);
+    },
+    [onExploreModeChange]
+  );
+  const exploreTitle = t('nav.explore');
+  const [usersLoading, setUsersLoading] = useState(false);
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const [profileUserId, setProfileUserId] = useState<string | null>(null);
+  const [profilePreview, setProfilePreview] = useState<PublicUserProfile | null>(null);
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
+  const userFilters = useDiscoverUsersFilters(userId);
+  const rowActions = useDiscoverUserRowActions({
+    userId,
+    onOpenedDm: (peerUserId) => {
+      if (onOpenDirectMessage) {
+        onOpenDirectMessage(peerUserId);
+        return;
+      }
+      onOpenCircle(`dm:${peerUserId}`);
+    },
+    onUsersPatch: setUsers,
+  });
   const discoverCircleIds = useMemo(() => items.map((c) => c.circleId), [items]);
   useCircleLiveSyncDiscoverIds(discoverCircleIds);
 
@@ -235,26 +323,46 @@ function DiscoverCirclesScreenInner({
   const load = useCallback(async () => {
     const s = await ensureSession();
     setUserId(s.userId);
-    const rows = await discoverCirclesApi(s.userId, {
-      limit: FETCH_LIMIT,
-      search: debouncedSearch || undefined,
-    });
-    setItems(rows);
-    
-    // Load users
     try {
-      const userRows = await discoverUsersForDmApi(s.userId, {
-        limit: FETCH_LIMIT,
-        search: debouncedSearch || undefined,
-      });
-      setUsers(userRows);
+      const [rows, discoveredPublic] = await Promise.all([
+        discoverCirclesApi(s.userId, {
+          limit: FETCH_LIMIT,
+          search: debouncedSearch || undefined,
+        }),
+        discoverPublicPrivateCirclesApi(s.userId, {
+          limit: FETCH_LIMIT,
+          search: debouncedSearch || undefined,
+        }),
+      ]);
+      setItems(rows);
+      setPublicCommunities(discoveredPublic);
     } catch (e) {
-      // If users API fails, just set empty array
-      setUsers([]);
+      if (__DEV__) console.warn('[DiscoverCirclesScreen.load]', e);
+      setItems([]);
+      setPublicCommunities([]);
     }
-    
     return s.userId;
   }, [debouncedSearch]);
+
+  const loadUsers = useCallback(async () => {
+    if (!userId) return;
+    setUsersLoading(true);
+    try {
+      const q = userFilters.apiQuery;
+      const userRows = await discoverUsersForDmApi(userId, {
+        limit: FETCH_LIMIT,
+        search: debouncedSearch || undefined,
+        country: q.country || undefined,
+        gender: q.gender || undefined,
+        language: q.language || undefined,
+      });
+      setUsers(userRows);
+    } catch {
+      setUsers([]);
+    } finally {
+      setUsersLoading(false);
+    }
+  }, [debouncedSearch, userFilters.apiQuery, userId]);
 
   useEffect(() => {
     let alive = true;
@@ -274,17 +382,29 @@ function DiscoverCirclesScreenInner({
     };
   }, [load]);
 
+  useEffect(() => {
+    if (!userId || exploreMode === 'circles') return;
+    void loadUsers();
+  }, [userId, exploreMode, loadUsers]);
+
+  // Auto-refresh disabled — was stacking discover API calls and triggering incomplete HTTP responses on device.
+
   const onRefresh = useCallback(async () => {
     setRefreshing(true);
     setError(null);
     try {
       await load();
+      if (exploreMode !== 'circles') await loadUsers();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
       setRefreshing(false);
     }
-  }, [load]);
+  }, [exploreMode, load, loadUsers]);
+
+  useEffect(() => {
+    if (rowActions.actionError) setError(rowActions.actionError);
+  }, [rowActions.actionError]);
 
   const handleJoinOrOpen = useCallback(
     async (c: DiscoverCircle) => {
@@ -331,18 +451,28 @@ function DiscoverCirclesScreenInner({
     () => circleRows.filter((c) => !featuredIds.has(c.circleId)),
     [circleRows, featuredIds]
   );
+  const filteredPublicCommunities = useMemo(
+    () => publicCommunities.filter((pc) => privateCommunityMatchesDept(pc, dept)),
+    [dept, publicCommunities]
+  );
 
-  const listPadding = useMemo(
+  const scrollContentPadding = useMemo(
     () => ({
       paddingHorizontal: 18,
-      paddingTop: 8,
-      paddingBottom: 198 + Math.max(insets.bottom, 10),
+      paddingTop: exploreMode === 'people' ? 0 : 8,
+      paddingBottom: shellScrollPaddingBottom('floatingNav', insets.bottom, 52),
       maxWidth: listMaxWidth,
       alignSelf: 'center' as const,
       width: '100%' as const,
     }),
-    [insets.bottom, listMaxWidth]
+    [exploreMode, insets.bottom, listMaxWidth]
   );
+
+  const exploreScrollRef = useRef<ScrollView>(null);
+
+  useEffect(() => {
+    exploreScrollRef.current?.scrollTo({ y: 0, animated: false });
+  }, [exploreMode]);
 
   const deptLabel = useCallback((id: MartDeptId) => t(`mart.chip.${id}`), [t]);
 
@@ -375,91 +505,310 @@ function DiscoverCirclesScreenInner({
   );
 
   const emptyText =
-    debouncedSearch || dept !== 'all' ? t('mart.empty') : t('discover.circles.empty.default');
+    debouncedSearch || dept !== 'all'
+      ? debouncedSearch
+        ? t('discover.circles.empty.search')
+        : t('mart.empty')
+      : t('discover.circles.empty.default');
+
+  const filteredUsers = useMemo(() => userFilters.filterUsers(users), [userFilters, users]);
+  const aiStrongMatchCount = useMemo(
+    () => (userFilters.aiInterestMatch ? userFilters.countAiStrongMatches(filteredUsers) : 0),
+    [filteredUsers, userFilters]
+  );
+  const bestMatchContext = useMemo(
+    () => ({
+      viewerInterestTokens: userFilters.selfInterestTokens,
+      viewerPreferredLang: userFilters.selfPreferredLang,
+      viewerGender: userFilters.selfGender,
+    }),
+    [userFilters.selfGender, userFilters.selfInterestTokens, userFilters.selfPreferredLang]
+  );
+  const bestMatchUsers = useMemo(
+    () => pickDiscoverBestMatchUsers(filteredUsers, bestMatchContext, BEST_MATCH_RAIL_MAX),
+    [bestMatchContext, filteredUsers]
+  );
+  const bestMatchIds = useMemo(
+    () => new Set(bestMatchUsers.map((u) => u.peerUserId)),
+    [bestMatchUsers]
+  );
+  const browseUsers = useMemo(
+    () => filteredUsers.filter((u) => !bestMatchIds.has(u.peerUserId)),
+    [bestMatchIds, filteredUsers]
+  );
+
+  const openProfile = useCallback(
+    (peerUserId: string) => {
+      if (userId) prefetchUserPublicProfile(userId, peerUserId);
+      const row = filteredUsers.find((u) => u.peerUserId === peerUserId);
+      setProfilePreview(
+        row && userId ? discoverUserToPublicProfilePreview(row, userId) : null
+      );
+      setProfileUserId(peerUserId);
+    },
+    [filteredUsers, userId]
+  );
+
+  const prefetchProfile = useCallback(
+    (peerUserId: string) => {
+      if (userId) prefetchUserPublicProfile(userId, peerUserId);
+    },
+    [userId]
+  );
+
+  useEffect(() => {
+    if (!userId || exploreMode !== 'people' || bestMatchUsers.length === 0) return;
+    bestMatchUsers.slice(0, 5).forEach((u) => prefetchUserPublicProfile(userId, u.peerUserId));
+  }, [userId, exploreMode, bestMatchUsers]);
+
+  const toggleAiInterestMatch = useCallback(() => {
+    if (!userFilters.canUseAiInterestMatch) {
+      Alert.alert(t('explore.filters.aiMatch'), t('explore.filters.aiMatch.noProfile'));
+      return;
+    }
+    if (Platform.OS !== 'web') {
+      void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    }
+    userFilters.setAiInterestMatch((v) => !v);
+  }, [t, userFilters]);
+
+  const searchTrailing = useMemo(() => {
+    const renderBarIcon = (
+      key: string,
+      label: string,
+      active: boolean,
+      onPress: () => void,
+      Icon: LucideIcon
+    ) => (
+      <Pressable
+        key={key}
+        onPress={onPress}
+        style={({ pressed }) => [
+          styles.searchBarIconBtn,
+          {
+            backgroundColor: active ? theme.accentSoft : 'transparent',
+            borderColor: active ? theme.accent : 'transparent',
+            opacity: pressed ? 0.82 : 1,
+          },
+        ]}
+        accessibilityRole="button"
+        accessibilityLabel={label}
+        accessibilityState={{ selected: active }}
+        accessibilityHint={key === 'ai' ? t('explore.filters.aiMatch.hint') : undefined}
+      >
+        <Icon size={18} color={active ? theme.accent : theme.icon} strokeWidth={2.2} />
+      </Pressable>
+    );
+
+    if (exploreMode === 'circles') {
+      return renderBarIcon('filters', t('explore.filters.open'), dept !== 'all', () => setDeptModalOpen(true), SlidersHorizontal);
+    }
+    if (exploreMode === 'people') {
+      return (
+        <>
+          {renderBarIcon(
+            'filters',
+            t('explore.filters.open'),
+            userFilters.filtersActive,
+            () => setFiltersOpen(true),
+            SlidersHorizontal
+          )}
+          {renderBarIcon(
+            'ai',
+            t('explore.filters.aiMatch'),
+            userFilters.aiInterestMatch,
+            toggleAiInterestMatch,
+            Sparkles
+          )}
+        </>
+      );
+    }
+    return null;
+  }, [dept, exploreMode, t, theme, toggleAiInterestMatch, userFilters.aiInterestMatch, userFilters.filtersActive]);
+
+  const isDark = theme.mode === 'dark';
+  const skeletonShimmer = isDark ? 'rgba(248, 250, 252, 0.14)' : 'rgba(255, 255, 255, 0.55)';
+  const skeletonShimmerMuted = isDark ? 'rgba(248, 250, 252, 0.1)' : 'rgba(255, 255, 255, 0.4)';
+  const skeletonBtn = isDark ? 'rgba(255, 255, 255, 0.12)' : 'rgba(255, 255, 255, 0.5)';
+
+  const exploreSearchHeader = (
+    <SearchHeader
+      title={exploreTitle}
+      brandMark
+      value={searchInput}
+      onChange={setSearchInput}
+      placeholder={
+        exploreMode === 'people' ? t('discoverUsers.search.placeholder') : t('mart.searchPlaceholder')
+      }
+      showCamera={false}
+      searchTrailing={searchTrailing}
+      topRowEnd={
+        <SegmentTabs<ExploreMode>
+          variant="brand"
+          compact
+          value={exploreMode}
+          onChange={onExploreMode}
+          options={[
+            { key: 'circles', label: t('explore.mode.circles') },
+            { key: 'people', label: t('explore.mode.people') },
+          ]}
+        />
+      }
+      topRowTrailing={
+        onOpenCreatorStudio ? (
+          <Pressable
+            onPress={onOpenCreatorStudio}
+            style={({ pressed }) => [
+              styles.headerIconBtn,
+              { backgroundColor: theme.inputBg, opacity: pressed ? 0.86 : 1 },
+            ]}
+            accessibilityRole="button"
+            accessibilityLabel="Creator Studio"
+          >
+            <Briefcase size={20} color={theme.icon} strokeWidth={2.2} />
+          </Pressable>
+        ) : null
+      }
+    />
+  );
+
+  const exploreErrorBanner = error ? (
+    <View
+      style={[
+        styles.errInline,
+        { backgroundColor: theme.errorBg, borderColor: theme.errorBorder },
+      ]}
+    >
+      <Text style={[styles.errInlineText, { color: theme.errorText }]} numberOfLines={2}>
+        {error}
+      </Text>
+      <Pressable
+        style={({ pressed }) => [
+          styles.retryBtn,
+          { backgroundColor: theme.surface, borderColor: theme.errorBorder },
+          pressed && { opacity: 0.85 },
+        ]}
+        onPress={() => void onRefresh()}
+        accessibilityRole="button"
+        accessibilityLabel="Retry loading circles"
+      >
+        <Text style={[styles.retryBtnText, { color: theme.errorText }]}>Retry</Text>
+      </Pressable>
+    </View>
+  ) : null;
 
   return (
-    <SafeAreaView style={[styles.safe, darkMode && styles.safeDark]} edges={['top', 'left', 'right']}>
-      <StatusBar style={darkMode ? 'light' : 'dark'} />
+    <SafeAreaView style={[styles.safe, { backgroundColor: theme.bg }]} edges={['top', 'left', 'right']}>
+      <StatusBar style={isDark ? 'light' : 'dark'} />
       <View style={styles.flexFill}>
-        <View style={[styles.headerAnchor, darkMode && styles.headerAnchorDark]}>
-          <SearchHeader
-            title={exploreTitle}
-            value={searchInput}
-            onChange={setSearchInput}
-            placeholder={t('mart.searchPlaceholder')}
-            showCamera={false}
-            rightActionIcon={Briefcase}
-            rightActionLabel="Creator Studio"
-            onRightActionPress={onOpenCreatorStudio}
-          />
-          {error ? (
-            <View style={[styles.errInline, darkMode && styles.errInlineDark]}>
-              <Text style={[styles.errInlineText, darkMode && styles.errInlineTextDark]} numberOfLines={2}>
-                {error}
-              </Text>
-              <Pressable
-                style={({ pressed }) => [styles.retryBtn, pressed && { opacity: 0.85 }]}
-                onPress={() => void onRefresh()}
-                accessibilityRole="button"
-                accessibilityLabel="Retry loading circles"
-              >
-                <Text style={styles.retryBtnText}>Retry</Text>
-              </Pressable>
-            </View>
-          ) : null}
-        </View>
+        {exploreMode === 'circles' ? (
+          <View style={[styles.headerAnchor, { backgroundColor: theme.bg }]}>
+            {exploreSearchHeader}
+            {exploreErrorBanner}
+          </View>
+        ) : null}
 
         {bootLoading ? (
           <View style={[styles.skeletonList, { maxWidth: listMaxWidth, alignSelf: 'center', width: '100%' }]}>
             {[0, 1, 2].map((k) => (
-              <DiscoverSkeletonCard key={k} darkMode={darkMode} />
+              <DiscoverSkeletonCard
+                key={k}
+                borderColor={theme.borderSubtle}
+                cardBg={theme.skeletonLine}
+                coverBg={theme.skeletonLine2}
+                lineBg={skeletonShimmer}
+                lineMutedBg={skeletonShimmerMuted}
+                btnBg={skeletonBtn}
+              />
             ))}
-            <ActivityIndicator style={{ marginTop: 12 }} color={darkMode ? '#94a3b8' : '#64748b'} />
+            <ActivityIndicator style={{ marginTop: 12 }} color={theme.textMuted} />
           </View>
         ) : (
           <ScrollView
+            ref={exploreScrollRef}
+            style={styles.scrollBody}
             showsVerticalScrollIndicator={false}
             refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void onRefresh()} />}
-            contentContainerStyle={listPadding}
+            contentContainerStyle={scrollContentPadding}
+            keyboardShouldPersistTaps="handled"
           >
+            {exploreMode === 'people' ? (
+              <View style={styles.peopleScrollHeader}>
+                {exploreSearchHeader}
+                {exploreErrorBanner}
+              </View>
+            ) : null}
+
+            {exploreMode === 'circles' ? (
             <View style={styles.heroBlock}>
-              <View style={[styles.heroBanner, { backgroundColor: theme.accent }, darkMode && styles.heroBannerDark]}>
+              <View
+                style={[
+                  styles.heroBanner,
+                  { backgroundColor: theme.accent },
+                  isDark && styles.heroBannerDark,
+                ]}
+              >
                 <View style={styles.heroGlowA} />
                 <View style={styles.heroGlowB} />
-                <Text style={styles.heroTag}>Top circles</Text>
-                <Text style={styles.heroHeadline}>Circle of the month: {circleOfMonth ? circleOfMonth.title : '—'}</Text>
-                {circleOfMonth ? <Text style={styles.heroSubline}>{Math.max(0, Number(circleOfMonth.memberCount || 0))} members joined</Text> : null}
+                <Text style={styles.heroTag}>{t('explore.circles.hero.tag')}</Text>
+                <Text style={styles.heroHeadline}>
+                  {`${t('explore.circles.hero.headline')} ${circleOfMonth ? circleOfMonth.title : '—'}`}
+                </Text>
+                {circleOfMonth ? (
+                  <Text style={styles.heroSubline}>
+                    {t('explore.circles.hero.subline').replace(
+                      '{count}',
+                      String(Math.max(0, Number(circleOfMonth.memberCount || 0)))
+                    )}
+                  </Text>
+                ) : null}
                 <View style={styles.heroAwardsRow}>
                   {[
-                    { key: 'day', label: 'Circle of day', item: topCircles[0] ?? null },
-                    { key: 'week', label: 'Circle of week', item: topCircles[1] ?? topCircles[0] ?? null },
-                    { key: 'month', label: 'Circle of month', item: topCircles[2] ?? topCircles[0] ?? null },
+                    { key: 'day', label: t('explore.circles.hero.award.day'), item: topCircles[0] ?? null },
+                    { key: 'week', label: t('explore.circles.hero.award.week'), item: topCircles[1] ?? topCircles[0] ?? null },
+                    { key: 'month', label: t('explore.circles.hero.award.month'), item: topCircles[2] ?? topCircles[0] ?? null },
                   ].map((entry) => (
                     <Pressable
                       key={entry.key}
-                      onPress={() => (entry.item ? onOpenCircleInfo?.(entry.item.slug || entry.item.circleId) : undefined)}
+                      onPress={() => {
+                        if (!entry.item || !onOpenCircleInfo) return;
+                        if (userId) prefetchCircleContext(userId, entry.item.slug || entry.item.circleId);
+                        onOpenCircleInfo(
+                          entry.item.slug || entry.item.circleId,
+                          circleInfoPreviewFromDiscover(entry.item)
+                        );
+                      }}
                       disabled={!entry.item}
-                      style={({ hovered, pressed }) => [
+                      style={({ pressed }) => [
                         styles.heroAwardCard,
                         {
                           backgroundColor: 'rgba(255,255,255,0.14)',
                           borderColor: 'rgba(255,255,255,0.28)',
                           opacity: entry.item ? 1 : 0.72,
-                          transform: [{ translateY: hovered ? -2 : 0 }, { scale: pressed ? 0.985 : 1 }],
+                          transform: [{ scale: pressed ? 0.985 : 1 }],
                         },
                       ]}
                     >
                       <Text style={styles.heroAwardLabel}>{entry.label}</Text>
                       <Text style={styles.heroAwardName} numberOfLines={1}>
-                        {entry.item ? entry.item.title : 'Coming soon'}
+                        {entry.item ? entry.item.title : t('common.comingSoon')}
                       </Text>
                     </Pressable>
                   ))}
                 </View>
               </View>
             </View>
+            ) : null}
 
-            <MartExploreSectionHeading title={t('mart.section.categories')} textColor={theme.text} accentColor={theme.accent} />
+            {exploreMode === 'circles' ? (
+            <>
+            <MartExploreSectionHeading
+              title={t('mart.section.categories')}
+              textColor={theme.text}
+              accentColor={theme.accent}
+              accentFg={theme.accentFg}
+              segmentTrackBg={theme.segmentTrack}
+            />
 
             <ScrollView
               horizontal
@@ -506,47 +855,240 @@ function DiscoverCirclesScreenInner({
                 );
               })}
             </ScrollView>
+            </>
+            ) : null}
 
-            <View style={styles.sectionStack}>
-              <MartExploreSectionHeading
-                title="Explore"
-                textColor={theme.text}
-                accentColor={theme.accent}
-                showSegmentedControl={true}
-                segmentedControlOptions={['Circles', 'Users']}
-                onSegmentedControlChange={setSelectedSegment}
-                selectedSegmentedControlIndex={selectedSegment}
-                actionLabel="Create"
-                onAction={onOpenCreatorStudio}
-              />
-            </View>
+            {exploreMode === 'circles' && (dept !== 'all' || debouncedSearch) ? (
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                style={styles.activeFilterSummaryStrip}
+                contentContainerStyle={styles.filterChipStripInner}
+              >
+                {dept !== 'all' ? (
+                  <Pressable
+                    onPress={() => setDept('all')}
+                    style={[
+                      styles.filterChip,
+                      {
+                        borderColor: theme.accent,
+                        backgroundColor: theme.accentSoft,
+                      },
+                    ]}
+                    accessibilityRole="button"
+                    accessibilityLabel={t('explore.circles.filters.filterBy').replace('{topic}', deptLabel(dept))}
+                  >
+                    <Text style={[styles.filterChipText, { color: theme.accent }]} numberOfLines={1}>
+                      {`${t('explore.circles.filters.filterBy').replace('{topic}', deptLabel(dept))} ×`}
+                    </Text>
+                  </Pressable>
+                ) : null}
+                {debouncedSearch ? (
+                  <Pressable
+                    onPress={() => setSearchInput('')}
+                    style={[
+                      styles.filterChip,
+                      {
+                        borderColor: theme.accent,
+                        backgroundColor: theme.accentSoft,
+                      },
+                    ]}
+                    accessibilityRole="button"
+                    accessibilityLabel={t('explore.circles.filters.search').replace('{query}', debouncedSearch)}
+                  >
+                    <Text style={[styles.filterChipText, { color: theme.accent }]} numberOfLines={1}>
+                      {`${t('explore.circles.filters.search').replace('{query}', debouncedSearch)} ×`}
+                    </Text>
+                  </Pressable>
+                ) : null}
+                {dept !== 'all' && debouncedSearch ? (
+                  <Pressable
+                    onPress={() => {
+                      setDept('all');
+                      setSearchInput('');
+                    }}
+                    style={[
+                      styles.filterChip,
+                      {
+                        borderColor: theme.borderSubtle,
+                        backgroundColor: theme.surface,
+                      },
+                    ]}
+                    accessibilityRole="button"
+                    accessibilityLabel={t('explore.circles.filters.clearAll')}
+                  >
+                    <Text style={[styles.filterChipText, { color: theme.text }]} numberOfLines={1}>
+                      {t('explore.circles.filters.clearAll')}
+                    </Text>
+                  </Pressable>
+                ) : null}
+              </ScrollView>
+            ) : null}
 
-            {selectedSegment === 1 ? (
-              <View style={styles.sectionStack}>
-                {users.length > 0 ? (
+            {exploreMode === 'people' ? (
+              <View style={styles.sectionStackPeople}>
+                {userFilters.activeFilterSummaries.length > 0 ? (
                   <ScrollView
                     horizontal
                     showsHorizontalScrollIndicator={false}
-                    style={styles.usersStrip}
-                    contentContainerStyle={styles.usersStripInner}
+                    style={styles.activeFilterSummaryStrip}
+                    contentContainerStyle={styles.filterChipStripInner}
                   >
-                    {users.map((user) => (
-                      <View key={user.peerUserId} style={{ width: 160, marginRight: 12 }}>
-                        <UserTile user={user} darkMode={darkMode} theme={theme} />
-                      </View>
+                    {userFilters.activeFilterSummaries.map((chip) => (
+                      <Pressable
+                        key={chip.key}
+                        onPress={chip.onClear}
+                        style={[
+                          styles.filterChip,
+                          {
+                            borderColor: theme.accent,
+                            backgroundColor: theme.accentSoft,
+                          },
+                        ]}
+                        accessibilityRole="button"
+                        accessibilityLabel={`${chip.label}, remove filter`}
+                      >
+                        <Text style={[styles.filterChipText, { color: theme.accent }]} numberOfLines={1}>
+                          {chip.label} ×
+                        </Text>
+                      </Pressable>
                     ))}
                   </ScrollView>
-                ) : (
-                  <View style={styles.centerBox}>
-                    <AppListStateBlock kind="paragraph" layout="centered" text="No users found" />
+                ) : null}
+
+                {userFilters.aiInterestMatch && userFilters.canUseAiInterestMatch ? (
+                  <Text style={[styles.aiRankedHint, { color: theme.textMuted }]}>
+                    {t('explore.filters.aiMatch.ranked')}
+                    {aiStrongMatchCount > 0
+                      ? ` · ${t('explore.filters.aiMatch.strongMatches').replace('{count}', String(aiStrongMatchCount))}`
+                      : ''}
+                  </Text>
+                ) : null}
+
+                {bestMatchUsers.length > 0 ? (
+                  <View style={styles.subSection}>
+                    <Text style={[styles.subSectionTitle, { color: theme.text }]}>
+                      {t('explore.people.bestMatchRail')}
+                    </Text>
+                    <Text style={[styles.bestMatchHint, { color: theme.textMuted }]}>
+                      {t('explore.people.bestMatchHint')}
+                    </Text>
+                    <DiscoverUserActiveStrip
+                      users={bestMatchUsers}
+                      onPressProfile={openProfile}
+                      onPrefetchProfile={prefetchProfile}
+                      cinematic
+                    />
                   </View>
-                )}
+                ) : null}
+
+                {usersLoading ? (
+                  <View style={styles.inlineLoading}>
+                    <ActivityIndicator size="small" color={theme.accent} />
+                    <Text style={[styles.inlineLoadingText, { color: theme.textMuted }]}>{t('explore.people.loading')}</Text>
+                  </View>
+                ) : null}
+
+                {!usersLoading && users.length === 0 ? (
+                  <View style={styles.centerBox}>
+                    <AppListStateBlock kind="paragraph" layout="centered" text={t('explore.people.empty')} />
+                  </View>
+                ) : null}
+
+                {!usersLoading && users.length > 0 && filteredUsers.length === 0 ? (
+                  <View style={styles.centerBox}>
+                    <AppListStateBlock
+                      kind="paragraph"
+                      layout="centered"
+                      text={
+                        userFilters.aiInterestMatch
+                          ? t('explore.filters.aiMatch.empty')
+                          : t('discoverUsers.empty.filteredOut')
+                      }
+                    />
+                  </View>
+                ) : null}
+
+                {!usersLoading && browseUsers.length > 0 ? (
+                  <View style={styles.browseSection}>
+                    {bestMatchUsers.length > 0 ? (
+                      <Text style={[styles.subSectionTitle, styles.subSectionTitleInset, { color: theme.text }]}>
+                        {t('explore.people.everyone')}
+                      </Text>
+                    ) : null}
+                    <DiscoverPersonList bleed contentPadH={18}>
+                      {browseUsers.map((user, index) => (
+                        <DiscoverPersonCardSwipeable
+                          key={user.peerUserId}
+                          user={user}
+                          isFollowing={rowActions.isFollowing(user)}
+                          showLiveRing={isUserOnTime(user)}
+                          busy={rowActions.openingPeerId === user.peerUserId}
+                          isLast={index === browseUsers.length - 1}
+                          onPress={() => openProfile(user.peerUserId)}
+                          onPressIn={() => prefetchProfile(user.peerUserId)}
+                          onMessage={() => void rowActions.openMessage(user.peerUserId)}
+                        />
+                      ))}
+                    </DiscoverPersonList>
+                  </View>
+                ) : null}
               </View>
             ) : null}
 
-            {selectedSegment === 0 && featuredCircleRows.length > 0 ? (
+            {exploreMode === 'circles' && filteredPublicCommunities.length > 0 ? (
               <View style={styles.sectionStack}>
-                <MartExploreSectionHeading title={t('mart.section.deals')} textColor={theme.text} accentColor={theme.accent} />
+                <MartExploreSectionHeading
+                  title={t('explore.circles.publicCommunities.title')}
+                  textColor={theme.text}
+                  accentColor={theme.accent}
+                  accentFg={theme.accentFg}
+                  segmentTrackBg={theme.segmentTrack}
+                />
+                <View style={[styles.spaceGrid, { gap: GRID_GAP }]}>
+                  {filteredPublicCommunities.map((pc) => (
+                    <Pressable
+                      key={pc.id}
+                      onPress={async () => {
+                        if (!userId) return;
+                        try {
+                          if (!pc.isMember) await joinPublicPrivateCircleApi(userId, pc.id);
+                          onOpenCircle(privateCircleRouteId(pc.id));
+                        } catch (e) {
+                          Alert.alert('Community', e instanceof Error ? e.message : 'Could not join');
+                        }
+                      }}
+                      style={[
+                        styles.publicPcCard,
+                        { width: spaceColW, borderColor: theme.border, backgroundColor: theme.surface },
+                      ]}
+                    >
+                      <Text style={[styles.publicPcTitle, { color: theme.text }]} numberOfLines={2}>
+                        {pc.title}
+                      </Text>
+                      <Text style={[styles.publicPcMeta, { color: theme.textMuted }]}>
+                        {pc.memberCount} members · {pc.communityCircleId}
+                      </Text>
+                      <Text style={[styles.publicPcCta, { color: theme.accent }]}>
+                        {pc.isMember
+                          ? t('explore.circles.publicCommunities.open')
+                          : t('explore.circles.publicCommunities.join')}
+                      </Text>
+                    </Pressable>
+                  ))}
+                </View>
+              </View>
+            ) : null}
+
+            {exploreMode === 'circles' && featuredCircleRows.length > 0 ? (
+              <View style={styles.sectionStack}>
+                <MartExploreSectionHeading
+                  title={t('mart.section.deals')}
+                  textColor={theme.text}
+                  accentColor={theme.accent}
+                  accentFg={theme.accentFg}
+                  segmentTrackBg={theme.segmentTrack}
+                />
                 <View style={[styles.spaceGrid, { gap: GRID_GAP }]}>
                   {featuredCircleRows.map((c) => {
                     const cta = c.isMember
@@ -565,7 +1107,14 @@ function DiscoverCirclesScreenInner({
                           badgeLabel={t('mart.space.badge')}
                           primaryLabel={cta}
                           onPrimary={() => void handleJoinOrOpen(c)}
-                          onInfo={onOpenCircleInfo ? () => onOpenCircleInfo(c.slug || c.circleId) : undefined}
+                          onInfo={
+                            onOpenCircleInfo
+                              ? () => {
+                                  if (userId) prefetchCircleContext(userId, c.slug || c.circleId);
+                                  onOpenCircleInfo(c.slug || c.circleId, circleInfoPreviewFromDiscover(c));
+                                }
+                              : undefined
+                          }
                         />
                       </View>
                     );
@@ -574,9 +1123,15 @@ function DiscoverCirclesScreenInner({
               </View>
             ) : null}
 
-            {selectedSegment === 0 && moreCircleRows.length > 0 ? (
+            {exploreMode === 'circles' && moreCircleRows.length > 0 ? (
               <View style={styles.sectionStack}>
-                <MartExploreSectionHeading title={t('mart.section.spaces')} textColor={theme.text} accentColor={theme.accent} />
+                <MartExploreSectionHeading
+                  title={t('mart.section.spaces')}
+                  textColor={theme.text}
+                  accentColor={theme.accent}
+                  accentFg={theme.accentFg}
+                  segmentTrackBg={theme.segmentTrack}
+                />
                 <View style={[styles.spaceGrid, { gap: GRID_GAP }]}>
                   {moreCircleRows.map((c) => {
                     const cta = c.isMember
@@ -595,7 +1150,14 @@ function DiscoverCirclesScreenInner({
                           badgeLabel={t('mart.space.badge')}
                           primaryLabel={cta}
                           onPrimary={() => void handleJoinOrOpen(c)}
-                          onInfo={onOpenCircleInfo ? () => onOpenCircleInfo(c.slug || c.circleId) : undefined}
+                          onInfo={
+                            onOpenCircleInfo
+                              ? () => {
+                                  if (userId) prefetchCircleContext(userId, c.slug || c.circleId);
+                                  onOpenCircleInfo(c.slug || c.circleId, circleInfoPreviewFromDiscover(c));
+                                }
+                              : undefined
+                          }
                         />
                       </View>
                     );
@@ -604,7 +1166,7 @@ function DiscoverCirclesScreenInner({
               </View>
             ) : null}
 
-            {circlesEmpty ? (
+            {exploreMode === 'circles' && circlesEmpty ? (
               <View style={styles.centerBox}>
                 <AppListStateBlock kind="paragraph" layout="centered" text={emptyText} />
               </View>
@@ -624,6 +1186,64 @@ function DiscoverCirclesScreenInner({
         onPick={(id) => setDept(id)}
       />
 
+      <DiscoverUsersFilterSheet
+        visible={filtersOpen}
+        onClose={() => setFiltersOpen(false)}
+        sortBy={userFilters.sortBy}
+        setSortBy={userFilters.setSortBy}
+        requireCircleId={userFilters.requireCircleId}
+        setRequireCircleId={userFilters.setRequireCircleId}
+        requireAvatar={userFilters.requireAvatar}
+        setRequireAvatar={userFilters.setRequireAvatar}
+        filterCountry={userFilters.filterCountry}
+        setFilterCountry={userFilters.setFilterCountry}
+        filterGender={userFilters.filterGender}
+        setFilterGender={userFilters.setFilterGender}
+        filterLanguage={userFilters.filterLanguage}
+        setFilterLanguage={userFilters.setFilterLanguage}
+        filterTenure={userFilters.filterTenure}
+        setFilterTenure={userFilters.setFilterTenure}
+        filterActiveToday={userFilters.filterActiveToday}
+        setFilterActiveToday={userFilters.setFilterActiveToday}
+        onTimeOnly={userFilters.onTimeOnly}
+        setOnTimeOnly={userFilters.setOnTimeOnly}
+        activeNowOnly={userFilters.activeNowOnly}
+        setActiveNowOnly={userFilters.setActiveNowOnly}
+        circlingOnly={userFilters.circlingOnly}
+        setCirclingOnly={userFilters.setCirclingOnly}
+        selfInterestTokens={userFilters.selfInterestTokens}
+        aiStrongMatchCount={aiStrongMatchCount}
+        selectedCountryLabel={userFilters.selectedCountryLabel}
+        selfGender={userFilters.selfGender}
+        selfPreferredLang={userFilters.selfPreferredLang}
+        filtersActive={userFilters.filtersActive}
+        applySelfDemographics={userFilters.applySelfDemographics}
+        clearFilters={userFilters.clearFilters}
+        countryChips={userFilters.countryChips}
+        genderChips={userFilters.genderChips}
+        tenureChips={userFilters.tenureChips}
+        sortOptions={userFilters.sortOptions}
+        aiInterestMatch={userFilters.aiInterestMatch}
+        setAiInterestMatch={userFilters.setAiInterestMatch}
+        canUseAiInterestMatch={userFilters.canUseAiInterestMatch}
+      />
+
+      <UserProfileModal
+        visible={Boolean(profileUserId)}
+        sessionUserId={userId}
+        targetUserId={profileUserId}
+        initialProfile={profilePreview}
+        darkMode={isDark}
+        onClose={() => {
+          setProfileUserId(null);
+          setProfilePreview(null);
+        }}
+        onOpenDirectMessage={(peerUserId) => {
+          setProfileUserId(null);
+          void rowActions.openMessage(peerUserId);
+        }}
+      />
+
     </SafeAreaView>
   );
 }
@@ -637,7 +1257,12 @@ export default function DiscoverCirclesScreen(props: Props) {
 }
 
 const styles = StyleSheet.create({
-  flexFill: { flex: 1, position: 'relative' },
+  flexFill: { flex: 1, position: 'relative', minHeight: 0 },
+  scrollBody: { flex: 1, minHeight: 0 },
+  peopleScrollHeader: {
+    marginHorizontal: -18,
+    marginBottom: 4,
+  },
   safe: { flex: 1, backgroundColor: '#ffffff' },
   safeDark: { backgroundColor: '#000000' },
   headerAnchor: {
@@ -780,6 +1405,7 @@ const styles = StyleSheet.create({
   },
   categoryChipLabel: { fontSize: 13, fontWeight: '700' },
   sectionStack: { marginTop: 18 },
+  sectionStackPeople: { marginTop: 0, gap: 0 },
   spaceGrid: { flexDirection: 'row', flexWrap: 'wrap' },
   errInline: {
     flexDirection: 'row',
@@ -847,64 +1473,86 @@ const styles = StyleSheet.create({
   skeletonLineDark: { backgroundColor: 'rgba(255,255,255,0.14)' },
   skeletonLineMuted: { backgroundColor: 'rgba(255,255,255,0.1)' },
   centerBox: { alignItems: 'center', paddingVertical: 36, paddingHorizontal: 20 },
-  userTile: {
-    borderRadius: 12,
-    padding: 12,
-    borderWidth: 1,
-    borderColor: 'rgba(148, 163, 184, 0.35)',
-    backgroundColor: '#ffffff',
-  },
-  userTileDark: {
-    borderColor: 'rgba(255,255,255,0.12)',
-    backgroundColor: '#0f172a',
-  },
-  userAvatarContainer: {
-    marginBottom: 10,
-    alignItems: 'center',
-  },
-  userAvatar: {
-    width: 56,
-    height: 56,
-    borderRadius: 28,
+  headerIconBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: 6,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  userAvatarText: {
-    color: '#ffffff',
-    fontSize: 22,
-    fontWeight: '800',
-  },
-  userInfo: {
+  searchBarIconBtn: {
+    width: 32,
+    height: 32,
+    borderRadius: 8,
     alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: StyleSheet.hairlineWidth,
   },
-  userName: {
-    fontSize: 14,
-    fontWeight: '700',
-    marginBottom: 4,
-  },
-  userBio: {
-    fontSize: 11,
+  sectionSub: {
+    fontSize: 13,
     fontWeight: '500',
-    textAlign: 'center',
+    lineHeight: 18,
+    marginTop: -4,
+    marginBottom: 10,
+  },
+  activeFilterSummaryStrip: { marginBottom: 8, marginTop: 4 },
+  aiRankedHint: {
+    fontSize: 12,
+    fontWeight: '500',
+    lineHeight: 17,
     marginBottom: 8,
   },
-  userInterests: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    justifyContent: 'center',
-    gap: 4,
-  },
-  interestTag: {
-    paddingHorizontal: 8,
-    paddingVertical: 4,
+  filterChipStrip: { marginBottom: 4 },
+  filterChipStripInner: { gap: 8, paddingRight: 12 },
+  filterChip: {
+    paddingHorizontal: 12,
+    paddingVertical: 7,
     borderRadius: 999,
+    borderWidth: StyleSheet.hairlineWidth,
+    alignSelf: 'center',
   },
-  interestTagText: {
-    fontSize: 10,
-    fontWeight: '700',
+  publicPcCard: {
+    borderRadius: 12,
+    borderWidth: StyleSheet.hairlineWidth,
+    padding: 12,
+    minHeight: 120,
+    justifyContent: 'space-between',
   },
-  usersStrip: {
-    marginBottom: 6,
+  publicPcTitle: { fontSize: 15, fontWeight: '700', lineHeight: 20 },
+  publicPcMeta: { fontSize: 11, marginTop: 6 },
+  publicPcCta: { fontSize: 13, fontWeight: '700', marginTop: 10 },
+  filterChipMore: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
   },
-  usersStripInner: { paddingRight: 18 },
+  filterChipText: {
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  subSection: { marginTop: 10, gap: 6 },
+  subSectionTitle: {
+    fontSize: 15,
+    fontWeight: '800',
+    letterSpacing: -0.2,
+  },
+  bestMatchHint: {
+    fontSize: 12,
+    fontWeight: '500',
+    lineHeight: 17,
+    marginTop: 2,
+    marginBottom: 2,
+  },
+  subSectionTitleInset: {
+    paddingHorizontal: 18,
+  },
+  browseSection: { marginTop: 8, gap: 8 },
+  inlineLoading: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 10,
+    paddingVertical: 16,
+  },
+  inlineLoadingText: { fontSize: 13, fontWeight: '600' },
 });

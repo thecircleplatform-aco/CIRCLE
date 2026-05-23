@@ -7,6 +7,7 @@ export type AccountTrustSnapshot = {
   blockedByCount: number;
   iBlockedCount: number;
   pendingModerationReports: number;
+  ghostLanguageRemovals: number;
   postingMuted: boolean;
   healthPercent: number;
   attentionPercent: number;
@@ -21,6 +22,7 @@ function parseTrust(data: Record<string, unknown>): AccountTrustSnapshot {
     blockedByCount: Number(data.blockedByCount ?? 0),
     iBlockedCount: Number(data.iBlockedCount ?? 0),
     pendingModerationReports: Number(data.pendingModerationReports ?? 0),
+    ghostLanguageRemovals: Number(data.ghostLanguageRemovals ?? 0),
     postingMuted: Boolean(data.postingMuted),
     healthPercent: Number(data.healthPercent ?? 70),
     attentionPercent: Number(data.attentionPercent ?? 30),

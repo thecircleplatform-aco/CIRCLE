@@ -1,6 +1,6 @@
 import React from 'react';
 import { Modal, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
-import { Archive, ArchiveRestore, Ban, Bell, BellOff, Info, LogOut, Pin, PinOff } from 'lucide-react-native';
+import { Archive, ArchiveRestore, Ban, Bell, BellOff, Info, LogOut, Pin, PinOff, Shield } from 'lucide-react-native';
 
 import { useShellTheme } from '../../contexts/ShellThemeContext';
 import type { ChatRowKind } from '../../hooks/useChatListPreferencesStore';
@@ -26,6 +26,9 @@ type Props = {
   onBlockUser?: () => void;
   /** Leave user group (server). */
   onGroupLeave?: () => void;
+  /** Open Secure Chat setup for this row. */
+  onSecureChat?: () => void;
+  isSecureProtected?: boolean;
 };
 
 export default function ChatRowActionsSheet({
@@ -44,6 +47,8 @@ export default function ChatRowActionsSheet({
   onPrivateRemove,
   onBlockUser,
   onGroupLeave,
+  onSecureChat,
+  isSecureProtected = false,
 }: Props) {
   const { theme } = useShellTheme();
   const showLeave =
@@ -114,6 +119,21 @@ export default function ChatRowActionsSheet({
           >
             <Info size={20} color={theme.icon} strokeWidth={2} />
             <Text style={[styles.rowLabel, { color: theme.text }]}>Circle info</Text>
+          </Pressable>
+        ) : null}
+
+        {onSecureChat ? (
+          <Pressable
+            style={(s) => rowStyle(s)}
+            onPress={() => {
+              onSecureChat();
+              onClose();
+            }}
+          >
+            <Shield size={20} color={theme.securityPositive} strokeWidth={2} />
+            <Text style={[styles.rowLabel, { color: theme.text }]}>
+              {isSecureProtected ? 'Secure Chat settings' : 'Secure Chat'}
+            </Text>
           </Pressable>
         ) : null}
 

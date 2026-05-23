@@ -1,4 +1,7 @@
-import type { AdminDownloadLink, AdminPricingPlan } from '../../../lib/adminApi';
+import type { AdminDownloadLink, AdminPricingPlan, AdminTeamMember } from '../../../lib/adminApi';
+import { DEFAULT_CREW_MEMBERS } from '../../../lib/circleCrewDefaults';
+
+export const DEFAULT_WEB_TEAM_MEMBERS: AdminTeamMember[] = DEFAULT_CREW_MEMBERS;
 
 export const DEFAULT_WEB_DOWNLOAD_LINKS: AdminDownloadLink[] = [
   {

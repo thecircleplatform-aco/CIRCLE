@@ -16,6 +16,7 @@ import {
   type PublicHomepageContent,
 } from '../lib/publicHomepageApi';
 import CircleLogo from '../components/CircleLogo';
+import { BRANDED_HEADER_LOGO_SIZE } from '../components/shell/brandedHeaderTokens';
 import { useAppUiLocale } from '../contexts/AppUiLocaleContext';
 
 type Props = {
@@ -58,7 +59,7 @@ export default function PublicHomePage({ onSignIn, onCreateAccount }: Props) {
         <View style={styles.container}>
           <View style={styles.topBar}>
             <View style={styles.brand}>
-              <CircleLogo size={28} strokeWidth={3.5} />
+              <CircleLogo size={BRANDED_HEADER_LOGO_SIZE} strokeWidth={3.5} />
               <Text style={styles.brandText}>{page?.title || 'Circle'}</Text>
             </View>
             <View style={styles.topActions}>

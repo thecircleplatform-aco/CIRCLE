@@ -3,6 +3,7 @@ import { StatusBar } from 'expo-status-bar';
 import React, { useState } from 'react';
 import { Alert, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useShellTheme } from '../../contexts/ShellThemeContext';
+import { settingsPageBackground } from '../../components/profile/youPageColors';
 
 type Props = {
   onBack: () => void;
@@ -47,7 +48,7 @@ export default function AccountCenterScreen({
   ];
 
   return (
-    <View style={[styles.root, { backgroundColor: theme.bg }]}>
+    <View style={[styles.root, { backgroundColor: settingsPageBackground(mode) }]}>
       <StatusBar style={dark ? 'light' : 'dark'} />
       <View style={[styles.topBar, { backgroundColor: theme.surface, borderBottomColor: theme.border }]}>
         <Pressable style={({ pressed }) => [styles.iconBtn, pressed && { opacity: 0.7 }]} onPress={onBack}>

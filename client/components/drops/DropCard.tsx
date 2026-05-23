@@ -10,12 +10,13 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react-native';
-import { Image } from 'expo-image';
+import { Image as ExpoImage } from 'expo-image';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
   Dimensions,
   FlatList,
+  Image,
   Linking,
   Platform,
   Pressable,
@@ -23,7 +24,11 @@ import {
   StyleSheet,
   Text,
   View,
+  type ImageStyle,
+  type StyleProp,
 } from 'react-native';
+import { isMobileWeb } from '../../lib/webVisualSafe';
+import { useAppUiLocale } from '../../contexts/AppUiLocaleContext';
 import { useShellTheme } from '../../contexts/ShellThemeContext';
 import { uiImpactLight } from '../../lib/haptics';
 import type { DropPost } from '../../lib/dropsApi';
@@ -52,6 +57,12 @@ type Props = {
   /** When set, the reply affordance opens full-screen replies instead of the bottom sheet. */
   onOpenReplies?: (post: DropPost) => void;
   onOpenCreator?: (authorUserId: string) => void;
+  /** Profile text feed: no gap between cards — hairline divider only. */
+  feedSpacing?: 'default' | 'flush';
+  /** Owner previewing their posts as a visitor would see them (no edit/delete, no self follow pill). */
+  publicProfilePreview?: boolean;
+  /** Profile library → open full feed preview focused on this post. */
+  onOpenFeedPreview?: () => void;
 };
 
 function timeAgoShort(ts: number) {
@@ -71,6 +82,14 @@ function fmtCount(n: number) {
 
 function initials(name: string) {
   return (name || 'C').trim().slice(0, 1).toUpperCase();
+}
+
+/** expo-image in vertical feed scroll tears on mobile web; native keeps expo-image. */
+function DropFeedImage({ uri, style }: { uri: string; style: StyleProp<ImageStyle> }) {
+  if (isMobileWeb()) {
+    return <Image source={{ uri }} style={style} resizeMode="cover" />;
+  }
+  return <ExpoImage source={{ uri }} style={style} contentFit="cover" />;
 }
 
 function carouselUrls(item: DropPost): string[] {
@@ -110,9 +129,17 @@ export default function DropCard({
   onCommentPosted,
   onOpenReplies,
   onOpenCreator,
+  feedSpacing = 'default',
+  publicProfilePreview = false,
+  onOpenFeedPreview,
 }: Props) {
   const { theme } = useShellTheme();
+  const { t } = useAppUiLocale();
   const isDark = theme.mode === 'dark';
+  const feedPreviewLabel =
+    t('profile.previewDropsFeedMenu') !== 'profile.previewDropsFeedMenu'
+      ? t('profile.previewDropsFeedMenu')
+      : 'View in feed preview';
   const videoRef = useRef<Video | null>(null);
   const [muted, setMuted] = useState(true);
   const [captionExpanded, setCaptionExpanded] = useState(false);
@@ -261,7 +288,8 @@ export default function DropCard({
     }
   }, [item.authorName, item.originalText, item.text, item.videoUrl, item.imageUrl, linkHref, dropPermalink]);
 
-  const isSelf = Boolean(viewerUserId && viewerUserId === item.authorUserId);
+  const isSelf =
+    Boolean(viewerUserId && viewerUserId === item.authorUserId) && !publicProfilePreview;
   const creatorStatsParts = [
     item.authorTotalViews > 0 ? `${fmtCount(item.authorTotalViews)} total views` : null,
     item.authorTotalLikes > 0 ? `${fmtCount(item.authorTotalLikes)} total likes` : null,
@@ -391,10 +419,9 @@ export default function DropCard({
                 accessibilityRole="button"
                 accessibilityLabel="Open image viewer"
               >
-                <Image
-                  source={{ uri }}
+                <DropFeedImage
+                  uri={uri}
                   style={[styles.carouselSlide, { width: carouselSlideW, maxHeight: maxMediaH }]}
-                  contentFit="cover"
                 />
               </Pressable>
             )}
@@ -427,7 +454,7 @@ export default function DropCard({
           accessibilityRole="button"
           accessibilityLabel="Open image viewer"
         >
-          <Image source={{ uri }} style={[styles.video, { maxHeight: maxMediaH }]} contentFit="cover" />
+          <DropFeedImage uri={uri} style={[styles.video, { maxHeight: maxMediaH }]} />
         </Pressable>
       );
     }
@@ -495,6 +522,7 @@ export default function DropCard({
     <View
       style={[
         styles.card,
+        feedSpacing === 'flush' && styles.cardFlush,
         { backgroundColor: theme.dropCardBg, borderColor: theme.dropCardBorder },
       ]}
     >
@@ -506,7 +534,7 @@ export default function DropCard({
           accessibilityLabel={`Open ${item.authorName} profile`}
         >
           {item.authorAvatarUrl ? (
-            <Image source={{ uri: item.authorAvatarUrl }} style={styles.avatar} />
+            <DropFeedImage uri={item.authorAvatarUrl} style={styles.avatar} />
           ) : (
             <View style={[styles.avatarPh, { backgroundColor: theme.dropCardAvatarBg }]}>
               <Text style={[styles.avatarLetter, { color: theme.dropCardAvatarText }]}>{initials(item.authorName)}</Text>
@@ -702,6 +730,9 @@ export default function DropCard({
           { key: 'save', label: item.savedByMe ? 'Unsave' : 'Save', onPress: () => onSave(item.id) },
           ...(isSelf
             ? [
+                ...(onOpenFeedPreview
+                  ? [{ key: 'feedPreview', label: feedPreviewLabel, onPress: () => onOpenFeedPreview() }]
+                  : []),
                 { key: 'edit', label: 'Edit post', onPress: () => onEdit(item.id, item.originalText || item.text) },
                 { key: 'delete', label: 'Delete post', destructive: true, onPress: () => onDelete(item.id) },
               ]
@@ -776,6 +807,9 @@ const styles = StyleSheet.create({
     borderWidth: 0,
     borderBottomWidth: StyleSheet.hairlineWidth,
     overflow: 'hidden',
+  },
+  cardFlush: {
+    marginBottom: 0,
   },
   topRow: {
     flexDirection: 'row',

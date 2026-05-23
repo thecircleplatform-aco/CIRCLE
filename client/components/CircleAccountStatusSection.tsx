@@ -2,6 +2,7 @@ import { ChevronDown, ChevronUp } from 'lucide-react-native';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
+  Image,
   LayoutAnimation,
   Platform,
   Pressable,
@@ -10,10 +11,15 @@ import {
   UIManager,
   View,
 } from 'react-native';
-import Svg, { Path } from 'react-native-svg';
+import Svg, { Circle, G } from 'react-native-svg';
+import FadeOvalShadow, { fadeOvalGroundColor } from './ui/FadeOvalShadow';
+import { BlurChrome } from './ui/BlurChrome';
 import { useAppUiLocale } from '../contexts/AppUiLocaleContext';
+import { subscribeAccountTrustRefresh } from '../lib/accountTrustEvents';
 import { fetchAccountTrust, refreshAccountTrust, type AccountTrustSnapshot } from '../lib/accountTrustApi';
 import type { ShellTheme } from '../lib/shellTheme';
+
+const STATUS_MASCOT = require('../assets/mascot/status-mascot.png');
 
 if (Platform.OS === 'android' && UIManager.setLayoutAnimationEnabledExperimental) {
   UIManager.setLayoutAnimationEnabledExperimental(true);
@@ -41,29 +47,78 @@ export function deriveCircleStatusDemo(seed: string | null | undefined) {
   return { health, danger, shadowPct, blocks };
 }
 
-function pieSlicePath(cx: number, cy: number, r: number, startRad: number, endRad: number): string {
-  const x1 = cx + r * Math.cos(startRad);
-  const y1 = cy + r * Math.sin(startRad);
-  const x2 = cx + r * Math.cos(endRad);
-  const y2 = cy + r * Math.sin(endRad);
-  const large = endRad - startRad > Math.PI ? 1 : 0;
-  return `M ${cx} ${cy} L ${x1} ${y1} A ${r} ${r} 0 ${large} 1 ${x2} ${y2} Z`;
+/** `#229ED9` or `#abc` → rgba for branded review slice / shadows. */
+function accentAlpha(hex: string, alpha: number): string {
+  const raw = hex.replace('#', '').trim();
+  const full =
+    raw.length === 3
+      ? raw
+          .split('')
+          .map((c) => c + c)
+          .join('')
+      : raw.slice(0, 6);
+  const n = Number.parseInt(full, 16);
+  if (!Number.isFinite(n)) return `rgba(34, 158, 217, ${alpha})`;
+  const r = (n >> 16) & 255;
+  const g = (n >> 8) & 255;
+  const b = n & 255;
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
 }
 
-function StatusPie({ healthPct, healthColor, dangerColor }: { healthPct: number; healthColor: string; dangerColor: string }) {
-  const size = 88;
+function StatusPie({
+  healthPct,
+  healthColor,
+  dangerColor,
+  trackColor,
+  size = 112,
+}: {
+  healthPct: number;
+  healthColor: string;
+  dangerColor: string;
+  trackColor: string;
+  size?: number;
+}) {
   const cx = size / 2;
   const cy = size / 2;
-  const r = size / 2 - 4;
-  const start = -Math.PI / 2;
-  const split = start + (Math.max(0, Math.min(100, healthPct)) / 100) * 2 * Math.PI;
-  const end = start + 2 * Math.PI;
-  const dHealth = pieSlicePath(cx, cy, r, start, split);
-  const dDanger = pieSlicePath(cx, cy, r, split, end);
+  const ringW = 11;
+  const midR = size / 2 - ringW - 3;
+  const C = 2 * Math.PI * midR;
+  const pct = Math.max(0, Math.min(100, healthPct));
+  const segGap = pct > 0 && pct < 100 ? 5 : 0;
+  const healthLen = Math.max(0, (pct / 100) * C - (pct < 100 && pct > 0 ? segGap : 0));
+  const reviewLen = Math.max(0, C - (pct / 100) * C - (pct > 0 && pct < 100 ? segGap : 0));
+  const reviewOffset = healthLen + (pct > 0 && pct < 100 ? segGap : 0);
+
   return (
     <Svg width={size} height={size} viewBox={`0 0 ${size} ${size}`}>
-      <Path d={dHealth} fill={healthColor} />
-      <Path d={dDanger} fill={dangerColor} />
+      <G rotation="-90" origin={`${cx}, ${cy}`}>
+        <Circle cx={cx} cy={cy} r={midR} stroke={trackColor} strokeWidth={ringW} fill="none" />
+        {reviewLen > 0.5 ? (
+          <Circle
+            cx={cx}
+            cy={cy}
+            r={midR}
+            stroke={dangerColor}
+            strokeWidth={ringW}
+            fill="none"
+            strokeDasharray={`${reviewLen} ${C - reviewLen}`}
+            strokeDashoffset={-reviewOffset}
+            strokeLinecap="round"
+          />
+        ) : null}
+        {healthLen > 0.5 ? (
+          <Circle
+            cx={cx}
+            cy={cy}
+            r={midR}
+            stroke={healthColor}
+            strokeWidth={ringW}
+            fill="none"
+            strokeDasharray={`${healthLen} ${C - healthLen}`}
+            strokeLinecap="round"
+          />
+        ) : null}
+      </G>
     </Svg>
   );
 }
@@ -115,18 +170,38 @@ function AccordionRow({
   );
 }
 
-function pieColors(theme: ShellTheme) {
-  if (theme.mode === 'dark') {
-    return {
-      health: '#38bdf8',
-      danger: '#f472b6',
-      track: 'rgba(148, 163, 184, 0.22)',
-    };
-  }
+type StatusPalette = {
+  blurTint: 'light' | 'dark';
+  glassBg: string;
+  glassBorder: string;
+  glassSheen: string;
+  health: string;
+  review: string;
+  track: string;
+  pillTrust: string;
+  pillReview: string;
+};
+
+function statusPalette(theme: ShellTheme): StatusPalette {
+  const dark = theme.mode === 'dark';
   return {
-    health: '#0284c7',
-    danger: '#db2777',
-    track: 'rgba(15, 23, 42, 0.08)',
+    blurTint: dark ? 'dark' : 'light',
+    glassBg: dark ? 'rgba(19, 19, 22, 0.68)' : 'rgba(255, 255, 255, 0.58)',
+    glassBorder: theme.borderSubtle,
+    glassSheen: dark ? 'rgba(255, 255, 255, 0.07)' : 'rgba(255, 255, 255, 0.92)',
+    health: theme.accent,
+    review: accentAlpha(theme.accent, dark ? 0.4 : 0.36),
+    track: theme.accentSoft,
+    pillTrust: theme.accentSoft,
+    pillReview: accentAlpha(theme.accent, 0.1),
+  };
+}
+
+function pieSegmentColors(theme: ShellTheme, pressed: boolean) {
+  return {
+    health: theme.accent,
+    danger: accentAlpha(theme.accent, pressed ? 0.55 : 0.32),
+    track: accentAlpha(theme.accent, theme.mode === 'dark' ? 0.14 : 0.1),
   };
 }
 
@@ -169,6 +244,12 @@ export function CircleAccountStatusSection({ theme, accountSeed, trustSessionUse
     void load();
   }, [load]);
 
+  useEffect(() => {
+    return subscribeAccountTrustRefresh(() => {
+      void load();
+    });
+  }, [load]);
+
   const onRefreshScan = useCallback(async () => {
     const uid = trustSessionUserId?.trim();
     if (!uid) return;
@@ -198,7 +279,10 @@ export function CircleAccountStatusSection({ theme, accountSeed, trustSessionUse
     setOpen((prev) => (prev === key ? null : key));
   };
 
-  const { health: healthColor, danger: dangerColor } = pieColors(theme);
+  const palette = useMemo(() => statusPalette(theme), [theme]);
+  const [piePressed, setPiePressed] = useState(false);
+  const pieFill = useMemo(() => pieSegmentColors(theme, piePressed), [theme, piePressed]);
+  const shadowColor = useMemo(() => fadeOvalGroundColor(theme), [theme]);
   const bodyMuted = theme.textMuted;
 
   const shadowBody = t('pref.circleStatus.shadowBody');
@@ -215,47 +299,95 @@ export function CircleAccountStatusSection({ theme, accountSeed, trustSessionUse
 
   return (
     <>
-      <Text style={[styles.sectionLabel, { color: theme.accent }]}>{t('pref.circleStatus.section')}</Text>
-      <View
+      <Text style={[styles.sectionLabel, { color: theme.textMuted }]}>{t('pref.circleStatus.section')}</Text>
+      <BlurChrome
+        intensity={theme.mode === 'dark' ? 52 : 72}
+        tint={palette.blurTint}
         style={[
-          styles.card,
+          styles.glassCard,
           {
-            backgroundColor: theme.surface,
-            borderColor: theme.mode === 'dark' ? theme.borderSubtle : 'transparent',
-            borderWidth: theme.mode === 'dark' ? StyleSheet.hairlineWidth : 0,
+            backgroundColor: palette.glassBg,
+            borderColor: palette.glassBorder,
           },
           theme.mode === 'light' && Platform.OS === 'web'
-            ? { boxShadow: '0 1px 6px rgba(15, 23, 42, 0.06)' }
-            : theme.mode === 'light'
-              ? {
-                  shadowColor: '#0f172a',
-                  shadowOffset: { width: 0, height: 1 },
-                  shadowOpacity: 0.06,
-                  shadowRadius: 6,
-                  elevation: 2,
-                }
-              : {},
+            ? ({ backdropFilter: 'blur(20px)' } as object)
+            : {},
         ]}
       >
-        <View style={styles.heroRow}>
-          <StatusPie healthPct={healthPct} healthColor={healthColor} dangerColor={dangerColor} />
-          <View style={styles.heroCopy}>
-            <View style={styles.heroTitleRow}>
-              <Text style={[styles.heroTitle, { color: theme.text }]}>{t('pref.circleStatus.heroTitle')}</Text>
-              {trustSessionUserId ? (
-                <Pressable
-                  onPress={() => void onRefreshScan()}
-                  disabled={refreshing}
-                  style={({ pressed }) => [styles.refreshBtn, pressed && { opacity: 0.75 }]}
-                >
-                  {refreshing ? (
-                    <ActivityIndicator size="small" color={theme.accent} />
-                  ) : (
-                    <Text style={[styles.refreshBtnText, { color: theme.accent }]}>{t('pref.circleStatus.refreshCta')}</Text>
-                  )}
-                </Pressable>
-              ) : null}
+        <View style={[styles.glassSheen, { backgroundColor: palette.glassSheen }]} pointerEvents="none" />
+        <View style={styles.heroBlock}>
+          <View style={styles.heroHeader}>
+            <Text style={[styles.heroTitle, { color: theme.text }]}>{t('pref.circleStatus.heroTitle')}</Text>
+            {trustSessionUserId ? (
+              <Pressable
+                onPress={() => void onRefreshScan()}
+                disabled={refreshing}
+                style={({ pressed }) => [
+                  styles.refreshBtn,
+                  {
+                    borderColor: palette.glassBorder,
+                    backgroundColor: theme.mode === 'dark' ? 'rgba(255,255,255,0.06)' : 'rgba(255,255,255,0.45)',
+                  },
+                  pressed && { opacity: 0.75 },
+                ]}
+              >
+                {refreshing ? (
+                  <ActivityIndicator size="small" color={theme.accent} />
+                ) : (
+                  <Text style={[styles.refreshBtnText, { color: theme.accent }]}>{t('pref.circleStatus.refreshCta')}</Text>
+                )}
+              </Pressable>
+            ) : null}
+          </View>
+
+          <View style={styles.heroRow}>
+            <View style={styles.graphicCluster}>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={t('pref.circleStatus.pieA11y')}
+                accessibilityHint={t('pref.circleStatus.pieHint')}
+                onPressIn={() => {
+                  if (Platform.OS !== 'web') {
+                    LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+                  }
+                  setPiePressed(true);
+                }}
+                onPressOut={() => setPiePressed(false)}
+                style={styles.piePressable}
+              >
+                <FadeOvalShadow
+                  width={88}
+                  height={18}
+                  color={shadowColor}
+                  style={styles.pieFadeShadow}
+                />
+                <View style={[styles.pieRingHost, piePressed && styles.pieRingHostPressed]}>
+                  <StatusPie
+                    healthPct={healthPct}
+                    healthColor={pieFill.health}
+                    dangerColor={pieFill.danger}
+                    trackColor={pieFill.track}
+                    size={112}
+                  />
+                </View>
+              </Pressable>
+              <View style={styles.mascotStage}>
+                <FadeOvalShadow
+                  width={54}
+                  height={14}
+                  color={shadowColor}
+                  style={styles.mascotFadeShadow}
+                />
+                <Image
+                  source={STATUS_MASCOT}
+                  style={styles.mascotImg}
+                  resizeMode="contain"
+                  accessibilityLabel="Circle status mascot"
+                />
+              </View>
             </View>
+
+            <View style={styles.heroCopy}>
             {loading ? (
               <View style={styles.inlineLoad}>
                 <ActivityIndicator size="small" color={theme.accent} />
@@ -268,16 +400,29 @@ export function CircleAccountStatusSection({ theme, accountSeed, trustSessionUse
                   .replace('{danger}', String(attentionPct))}
               </Text>
             )}
-            <View style={styles.legendRow}>
-              <View style={styles.legendItem}>
-                <View style={[styles.legendSwatch, { backgroundColor: healthColor }]} />
-                <Text style={[styles.legendText, { color: bodyMuted }]}>{t('pref.circleStatus.legendHealth')}</Text>
+            {piePressed ? (
+              <View style={[styles.pieDetailRail, { borderColor: palette.glassBorder, backgroundColor: theme.accentSoft }]}>
+                <View style={styles.pieDetailRow}>
+                  <Text style={[styles.pieDetailPct, { color: theme.accent }]}>{healthPct}%</Text>
+                  <Text style={[styles.pieDetailLabel, { color: theme.text }]}>{t('pref.circleStatus.legendHealth')}</Text>
+                </View>
+                <View style={styles.pieDetailRow}>
+                  <Text style={[styles.pieDetailPct, { color: palette.review }]}>{attentionPct}%</Text>
+                  <Text style={[styles.pieDetailLabel, { color: bodyMuted }]}>{t('pref.circleStatus.legendDanger')}</Text>
+                </View>
               </View>
-              <View style={styles.legendItem}>
-                <View style={[styles.legendSwatch, { backgroundColor: dangerColor }]} />
+            ) : null}
+            <View style={styles.legendRow}>
+              <View style={[styles.legendPill, { backgroundColor: palette.pillTrust, borderColor: palette.glassBorder }]}>
+                <View style={[styles.legendSwatch, { backgroundColor: palette.health }]} />
+                <Text style={[styles.legendText, { color: theme.text }]}>{t('pref.circleStatus.legendHealth')}</Text>
+              </View>
+              <View style={[styles.legendPill, { backgroundColor: palette.pillReview, borderColor: palette.glassBorder }]}>
+                <View style={[styles.legendSwatch, { backgroundColor: palette.review }]} />
                 <Text style={[styles.legendText, { color: bodyMuted }]}>{t('pref.circleStatus.legendDanger')}</Text>
               </View>
             </View>
+          </View>
           </View>
         </View>
         <Text style={[styles.disclaimer, { color: theme.textMuted }]}>
@@ -290,7 +435,7 @@ export function CircleAccountStatusSection({ theme, accountSeed, trustSessionUse
           onToggle={() => toggle('shadow')}
           title={t('pref.circleStatus.shadowTitle')}
           subtitle={t('pref.circleStatus.shadowSub').replace('{pct}', String(shadowPct))}
-          borderColor={theme.borderSubtle}
+          borderColor={palette.glassBorder}
         >
           <Text style={[styles.detailPara, { color: theme.text }]}>{shadowBody}</Text>
         </AccordionRow>
@@ -300,8 +445,11 @@ export function CircleAccountStatusSection({ theme, accountSeed, trustSessionUse
           expanded={open === 'blocks'}
           onToggle={() => toggle('blocks')}
           title={t('pref.circleStatus.blocksTitle')}
-          subtitle={t('pref.circleStatus.blocksSubLive').replace('{n}', String(blocksCount))}
-          borderColor={theme.borderSubtle}
+          subtitle={(useLive ? t('pref.circleStatus.blocksSubLive') : t('pref.circleStatus.blocksSub')).replace(
+            '{n}',
+            String(blocksCount),
+          )}
+          borderColor={palette.glassBorder}
         >
           <Text style={[styles.detailPara, { color: theme.text }]}>{blocksBody}</Text>
         </AccordionRow>
@@ -316,7 +464,7 @@ export function CircleAccountStatusSection({ theme, accountSeed, trustSessionUse
               ? t('pref.circleStatus.securitySubLive')
               : t('pref.circleStatus.securitySub')
           }
-          borderColor={theme.borderSubtle}
+          borderColor={palette.glassBorder}
           isLast
         >
           {scanMeta ? (
@@ -324,7 +472,7 @@ export function CircleAccountStatusSection({ theme, accountSeed, trustSessionUse
           ) : null}
           <Text style={[styles.detailPara, { color: theme.text, marginTop: scanMeta ? 8 : 0 }]}>{securityExpandedBody}</Text>
         </AccordionRow>
-      </View>
+      </BlurChrome>
     </>
   );
 }
@@ -338,29 +486,137 @@ const styles = StyleSheet.create({
     marginBottom: 6,
     marginLeft: 2,
   },
-  card: {
-    borderRadius: 8,
+  glassCard: {
+    borderRadius: 18,
     overflow: 'hidden',
     marginBottom: 14,
+    borderWidth: 1,
+  },
+  glassSheen: {
+    position: 'absolute',
+    top: 0,
+    left: 12,
+    right: 12,
+    height: 1,
+    zIndex: 1,
+  },
+  heroBlock: {
+    paddingHorizontal: 14,
+    paddingTop: 12,
+    paddingBottom: 8,
+  },
+  heroHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+    marginBottom: 12,
   },
   heroRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 14,
-    paddingHorizontal: 14,
-    paddingTop: 14,
-    paddingBottom: 8,
   },
-  heroCopy: { flex: 1, minWidth: 0 },
-  heroTitleRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
-  heroTitle: { fontSize: 16, fontWeight: '700', letterSpacing: -0.2, flex: 1 },
-  refreshBtn: { paddingVertical: 4, paddingHorizontal: 8 },
+  graphicCluster: {
+    flexDirection: 'row',
+    alignItems: 'flex-end',
+    flexShrink: 0,
+  },
+  piePressable: {
+    width: 118,
+    height: 124,
+    alignItems: 'center',
+    justifyContent: 'flex-end',
+    flexShrink: 0,
+  },
+  pieFadeShadow: {
+    position: 'absolute',
+    bottom: 4,
+    alignSelf: 'center',
+  },
+  pieRingHost: {
+    width: 112,
+    height: 112,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 6,
+  },
+  pieRingHostPressed: {
+    transform: [{ scale: 1.04 }],
+  },
+  mascotStage: {
+    width: 60,
+    height: 82,
+    marginLeft: -8,
+    marginBottom: 4,
+    alignItems: 'center',
+    justifyContent: 'flex-end',
+  },
+  mascotFadeShadow: {
+    position: 'absolute',
+    bottom: 6,
+    alignSelf: 'center',
+    zIndex: 0,
+  },
+  mascotImg: {
+    width: 64,
+    height: 64,
+    marginBottom: 8,
+    zIndex: 1,
+  },
+  heroCopy: {
+    flex: 1,
+    minWidth: 0,
+    alignSelf: 'center',
+  },
+  heroTitle: { fontSize: 17, fontWeight: '800', letterSpacing: -0.35, flex: 1 },
+  refreshBtn: {
+    paddingVertical: 6,
+    paddingHorizontal: 10,
+    borderRadius: 999,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
   refreshBtnText: { fontSize: 12, fontWeight: '700' },
   inlineLoad: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 6 },
-  heroSub: { marginTop: 6, fontSize: 13, fontWeight: '500', lineHeight: 18 },
-  legendRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 12, marginTop: 10 },
-  legendItem: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  legendSwatch: { width: 10, height: 10, borderRadius: 3 },
+  heroSub: { marginTop: 0, fontSize: 13, fontWeight: '500', lineHeight: 19 },
+  pieDetailRail: {
+    marginTop: 10,
+    paddingVertical: 10,
+    paddingHorizontal: 12,
+    borderRadius: 12,
+    borderWidth: StyleSheet.hairlineWidth,
+    gap: 8,
+  },
+  pieDetailRow: {
+    flexDirection: 'row',
+    alignItems: 'baseline',
+    gap: 8,
+  },
+  pieDetailPct: {
+    fontSize: 24,
+    fontWeight: '800',
+    letterSpacing: -0.6,
+    fontVariant: ['tabular-nums'],
+    minWidth: 52,
+  },
+  pieDetailLabel: {
+    fontSize: 12,
+    fontWeight: '700',
+    letterSpacing: 0.3,
+    textTransform: 'uppercase',
+  },
+  legendRow: { flexDirection: 'column', gap: 6, marginTop: 10 },
+  legendPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingVertical: 6,
+    paddingHorizontal: 10,
+    borderRadius: 10,
+    alignSelf: 'flex-start',
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  legendSwatch: { width: 8, height: 8, borderRadius: 999 },
   legendText: { fontSize: 12, fontWeight: '600' },
   disclaimer: {
     fontSize: 11,

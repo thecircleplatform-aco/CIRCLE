@@ -1,3 +1,4 @@
+import type { CircleCertificateInfo } from './circleSpacesApi';
 import { sessionHeaders } from './circleSession';
 import { apiErrorOrHttpFallback } from './apiUserFacingError';
 import { circleApiBaseUrl, localCircleApiFallbackCandidates } from './circleApiEnv';
@@ -625,6 +626,57 @@ export async function fetchAdminAuditLogs(sessionUserId: string, limit = 80): Pr
   return Array.isArray(data.items) ? (data.items as AuditLogItem[]) : [];
 }
 
+export type PrivateCircleUpgradeApplication = {
+  id: string;
+  privateCircleId: string;
+  applicantUserId: string;
+  applicantName: string;
+  circleTitle: string;
+  communityCircleId: string;
+  memberCount: number;
+  status: string;
+  trustScore: number;
+  moderationScore: number;
+  activityScore: number;
+  reviewNotes: string | null;
+  createdAt: number;
+  reviewedAt: number | null;
+};
+
+export async function fetchAdminPrivateCircleUpgrades(
+  sessionUserId: string,
+  opts?: { status?: string; limit?: number }
+): Promise<PrivateCircleUpgradeApplication[]> {
+  const q = new URLSearchParams();
+  if (opts?.status) q.set('status', opts.status);
+  if (opts?.limit != null) q.set('limit', String(opts.limit));
+  const data = await adminFetch(
+    sessionUserId,
+    `/api/admin/private-circle-upgrades${q.toString() ? `?${q}` : ''}`,
+    undefined,
+    'admin_pc_upgrades'
+  );
+  return Array.isArray(data.applications) ? (data.applications as PrivateCircleUpgradeApplication[]) : [];
+}
+
+export async function reviewAdminPrivateCircleUpgrade(
+  sessionUserId: string,
+  applicationId: string,
+  payload: { approve: boolean; notes?: string }
+): Promise<{ status: string; publicCircleId?: string; slug?: string }> {
+  const data = await adminFetch(
+    sessionUserId,
+    `/api/admin/private-circle-upgrades/${encodeURIComponent(applicationId)}/review`,
+    { method: 'POST', body: JSON.stringify(payload) },
+    'admin_pc_upgrade_review'
+  );
+  return {
+    status: String(data.status ?? ''),
+    publicCircleId: data.publicCircleId != null ? String(data.publicCircleId) : undefined,
+    slug: data.slug != null ? String(data.slug) : undefined,
+  };
+}
+
 export async function fetchAdminCircles(
   sessionUserId: string,
   opts?: { search?: string; limit?: number }
@@ -735,6 +787,125 @@ export async function bindCircleAdmin(
     'admin_circle_bind_admin'
   );
   return (data.admin || null) as CircleBoundAdmin | null;
+}
+
+export type CircleRegistryAdmin = {
+  circleId: string;
+  ownerUserId: string | null;
+  ageRestriction: string;
+  securityLevel: string;
+  securityLevelOverride: string | null;
+  foundedAt: number;
+  updatedAt: number;
+  securityComputed: string;
+};
+
+export type CircleRegistryBundle = {
+  circle: {
+    id: string;
+    slug: string;
+    title: string;
+    iconUrl: string | null;
+    bannerUrl: string | null;
+    rulesText: string | null;
+    memberCount: number;
+    createdAt: number;
+  };
+  registry: CircleRegistryAdmin;
+  certificate: CircleCertificateInfo | null;
+  growth: { label: string; members7d: number; members30d: number; pct30d: number };
+};
+
+export async function fetchAdminCircleRegistry(
+  sessionUserId: string,
+  circleId: string
+): Promise<CircleRegistryBundle> {
+  const data = await adminFetch(
+    sessionUserId,
+    `/api/admin/circles/${encodeURIComponent(circleId)}/registry`,
+    undefined,
+    'admin_circle_registry'
+  );
+  return {
+    circle: data.circle as CircleRegistryBundle['circle'],
+    registry: data.registry as CircleRegistryAdmin,
+    certificate: (data.certificate || null) as CircleCertificateInfo | null,
+    growth: data.growth as CircleRegistryBundle['growth'],
+  };
+}
+
+export async function updateAdminCircleRegistry(
+  sessionUserId: string,
+  circleId: string,
+  payload: {
+    title?: string;
+    slug?: string;
+    bannerUrl?: string | null;
+    rulesText?: string | null;
+    ownerUserId?: string | null;
+    ageRestriction?: string;
+    securityLevelOverride?: string | null;
+  }
+): Promise<CircleRegistryBundle> {
+  const data = await adminFetch(
+    sessionUserId,
+    `/api/admin/circles/${encodeURIComponent(circleId)}/registry`,
+    { method: 'PUT', body: JSON.stringify(payload) },
+    'admin_circle_registry_update'
+  );
+  return {
+    circle: data.circle as CircleRegistryBundle['circle'],
+    registry: data.registry as CircleRegistryAdmin,
+    certificate: (data.certificate || null) as CircleCertificateInfo | null,
+    growth: data.growth as CircleRegistryBundle['growth'],
+  };
+}
+
+export async function postAdminCircleCertificate(
+  sessionUserId: string,
+  circleId: string,
+  payload: {
+    approve?: boolean;
+    status?: string;
+    reviewNotes?: string;
+    platformLiabilityPct?: number;
+    adminLiabilityPct?: number;
+  }
+): Promise<CircleCertificateInfo | null> {
+  const data = await adminFetch(
+    sessionUserId,
+    `/api/admin/circles/${encodeURIComponent(circleId)}/certificate`,
+    { method: 'POST', body: JSON.stringify(payload) },
+    'admin_circle_certificate'
+  );
+  return (data.certificate || null) as CircleCertificateInfo | null;
+}
+
+export async function putAdminCircleCertificate(
+  sessionUserId: string,
+  circleId: string,
+  payload: { status?: string; reviewNotes?: string; platformLiabilityPct?: number; adminLiabilityPct?: number }
+): Promise<CircleCertificateInfo | null> {
+  const data = await adminFetch(
+    sessionUserId,
+    `/api/admin/circles/${encodeURIComponent(circleId)}/certificate`,
+    { method: 'PUT', body: JSON.stringify(payload) },
+    'admin_circle_certificate_update'
+  );
+  return (data.certificate || null) as CircleCertificateInfo | null;
+}
+
+export async function recomputeAdminCircleMetrics(
+  sessionUserId: string,
+  circleId: string
+): Promise<{ label: string; members7d: number; members30d: number; pct30d: number }> {
+  const data = await adminFetch(
+    sessionUserId,
+    `/api/admin/circles/${encodeURIComponent(circleId)}/metrics/recompute`,
+    { method: 'POST', body: '{}' },
+    'admin_circle_metrics'
+  );
+  return data.growth as { label: string; members7d: number; members30d: number; pct30d: number };
 }
 
 export async function unbindCircleAdmin(
@@ -928,6 +1099,8 @@ export type AdminTeamMember = {
   role: string;
   bio: string;
   focus: string;
+  /** `founder` | `cofounder` — golden badge on Help → Crew */
+  badge?: string;
   imageSeed?: string;
   imageUrl?: string;
 };

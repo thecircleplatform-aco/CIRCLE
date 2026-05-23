@@ -24,6 +24,9 @@ function mapAuthError(res, err) {
     QR_NOT_FOUND: [404, 'qr_not_found'],
     QR_EXPIRED: [410, 'qr_expired'],
     QR_USED: [409, 'qr_used'],
+    NOT_PENDING_DELETION: [400, 'not_pending_deletion'],
+    DELETION_EXPIRED: [410, 'deletion_expired'],
+    ACCOUNT_PENDING_DELETION: [403, 'account_pending_deletion'],
   };
   const m = map[c];
   if (m) {
@@ -58,6 +61,24 @@ function createAuthRouter() {
       const body = req.body || {};
       const emailOrCircleId = body.emailOrCircleId ?? body.email ?? body.circleId;
       const out = await authService.login({
+        emailOrCircleId,
+        password: body.password,
+      });
+      return res.status(200).json({ ok: true, ...out });
+    } catch (e) {
+      return mapAuthError(res, e);
+    }
+  });
+
+  r.post('/restore-account', async (req, res) => {
+    const lim = hit(`restore:${clientKey(req)}`, { windowMs: 15 * 60 * 1000, max: 20 });
+    if (!lim.ok) {
+      return res.status(429).json({ ok: false, error: 'rate_limited', retryAfterMs: lim.retryAfterMs });
+    }
+    try {
+      const body = req.body || {};
+      const emailOrCircleId = body.emailOrCircleId ?? body.email ?? body.circleId;
+      const out = await authService.restoreDeletedAccount({
         emailOrCircleId,
         password: body.password,
       });

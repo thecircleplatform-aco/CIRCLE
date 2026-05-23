@@ -24,8 +24,8 @@ function senderLabel(msg: ChatListMessage, currentUserId: string | null): string
   ) {
     return 'Support';
   }
-  if (sid === GHOST_AGENT_ID) return 'Ghost Security';
-  if (sid === EDDIE_AGENT_ID) return 'Eddie Companion';
+  if (sid === GHOST_AGENT_ID) return 'Ghost';
+  if (sid === EDDIE_AGENT_ID) return 'Eddie';
   const dn =
     'senderDisplayName' in msg &&
     typeof (msg as { senderDisplayName?: string }).senderDisplayName === 'string'
@@ -74,8 +74,8 @@ function serverSenderDisplay(msg: ChatListMessage): string | undefined {
 /** Display name for the author of the quoted message (bubble + composer). */
 export function replyAuthorLabel(reply: MessageReplyTo, currentUserId: string | null): string {
   if (reply.senderId && currentUserId && reply.senderId === currentUserId) return 'You';
-  if (reply.senderId === GHOST_AGENT_ID) return 'Ghost Security';
-  if (reply.senderId === EDDIE_AGENT_ID) return 'Eddie Companion';
+  if (reply.senderId === GHOST_AGENT_ID) return 'Ghost';
+  if (reply.senderId === EDDIE_AGENT_ID) return 'Eddie';
   const dn =
     typeof reply.senderDisplayName === 'string' ? reply.senderDisplayName.trim() : '';
   if (dn.length > 0) {

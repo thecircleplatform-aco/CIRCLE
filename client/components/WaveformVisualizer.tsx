@@ -1,6 +1,7 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { LayoutChangeEvent, StyleSheet, View } from 'react-native';
 import Svg, { Circle, Defs, LinearGradient, Path, Rect, Stop } from 'react-native-svg';
+import { runOnJS, useAnimatedReaction, useSharedValue, withTiming } from 'react-native-reanimated';
 
 import { useShellTheme } from '../contexts/ShellThemeContext';
 import { CHAT_BUBBLE } from '../lib/chatBubbleTheme';
@@ -18,6 +19,9 @@ type Props = {
    * `sticks` — vertical level bars (composer / compact surfaces).
    */
   presentation?: 'wave' | 'dots' | 'sticks';
+  /** Override stick colors (Telegram voice bubble). */
+  stickPlayedColor?: string;
+  stickIdleColor?: string;
 };
 
 function resampleLevels(levels: number[], target: number): number[] {
@@ -128,9 +132,9 @@ function stickSpecs(
   const sm = smoothTriple(raw);
   const gap = Math.max(1, Math.min(3, width * 0.02));
   const totalGap = gap * Math.max(0, n - 1);
-  const stickW = Math.max(1.5, (width - totalGap) / n);
+  const stickW = Math.max(2, (width - totalGap) / n);
   const innerH = Math.max(4, height - padY * 2);
-  const minH = Math.max(2, innerH * 0.12);
+  const minH = Math.max(3, innerH * 0.14);
   const out: StickSpec[] = [];
   for (let i = 0; i < n; i++) {
     const hNorm = sm[i] ?? 0.12;
@@ -174,6 +178,8 @@ export function WaveformVisualizer({
   height = 34,
   variant = 'incoming',
   presentation = 'wave',
+  stickPlayedColor,
+  stickIdleColor,
 }: Props) {
   const { theme } = useShellTheme();
   const [w, setW] = useState(0);
@@ -214,32 +220,58 @@ export function WaveformVisualizer({
   }, [presentation, widthPx, height, levels, barCount, padY]);
 
   const prog = progress == null ? null : Math.max(0, Math.min(1, progress));
+  const progressSv = useSharedValue(prog ?? 0);
+  const [displayProgress, setDisplayProgress] = useState(prog ?? 0);
+
+  useEffect(() => {
+    if (prog == null) return;
+    progressSv.value = withTiming(prog, { duration: 120 });
+  }, [prog, progressSv]);
+
+  useAnimatedReaction(
+    () => progressSv.value,
+    (next, prev) => {
+      if (next === prev) return;
+      runOnJS(setDisplayProgress)(next);
+    },
+    [progressSv]
+  );
+
+  const renderProgress = prog == null ? null : displayProgress;
   const outgoing = variant === 'outgoing';
 
   /** Outgoing bubble is light cyan (`CHAT_BUBBLE.outgoingBg`); white fills read as invisible. */
   const playedA = outgoing ? CHAT_BUBBLE.metaOutgoing : theme.accent;
   const playedB = outgoing ? CHAT_BUBBLE.mentionLinkOutgoing : theme.accent;
   const idleA = outgoing
-    ? 'rgba(31, 127, 170, 0.28)'
+    ? 'rgba(91, 143, 168, 0.28)'
     : theme.mode === 'dark'
-      ? 'rgba(148,163,184,0.45)'
-      : 'rgba(94,92,230,0.22)';
+      ? 'rgba(148,163,184,0.42)'
+      : 'rgba(34, 158, 217, 0.22)';
   const idleB = outgoing
-    ? 'rgba(3, 105, 161, 0.18)'
+    ? 'rgba(91, 143, 168, 0.16)'
     : theme.mode === 'dark'
-      ? 'rgba(148,163,184,0.28)'
-      : 'rgba(15,23,42,0.12)';
+      ? 'rgba(148,163,184,0.26)'
+      : 'rgba(15,23,42,0.1)';
 
   const strokeTop = outgoing
-    ? 'rgba(31, 127, 170, 0.35)'
+    ? 'rgba(91, 143, 168, 0.32)'
     : theme.mode === 'dark'
-      ? 'rgba(196,181,253,0.55)'
-      : 'rgba(94,92,230,0.35)';
+      ? 'rgba(126, 184, 212, 0.45)'
+      : 'rgba(34, 158, 217, 0.28)';
   const dotFill = outgoing ? CHAT_BUBBLE.metaOutgoing : theme.accent;
-  const stickFill = outgoing ? CHAT_BUBBLE.metaOutgoing : theme.accent;
+  const stickFill =
+    stickPlayedColor ?? (outgoing ? CHAT_BUBBLE.metaOutgoing : theme.accent);
+  const stickIdle =
+    stickIdleColor ??
+    (outgoing
+      ? 'rgba(91, 143, 168, 0.28)'
+      : theme.mode === 'dark'
+        ? 'rgba(148,163,184,0.42)'
+        : 'rgba(34, 158, 217, 0.22)');
 
-  const p0 = prog == null ? 0 : prog;
-  const p1 = prog == null ? 1 : Math.min(1, prog + 0.0001);
+  const p0 = renderProgress == null ? 0 : renderProgress;
+  const p1 = renderProgress == null ? 1 : Math.min(1, renderProgress + 0.0001);
 
   return (
     <View style={[styles.wrap, { height }]} onLayout={onLayout}>
@@ -261,9 +293,10 @@ export function WaveformVisualizer({
           {sticks.map((s, i) => {
             const nSt = sticks.length;
             const t = nSt <= 1 ? 0 : i / (nSt - 1);
-            const played = prog == null ? true : t <= prog + 0.001;
-            const fill = played ? stickFill : idleA;
-            const op = played ? s.opacity : Math.min(1, s.opacity * 0.58);
+            const played = renderProgress == null ? true : t <= renderProgress + 0.001;
+            const fill = played ? stickFill : stickIdle;
+            const op = played ? Math.min(1, s.opacity + 0.14) : Math.min(1, s.opacity * 0.68);
+            const cap = Math.min(s.w * 0.5, 4);
             return (
               <Rect
                 key={i}
@@ -271,8 +304,8 @@ export function WaveformVisualizer({
                 y={s.y}
                 width={s.w}
                 height={s.h}
-                rx={Math.min(s.w * 0.42, 3)}
-                ry={Math.min(s.w * 0.42, 3)}
+                rx={cap}
+                ry={cap}
                 fill={fill}
                 opacity={op}
               />

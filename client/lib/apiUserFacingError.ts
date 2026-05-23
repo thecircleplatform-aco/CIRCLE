@@ -21,6 +21,8 @@ const PRESERVE_EXACT_MESSAGE = new Set<string>([
 const OVERRIDES: Record<string, string> = {
   server_error: 'Something went wrong on our end. Please try again in a moment.',
   not_found: "We couldn't find that resource on the server.",
+  read_summary_route_missing:
+    'Read receipts need a newer Circle API. Restart the API server (port 3004) and reload the app.',
   not_member: "You're not a member of this circle.",
   forbidden: "You don't have permission to do that.",
   bad_request: 'That request was not valid.',

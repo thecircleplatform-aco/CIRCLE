@@ -13,7 +13,9 @@
     "admin:seed-superadmin": "node scripts/seed-superadmin.js",
     "admin:delete-blog-post": "node scripts/delete-cms-blog-post.js",
     "seed:circles": "node scripts/seed-circles.js",
+    "seed:explore": "node scripts/seed-explore-network.js",
     "test:admin": "node --test tests/admin-auth.test.js tests/admin-permissions.test.js",
+    "test:drops-feed": "node --test tests/drops-feed-circle.test.js",
     "deploy:fly": "fly deploy",
     "deploy:fly:remote": "fly deploy --remote-only"
   },
@@ -30,7 +32,8 @@
     "jsonwebtoken": "^9.0.3",
     "nodemailer": "^8.0.5",
     "pg": "^8.14.1",
-    "socket.io": "^4.8.1"
+    "socket.io": "^4.8.1",
+    "web-push": "^3.6.7"
   },
   "devDependencies": {
     "better-sqlite3": "^11.8.1"

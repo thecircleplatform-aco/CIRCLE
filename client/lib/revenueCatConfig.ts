@@ -21,3 +21,28 @@ export function revenueCatApiKey(): string {
   );
 }
 
+/** When false, never call Purchases.configure (avoids RevenueCat "Wrong API Key" fatal dialog on Fly APKs). */
+export function revenueCatDisabled(): boolean {
+  const extra = (Constants.expoConfig?.extra || {}) as Record<string, unknown>;
+  if (extra.revenueCatDisabled === true) return true;
+  const flag = (process.env.EXPO_PUBLIC_REVENUECAT_DISABLED || '').trim().toLowerCase();
+  return flag === '1' || flag === 'true' || flag === 'yes';
+}
+
+/**
+ * Whether the native SDK should initialize. Test keys crash embedded/release-style bundles;
+ * use a production `goog_` / `appl_` key or set EXPO_PUBLIC_REVENUECAT_DISABLED=true for sideload APKs.
+ */
+export function revenueCatActive(): boolean {
+  if (!revenueCatDisabled()) {
+    const key = revenueCatApiKey();
+    if (!key) return false;
+    const isTestKey = /^test_/i.test(key);
+    const devRuntime = typeof __DEV__ !== 'undefined' && __DEV__;
+    const debugBuild = Constants.debugMode === true;
+    if (isTestKey && !devRuntime && !debugBuild) return false;
+    return true;
+  }
+  return false;
+}
+

@@ -623,6 +623,34 @@ async function recordUniqueViews(viewerId, posts) {
   }
 }
 
+async function buildCircleFeedFilter({ circleId, userId, one: oneFn = one }) {
+  const circleIdTrim = circleId ? String(circleId).trim() : '';
+  if (!circleIdTrim) {
+    return { circleFilter: '', circleParams: [] };
+  }
+
+  const circle = await oneFn(`SELECT id FROM circles WHERE id = ? LIMIT 1`, [circleIdTrim]);
+  if (!circle?.id) {
+    const err = new Error('NOT_FOUND');
+    err.code = 'NOT_FOUND';
+    throw err;
+  }
+
+  const member = await oneFn(
+    `SELECT 1 AS ok FROM chat_members cm
+     INNER JOIN circles c ON c.chat_id = cm.chat_id AND c.id = ?
+     WHERE cm.user_id = ? LIMIT 1`,
+    [circleIdTrim, userId]
+  );
+  if (!member?.ok) {
+    const err = new Error('NOT_MEMBER');
+    err.code = 'NOT_MEMBER';
+    throw err;
+  }
+
+  return { circleFilter: ' AND p.circle_id = ?', circleParams: [circleIdTrim] };
+}
+
 async function listDropsFeed({ userId, mode = 'for_you', topic = null, limit = 20, cursor = null, circleId = null }) {
   const lim = Math.min(40, Math.max(8, Number(limit) || 20));
   const modeNorm = normalizeFeedMode(mode);
@@ -650,21 +678,7 @@ async function listDropsFeed({ userId, mode = 'for_you', topic = null, limit = 2
     : [];
   const cursorParams = cursorMs ? [cursorMs] : [];
 
-  let circleFilter = '';
-  const circleParams = [];
-  const circleIdTrim = circleId ? String(circleId).trim() : '';
-  if (circleIdTrim) {
-    const member = await one(
-      `SELECT 1 AS ok FROM chat_members cm
-       INNER JOIN circles c ON c.chat_id = cm.chat_id AND c.id = ?
-       WHERE cm.user_id = ? LIMIT 1`,
-      [circleIdTrim, userId]
-    );
-    if (member?.ok) {
-      circleFilter = ' AND p.circle_id = ?';
-      circleParams.push(circleIdTrim);
-    }
-  }
+  const { circleFilter, circleParams } = await buildCircleFeedFilter({ circleId, userId });
 
   let rows;
   if (modeNorm === 'circling') {
@@ -1114,6 +1128,7 @@ async function listAuthorPostsForProfile({ viewerUserId, authorUserId, limit = 2
 module.exports = {
   seedDropsPosts,
   createDrop,
+  buildCircleFeedFilter,
   listDropsFeed,
   toggleLike,
   toggleSave,
@@ -1129,4 +1144,5 @@ module.exports = {
   normalizeFeedMode,
   getDropsLimits,
   listAuthorPostsForProfile,
+  buildCircleFeedFilter,
 };

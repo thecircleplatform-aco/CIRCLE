@@ -1,32 +1,48 @@
-import React from 'react';
-import { Modal, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import React, { useEffect } from 'react';
+import { Modal, Platform, Pressable, StyleSheet, Text, View, Vibration } from 'react-native';
 import {
   clearIncomingDmVoiceInvite,
   requestDmCalleeJoinMeeting,
   setActiveTab,
   useNavigationStore,
 } from '../hooks/useNavigationStore';
+import { useAppUiLocale } from '../contexts/AppUiLocaleContext';
 import { shellPathForTab } from '../lib/chatRoute';
 import { useShellTheme } from '../contexts/ShellThemeContext';
 
 export default function DmIncomingVoiceCallOverlay() {
   const { theme } = useShellTheme();
+  const { t } = useAppUiLocale();
   const inv = useNavigationStore().incomingDmVoiceInvite;
+
+  useEffect(() => {
+    if (!inv) return;
+    if (Platform.OS === 'web') return;
+    const id = setInterval(() => {
+      try {
+        Vibration.vibrate(400);
+      } catch {
+        /* */
+      }
+    }, 1200);
+    return () => clearInterval(id);
+  }, [inv]);
 
   if (!inv) return null;
 
   return (
-    <Modal visible transparent animationType="fade">
-      <View style={styles.backdrop}>
-        <View style={[styles.card, { backgroundColor: theme.bg, borderColor: theme.roomsCardBorder }]}>
-          <Text style={[styles.title, { color: theme.roomsCardTitle }]}>Incoming call</Text>
-          <Text style={[styles.sub, { color: theme.roomsCardSub }]}>{inv.callerDisplayName}</Text>
-          <View style={styles.row}>
+    <Modal visible animationType="slide" presentationStyle="fullScreen">
+      <View style={[styles.full, { backgroundColor: theme.bg }]}>
+        <View style={styles.center}>
+          <Text style={[styles.kicker, { color: theme.accent }]}>{t('voice.incoming.title')}</Text>
+          <Text style={[styles.name, { color: theme.text }]}>{inv.callerDisplayName}</Text>
+          <View style={styles.actions}>
             <Pressable
-              style={[styles.btn, { backgroundColor: '#64748b' }]}
+              style={[styles.btn, styles.decline, { borderColor: theme.border }]}
               onPress={() => clearIncomingDmVoiceInvite()}
+              accessibilityRole="button"
             >
-              <Text style={styles.btnText}>Decline</Text>
+              <Text style={[styles.btnLabel, { color: theme.text }]}>{t('voice.incoming.decline')}</Text>
             </Pressable>
             <Pressable
               style={[styles.btn, { backgroundColor: theme.accent }]}
@@ -40,8 +56,9 @@ export default function DmIncomingVoiceCallOverlay() {
                 }
                 requestDmCalleeJoinMeeting(mid);
               }}
+              accessibilityRole="button"
             >
-              <Text style={[styles.btnText, { color: theme.accentFg }]}>Accept</Text>
+              <Text style={[styles.btnLabel, { color: theme.accentFg }]}>{t('voice.incoming.accept')}</Text>
             </Pressable>
           </View>
         </View>
@@ -51,30 +68,19 @@ export default function DmIncomingVoiceCallOverlay() {
 }
 
 const styles = StyleSheet.create({
-  backdrop: {
-    flex: 1,
-    backgroundColor: 'rgba(15, 23, 42, 0.55)',
-    alignItems: 'center',
-    justifyContent: 'center',
-    padding: 24,
-  },
-  card: {
-    width: '100%',
-    maxWidth: 360,
-    borderRadius: 10,
-    borderWidth: 1,
-    padding: 20,
-    gap: 10,
-  },
-  title: { fontWeight: '800', fontSize: 18 },
-  sub: { fontWeight: '600', fontSize: 15 },
-  row: { flexDirection: 'row', gap: 10, marginTop: 8 },
+  full: { flex: 1, justifyContent: 'center', padding: 24 },
+  center: { alignItems: 'center', gap: 16, width: '100%', maxWidth: 420, alignSelf: 'center' },
+  kicker: { fontSize: 14, fontWeight: '800', letterSpacing: 0.6, textTransform: 'uppercase' },
+  name: { fontSize: 28, fontWeight: '800', textAlign: 'center' },
+  actions: { flexDirection: 'row', gap: 12, marginTop: 24, width: '100%' },
   btn: {
     flex: 1,
-    borderRadius: 8,
-    minHeight: 44,
+    minHeight: 52,
+    borderRadius: 14,
     alignItems: 'center',
     justifyContent: 'center',
+    paddingHorizontal: 12,
   },
-  btnText: { color: '#fff', fontWeight: '800', fontSize: 14 },
+  decline: { borderWidth: StyleSheet.hairlineWidth },
+  btnLabel: { fontSize: 16, fontWeight: '800' },
 });

@@ -516,8 +516,344 @@ async function geminiSupportVoiceComposerPolish(input) {
   }
 }
 
+function sanitizeDeepSeekApiKey(raw) {
+  if (raw == null) return '';
+  let s = String(raw).trim();
+  if ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'"))) {
+    s = s.slice(1, -1).trim();
+  }
+  return s;
+}
+
+/**
+ * @param {TextTurnInput[]} historyForModel
+ * @param {string} userMsg
+ */
+function buildCompanionDeepSeekMessages(historyForModel, userMsg) {
+  const system =
+    'You are Circle AI inside the Circle app. Reply clearly and helpfully in the same language the user prefers when obvious. ' +
+    'Keep answers conversational. When asked to polish or rewrite text, return only the improved text with no quotes or preamble.';
+  /** @type {{ role: string; content: string }[]} */
+  const messages = [{ role: 'system', content: system }];
+  for (const t of historyForModel) {
+    if (!t || (t.role !== 'user' && t.role !== 'assistant')) continue;
+    const txt = String(t.text || '').trim().slice(0, 8000);
+    if (!txt) continue;
+    messages.push({ role: t.role === 'assistant' ? 'assistant' : 'user', content: txt });
+  }
+  const last = String(userMsg || '').trim().slice(0, 8000);
+  if (last) messages.push({ role: 'user', content: last });
+  return messages;
+}
+
+/**
+ * @param {{ messages: { role: string; content: string }[]; model: string; key: string; timeoutMs: number }} opts
+ */
+async function deepSeekChatCompletion(opts) {
+  const { messages, model, key, timeoutMs } = opts;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch('https://api.deepseek.com/v1/chat/completions', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${key}`,
+      },
+      signal: controller.signal,
+      body: JSON.stringify({
+        model,
+        temperature: 0.45,
+        max_tokens: 2048,
+        messages,
+      }),
+    });
+    let data = null;
+    try {
+      data = await res.json();
+    } catch {
+      data = null;
+    }
+    if (!res.ok) {
+      const msg =
+        typeof data?.error?.message === 'string' ? data.error.message : `DeepSeek HTTP ${res.status}`;
+      const err = new Error(msg.slice(0, 400));
+      err.code = 'DEEPSEEK_UPSTREAM';
+      throw err;
+    }
+    const raw = data?.choices?.[0]?.message?.content;
+    if (typeof raw !== 'string' || !raw.trim()) {
+      const err = new Error('empty_model_output');
+      err.code = 'DEEPSEEK_UPSTREAM';
+      throw err;
+    }
+    return raw.trim();
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * @param {{ messages: { role: string; content: string }[]; model: string; key: string; timeoutMs: number }} opts
+ * @param {(accumulated: string) => void} onDelta
+ */
+async function deepSeekChatCompletionStream(opts, onDelta) {
+  const { messages, model, key, timeoutMs } = opts;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch('https://api.deepseek.com/v1/chat/completions', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${key}`,
+      },
+      signal: controller.signal,
+      body: JSON.stringify({
+        model,
+        temperature: 0.45,
+        max_tokens: 2048,
+        messages,
+        stream: true,
+      }),
+    });
+    if (!res.ok) {
+      let data = null;
+      try {
+        data = await res.json();
+      } catch {
+        data = null;
+      }
+      const msg =
+        typeof data?.error?.message === 'string' ? data.error.message : `DeepSeek HTTP ${res.status}`;
+      const err = new Error(msg.slice(0, 400));
+      err.code = 'DEEPSEEK_UPSTREAM';
+      throw err;
+    }
+    const bodyStream = res.body;
+    if (!bodyStream || typeof bodyStream.getReader !== 'function') {
+      const err = new Error('stream_not_supported');
+      err.code = 'DEEPSEEK_UPSTREAM';
+      throw err;
+    }
+    const reader = bodyStream.getReader();
+    const dec = new TextDecoder();
+    let acc = '';
+    let lineBuf = '';
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      lineBuf += dec.decode(value, { stream: true });
+      const lines = lineBuf.split(/\r?\n/);
+      lineBuf = lines.pop() || '';
+      for (const line of lines) {
+        const t = line.trim();
+        if (!t.startsWith('data:')) continue;
+        const dataStr = t.slice(5).trim();
+        if (dataStr === '[DONE]') continue;
+        let json;
+        try {
+          json = JSON.parse(dataStr);
+        } catch {
+          continue;
+        }
+        const d = json?.choices?.[0]?.delta?.content;
+        if (typeof d === 'string' && d.length) {
+          acc += d;
+          onDelta(acc);
+        }
+      }
+    }
+    const out = acc.trim();
+    if (!out.length) {
+      const err = new Error('empty_model_output');
+      err.code = 'DEEPSEEK_UPSTREAM';
+      throw err;
+    }
+    return out;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function normalizeCompanionBody(body) {
+  const hist = Array.isArray(body.history)
+    ? body.history.filter((x) => x && (x.role === 'user' || x.role === 'assistant'))
+    : [];
+  const historyForModel = hist
+    .map((x) => ({
+      role: x.role,
+      text: String(x.text ?? '').slice(0, 24_000),
+    }))
+    .filter((x) => x.text.trim().length > 0)
+    .slice(-26);
+  const userMsg = typeof body.message === 'string' ? body.message.trim() : '';
+  const img = stripDataUrl(body.imageBase64 ?? '');
+  return { historyForModel, userMsg, img };
+}
+
+/**
+ * Text-only Circle AI companion via DeepSeek (note polish, chat, etc.).
+ * @param {Parameters<typeof geminiAiCompanionRespond>[0]} body
+ * @param {Parameters<typeof geminiAiCompanionRespond>[1]} opts
+ */
+async function deepSeekCompanionRespond(body, opts = {}) {
+  const env = getServerEnv();
+  const key = sanitizeDeepSeekApiKey(env.deepseek.apiKey);
+  if (!key) {
+    const err = new Error('deepseek_disabled');
+    err.code = 'DEEPSEEK_DISABLED';
+    throw err;
+  }
+  const { historyForModel, userMsg, img } = normalizeCompanionBody(body);
+  if (!userMsg && !img) {
+    const err = new Error('missing_message');
+    err.code = 'BAD_REQUEST';
+    throw err;
+  }
+  if (img) {
+    const err = new Error('companion_image_requires_gemini');
+    err.code = 'BAD_REQUEST';
+    throw err;
+  }
+  const model = env.deepseek.companionModel || 'deepseek-chat';
+  const timeoutMs =
+    typeof opts.timeoutMs === 'number' && opts.timeoutMs > 5000 ? opts.timeoutMs : env.deepseek.timeoutMs;
+  const messages = buildCompanionDeepSeekMessages(historyForModel, userMsg);
+  return deepSeekChatCompletion({ messages, model, key, timeoutMs });
+}
+
+/**
+ * @param {Parameters<typeof geminiAiCompanionRespondStream>[0]} body
+ * @param {Parameters<typeof geminiAiCompanionRespondStream>[1]} onDelta
+ * @param {Parameters<typeof geminiAiCompanionRespondStream>[2]} opts
+ */
+async function deepSeekCompanionRespondStream(body, onDelta, opts = {}) {
+  const env = getServerEnv();
+  const key = sanitizeDeepSeekApiKey(env.deepseek.apiKey);
+  if (!key) {
+    const err = new Error('deepseek_disabled');
+    err.code = 'DEEPSEEK_DISABLED';
+    throw err;
+  }
+  const { historyForModel, userMsg, img } = normalizeCompanionBody(body);
+  if (!userMsg && !img) {
+    const err = new Error('missing_message');
+    err.code = 'BAD_REQUEST';
+    throw err;
+  }
+  if (img) {
+    const err = new Error('companion_image_requires_gemini');
+    err.code = 'BAD_REQUEST';
+    throw err;
+  }
+  const model = env.deepseek.companionModel || 'deepseek-chat';
+  const timeoutMs =
+    typeof opts.timeoutMs === 'number' && opts.timeoutMs > 5000 ? opts.timeoutMs : env.deepseek.timeoutMs;
+  const messages = buildCompanionDeepSeekMessages(historyForModel, userMsg);
+  return deepSeekChatCompletionStream({ messages, model, key, timeoutMs }, onDelta);
+}
+
+/**
+ * Route companion AI: DeepSeek for text (default), Gemini when an image is attached or DeepSeek is unset.
+ * @param {Parameters<typeof geminiAiCompanionRespond>[0]} body
+ * @param {Parameters<typeof geminiAiCompanionRespond>[1]} opts
+ */
+async function companionAiRespond(body, opts = {}) {
+  const env = getServerEnv();
+  const { img } = normalizeCompanionBody(body);
+  const dsKey = sanitizeDeepSeekApiKey(env.deepseek.apiKey);
+  const hasGemini = Boolean(String(env.gemini.apiKey || '').trim());
+
+  if (img) {
+    if (!hasGemini) {
+      const err = new Error(
+        'Photo messages need Gemini on the Circle API. Set GEMINI_API_KEY in server/.env or send text only.'
+      );
+      err.code = 'GEMINI_DISABLED';
+      throw err;
+    }
+    return geminiAiCompanionRespond(body, opts);
+  }
+
+  if (dsKey) {
+    try {
+      return await deepSeekCompanionRespond(body, opts);
+    } catch (dsErr) {
+      if (hasGemini) {
+        try {
+          return await geminiAiCompanionRespond(body, opts);
+        } catch {
+          throw dsErr;
+        }
+      }
+      throw dsErr;
+    }
+  }
+
+  if (hasGemini) {
+    return geminiAiCompanionRespond(body, opts);
+  }
+
+  const err = new Error(
+    'Circle AI needs DEEPSEEK_API_KEY (recommended for text) or GEMINI_API_KEY in server/.env — then restart the API.'
+  );
+  err.code = 'DEEPSEEK_DISABLED';
+  throw err;
+}
+
+/**
+ * @param {Parameters<typeof geminiAiCompanionRespondStream>[0]} body
+ * @param {Parameters<typeof geminiAiCompanionRespondStream>[1]} onDelta
+ * @param {Parameters<typeof geminiAiCompanionRespondStream>[2]} opts
+ */
+async function companionAiRespondStream(body, onDelta, opts = {}) {
+  const env = getServerEnv();
+  const { img } = normalizeCompanionBody(body);
+  const dsKey = sanitizeDeepSeekApiKey(env.deepseek.apiKey);
+  const hasGemini = Boolean(String(env.gemini.apiKey || '').trim());
+
+  if (img) {
+    if (!hasGemini) {
+      const err = new Error(
+        'Photo messages need Gemini on the Circle API. Set GEMINI_API_KEY in server/.env or send text only.'
+      );
+      err.code = 'GEMINI_DISABLED';
+      throw err;
+    }
+    return geminiAiCompanionRespondStream(body, onDelta, opts);
+  }
+
+  if (dsKey) {
+    try {
+      return await deepSeekCompanionRespondStream(body, onDelta, opts);
+    } catch (dsErr) {
+      if (hasGemini) {
+        try {
+          return await geminiAiCompanionRespondStream(body, onDelta, opts);
+        } catch {
+          throw dsErr;
+        }
+      }
+      throw dsErr;
+    }
+  }
+
+  if (hasGemini) {
+    return geminiAiCompanionRespondStream(body, onDelta, opts);
+  }
+
+  const err = new Error(
+    'Circle AI needs DEEPSEEK_API_KEY (recommended for text) or GEMINI_API_KEY in server/.env — then restart the API.'
+  );
+  err.code = 'DEEPSEEK_DISABLED';
+  throw err;
+}
+
 module.exports = {
   geminiAiCompanionRespond,
   geminiAiCompanionRespondStream,
   geminiSupportVoiceComposerPolish,
+  companionAiRespond,
+  companionAiRespondStream,
 };

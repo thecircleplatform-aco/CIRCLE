@@ -28,14 +28,40 @@ if (-not $flyAuthOk) {
   Write-Host ""
   Write-Host "After deploy, allow browser calls from these origins on the API (Fly app that hosts the Node server):"
   Write-Host "  cd server"
-  Write-Host "  fly secrets set CORS_ORIGINS=`"https://circle-expo-web.fly.dev,http://localhost:8003,...,existing-origins`""
+  Write-Host "  fly secrets set CORS_ORIGINS=`"https://circle-expo-web.fly.dev,https://white-surf-6007.fly.dev,http://localhost:8005,...,existing-origins`" -a <api-app>"
   Write-Host ""
   exit 1
 }
 
-$flyExtra = @()
+$env:FLY_WEB_PRODUCTION_BUILD = '1'
+$env:EXPO_PUBLIC_FORCE_LOCAL_API = 'false'
+
+$toml = Get-Content (Join-Path $clientDir 'fly.toml') -Raw
+if ($toml -match 'EXPO_PUBLIC_CIRCLE_API_URL\s*=\s*"([^"]+)"') {
+  $env:EXPO_PUBLIC_CIRCLE_API_URL = $Matches[1]
+  Write-Host "EXPO_PUBLIC_CIRCLE_API_URL=$($Matches[1])"
+}
+if ($toml -match 'EXPO_PUBLIC_REALTIME_VOICE_WORKER_URL\s*=\s*"([^"]*)"') {
+  $env:EXPO_PUBLIC_REALTIME_VOICE_WORKER_URL = $Matches[1]
+}
+
+Write-Host 'Building Expo web export locally (dist/)...'
+npm run build:web:pwa
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+if (-not (Test-Path (Join-Path $clientDir 'dist\index.html'))) {
+  Write-Host 'dist/index.html missing after build:web:pwa' -ForegroundColor Red
+  exit 1
+}
+
+$flyExtra = @(
+  '--ha=false',
+  '--dockerfile', 'Dockerfile.web.prebuilt',
+  '--ignorefile', '.dockerignore.prebuilt'
+)
 if ($env:FLY_WEB_DEPLOY_NO_CACHE -eq '1') {
   $flyExtra += '--no-cache'
   Write-Host 'FLY_WEB_DEPLOY_NO_CACHE=1: building with --no-cache'
 }
-fly deploy --ha=false @flyExtra
+$localExtra = @()
+if ($env:FLY_DEPLOY_LOCAL -eq '1') { $localExtra += '--local-only' }
+fly deploy @flyExtra @localExtra

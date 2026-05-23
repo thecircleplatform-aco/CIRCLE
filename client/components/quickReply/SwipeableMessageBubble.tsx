@@ -11,7 +11,8 @@ import Animated, {
   withSpring,
 } from 'react-native-reanimated';
 
-import { motionSpringSnap } from '../../lib/appMotion';
+import { premiumSpring } from '../../lib/premium/motionPresets';
+import { CHAT_BUBBLE_WEB_FLAT } from '../../lib/chatBubbleWebFlat';
 import { replyHapticCommit, replyHapticLight } from '../../lib/haptics';
 import { createDoubleTapReplyGesture } from './DoubleTapReplyHandler';
 
@@ -22,6 +23,7 @@ const WEB_TRIPLE_GAP_MS = 520;
 
 type WebClickViewProps = React.ComponentProps<typeof View> & {
   onClick?: () => void;
+  onDoubleClick?: () => void;
 };
 const WebClickView = View as unknown as ComponentType<WebClickViewProps>;
 
@@ -97,26 +99,30 @@ function WebMultiTapWrap({
       return;
     }
 
-    if (countRef.current === 2 && onQuickReply) {
-      if (!onTriple) {
-        countRef.current = 0;
-        triggerReply(onQuickReply);
-        return;
-      }
-      delayedDoubleTimer.current = setTimeout(() => {
-        if (countRef.current === 2) {
-          countRef.current = 0;
-          triggerReply(onQuickReply);
-        }
-        delayedDoubleTimer.current = null;
-      }, WEB_TRIPLE_GAP_MS + 30);
-    }
-
     resetTimer.current = setTimeout(() => {
       countRef.current = 0;
       resetTimer.current = null;
     }, WEB_TRIPLE_GAP_MS + 40);
-  }, [onQuickReply, onTriple]);
+  }, [onTriple]);
+
+  const onDoubleClick = useCallback(
+    (e?: { preventDefault?: () => void; stopPropagation?: () => void }) => {
+      e?.preventDefault?.();
+      e?.stopPropagation?.();
+      if (!onQuickReply) return;
+      countRef.current = 0;
+      if (resetTimer.current) {
+        clearTimeout(resetTimer.current);
+        resetTimer.current = null;
+      }
+      if (delayedDoubleTimer.current) {
+        clearTimeout(delayedDoubleTimer.current);
+        delayedDoubleTimer.current = null;
+      }
+      triggerReply(onQuickReply);
+    },
+    [onQuickReply]
+  );
 
   const wrapStyle: ViewStyle = {
     ...styles.webPressWrap,
@@ -124,7 +130,11 @@ function WebMultiTapWrap({
   };
 
   return (
-    <WebClickView onClick={onClick} style={wrapStyle}>
+    <WebClickView
+      onClick={onTriple ? onClick : undefined}
+      onDoubleClick={onQuickReply ? onDoubleClick : undefined}
+      style={wrapStyle}
+    >
       {children}
     </WebClickView>
   );
@@ -140,7 +150,8 @@ export function SwipeableMessageBubble({
 }: SwipeableMessageBubbleProps) {
   const dragX = useSharedValue(0);
 
-  const panEnabled = swipeEnabled && !disabled;
+  /** Web: horizontal peel + Reanimated transform layers cause a visible halo around bubbles. */
+  const panEnabled = swipeEnabled && !disabled && Platform.OS !== 'web';
 
   const commitSwipe = useCallback(() => {
     triggerSwipeReply(onQuickReply);
@@ -163,7 +174,7 @@ export function SwipeableMessageBubble({
           if (passed) {
             runOnJS(commitSwipe)();
           }
-          dragX.value = withSpring(0, motionSpringSnap);
+          dragX.value = withSpring(0, premiumSpring.gesture);
         }),
     [commitSwipe, dragX, panEnabled]
   );
@@ -223,10 +234,11 @@ export function SwipeableMessageBubble({
     const p = panEnabled ? pan : stubPan;
     if (wantsTriple) {
       if (wantsDouble) {
+        /** Double-tap reply before triple-tap translate — otherwise triple waits for a 3rd tap and blocks reply. */
         if (panEnabled) {
-          return Gesture.Exclusive(p, tripleTap, doubleTap);
+          return Gesture.Exclusive(p, doubleTap, tripleTap);
         }
-        return Gesture.Exclusive(tripleTap, doubleTap);
+        return Gesture.Exclusive(doubleTap, tripleTap);
       }
       if (panEnabled) {
         return Gesture.Exclusive(p, tripleTap);
@@ -242,8 +254,7 @@ export function SwipeableMessageBubble({
     return Gesture.Exclusive(p, doubleTap);
   }, [doubleTap, doubleTapDisabled, pan, panEnabled, stubPan, tripleTap, wantsDouble, wantsTriple]);
 
-  /** Web keeps overflow visible when there is no horizontal peel, so bubble shadows are not cropped. */
-  const outerClipStyle = Platform.OS === 'web' && !panEnabled ? styles.clipWeb : styles.clip;
+  const outerClipStyle = Platform.OS === 'web' ? styles.clipWeb : styles.clip;
 
   const bubbleStyle = useAnimatedStyle(() => ({
     transform: [{ translateX: dragX.value }],
@@ -259,7 +270,7 @@ export function SwipeableMessageBubble({
 
   if (disabled) {
     return (
-      <View style={styles.clip} collapsable={false}>
+      <View style={Platform.OS === 'web' ? styles.clipWeb : styles.clip} collapsable={false}>
         {children}
       </View>
     );
@@ -290,6 +301,15 @@ export function SwipeableMessageBubble({
     );
   }
 
+  /** Web never uses the swipe peel stack — avoids halo from reply lane + transform layers. */
+  if (Platform.OS === 'web') {
+    return (
+      <View style={outerClipStyle} collapsable={false}>
+        {innerContent}
+      </View>
+    );
+  }
+
   return (
     <View style={outerClipStyle}>
       <Animated.View style={[styles.replyLane, tintStyle]} pointerEvents="none" />
@@ -313,15 +333,17 @@ const styles = StyleSheet.create({
     maxWidth: '100%',
     borderRadius: 8,
   },
-  /** Web: don't clip shadows when horizontal swipe peel is disabled. */
   clipWeb: {
     position: 'relative',
     alignSelf: 'flex-start',
     maxWidth: '100%',
     overflow: 'visible',
+    backgroundColor: 'transparent',
+    ...CHAT_BUBBLE_WEB_FLAT,
   },
   webPressWrap: {
     alignSelf: 'stretch',
+    backgroundColor: 'transparent',
   },
   replyLane: {
     ...StyleSheet.absoluteFillObject,
@@ -342,5 +364,7 @@ const styles = StyleSheet.create({
   fore: {
     position: 'relative',
     zIndex: 2,
+    backgroundColor: 'transparent',
+    ...CHAT_BUBBLE_WEB_FLAT,
   },
 });

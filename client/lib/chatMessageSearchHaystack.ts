@@ -38,6 +38,14 @@ export function chatMessageSearchHaystack(
 
   if (m.kind === 'voice' || m.kind === 'voice_pending') {
     add('voiceTranscript' in m ? m.voiceTranscript : '');
+    const meta = 'voiceTranscriptMeta' in m ? m.voiceTranscriptMeta : undefined;
+    if (meta) {
+      add(meta.originalTranscript);
+      add(meta.enhancedTranscript);
+      add(meta.summary);
+      for (const p of meta.keyPoints || []) add(p);
+      for (const t of Object.values(meta.translations || {})) add(t);
+    }
     add('Voice message');
     return chunks.join('\n').toLowerCase();
   }
@@ -48,6 +56,15 @@ export function chatMessageSearchHaystack(
   }
 
   if (m.kind === 'video' || m.kind === 'video_pending') {
+    add('voiceTranscript' in m ? m.voiceTranscript : '');
+    const meta = 'voiceTranscriptMeta' in m ? m.voiceTranscriptMeta : undefined;
+    if (meta) {
+      add(meta.originalTranscript);
+      add(meta.enhancedTranscript);
+      add(meta.summary);
+      for (const p of meta.keyPoints || []) add(p);
+      for (const t of Object.values(meta.translations || {})) add(t);
+    }
     add('Video');
     return chunks.join('\n').toLowerCase();
   }

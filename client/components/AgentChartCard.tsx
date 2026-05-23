@@ -1,6 +1,7 @@
 import React from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import Svg, { Circle, Line, Path, Rect, Text as SvgText } from 'react-native-svg';
+import { CHAT_TILE_BASE_COLOR } from '../assets/screen-backgrounds/loadTileInner';
 
 type Props = {
   title: string;
@@ -49,23 +50,35 @@ export function AgentChartCard({
         : { bar: '#ef4444', axis: '#fca5a5', text: '#fecaca' }
       : lightMode
         ? { bar: '#0284c7', axis: '#075985', text: '#0c4a6e' }
-        : { bar: '#38bdf8', axis: '#7dd3fc', text: '#bae6fd' };
+        : { bar: '#0284c7', axis: '#0369a1', text: '#0c4a6e' };
   const piePalette = tone === 'ghost'
     ? lightMode
       ? ['#dc2626', '#ef4444', '#f87171', '#fca5a5', '#991b1b', '#b91c1c']
       : ['#ef4444', '#f87171', '#fca5a5', '#fecaca', '#7f1d1d', '#dc2626']
     : lightMode
       ? ['#0284c7', '#0ea5e9', '#38bdf8', '#7dd3fc', '#0369a1', '#075985']
-      : ['#0ea5e9', '#38bdf8', '#7dd3fc', '#bae6fd', '#0369a1', '#0284c7'];
+      : ['#0284c7', '#0ea5e9', '#38bdf8', '#0e7490', '#0369a1', '#075985'];
   const total = Math.max(1, values.reduce((a, b) => a + Math.max(0, b), 0));
   const pieCx = width * 0.32;
   const pieCy = size === 'small' ? 70 : 84;
   const pieR = size === 'small' ? 34 : 42;
+  const isEddie = tone === 'eddie';
+  const svgBgFill = isEddie ? CHAT_TILE_BASE_COLOR : lightMode ? '#ffffff' : 'rgba(15, 23, 42, 0.42)';
 
   return (
-    <View style={[styles.wrap, lightMode && styles.wrapLight]}>
-      <Text style={[styles.title, tone === 'ghost' && styles.titleGhost, lightMode && styles.titleLight]}>{title}</Text>
+    <View style={[styles.wrap, isEddie && styles.wrapEddie, lightMode && !isEddie && styles.wrapLight]}>
+      <Text
+        style={[
+          styles.title,
+          tone === 'ghost' && styles.titleGhost,
+          isEddie && styles.titleEddie,
+          lightMode && !isEddie && styles.titleLight,
+        ]}
+      >
+        {title}
+      </Text>
       <Svg width={width} height={height}>
+        <Rect x={0} y={0} width={width} height={height} rx={6} fill={svgBgFill} />
         {chartType === 'pie' ? (
           <>
             <Circle cx={pieCx} cy={pieCy} r={pieR + 1} fill="transparent" stroke={palette.axis} strokeWidth="1" />
@@ -133,6 +146,12 @@ const styles = StyleSheet.create({
     paddingVertical: 8,
     backgroundColor: 'rgba(2,6,23,0.2)',
   },
+  wrapEddie: {
+    backgroundColor: 'transparent',
+    borderColor: 'rgba(180, 155, 115, 0.35)',
+    paddingHorizontal: 4,
+    paddingVertical: 4,
+  },
   wrapLight: {
     backgroundColor: 'rgba(255,255,255,0.95)',
     borderColor: 'rgba(15,23,42,0.22)',
@@ -142,6 +161,10 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: '800',
     marginBottom: 4,
+    paddingHorizontal: 4,
+  },
+  titleEddie: {
+    color: '#0c4a6e',
   },
   titleGhost: {
     color: '#fecaca',

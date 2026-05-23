@@ -14,13 +14,19 @@ compatibility_date = "2025-02-14"
 CF_ACCOUNT_ID = "7f57556c9efb94814c1b3b2faacb209e"
 # RealtimeKit app UUID from Cloudflare Dashboard → Realtime (RealtimeKit) → your app → copy App ID.
 REALTIMEKIT_APP_ID = "161c4718-f6ee-4ec7-bf42-028f6fec766c"
-# Title column in RealtimeKit → Presets (must match exactly). Stock group-call presets:
+# Title column in RealtimeKit → Presets (must match exactly). Stock group-call presets.
+# Zoom-like UI (gallery, active speaker, screen share, reactions, device picker) is enabled in the
+# Cloudflare dashboard per preset — not in this Worker. Recommended for Circle:
+#   - Layout: gallery + active speaker
+#   - Media: mic, camera (video rooms), screen share, noise suppression
+#   - Engagement: raise hand, reactions (optional)
+#   - Disable duplicate in-call chat if you rely on Circle Socket.IO live chat in the app shell
 REALTIMEKIT_PRESET_NAME = "group_call_host"
 # Used for POST /joinRoom only (people joining an existing meeting).
 REALTIMEKIT_PRESET_JOIN = "group_call_participant"
-# Optional: dedicated host/join presets for video rooms (camera + mic). If unset, voice presets are reused.
-# REALTIMEKIT_PRESET_VIDEO_HOST = "group_call_host"
-# REALTIMEKIT_PRESET_VIDEO_JOIN = "group_call_participant"
+# Video rooms (camera + mic). Uncomment to use dedicated presets; otherwise voice presets apply.
+REALTIMEKIT_PRESET_VIDEO_HOST = "group_call_host"
+REALTIMEKIT_PRESET_VIDEO_JOIN = "group_call_participant"
 # Extra titles to try if the primary is wrong (comma-separated); Worker also appends `default`.
 REALTIMEKIT_PRESET_FALLBACK = "group_call_guest,group_call_host,group_call_participant"
 # Public R2 base (same idea as server R2_PUBLIC_BASE_URL; Worker uses it for public URLs).

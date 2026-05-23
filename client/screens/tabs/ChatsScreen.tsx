@@ -1,11 +1,22 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, Animated, FlatList, Image, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
-import { Archive, Lock, Search, Users } from 'lucide-react-native';
+import { Alert, Animated, Image, InteractionManager, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Archive, Droplets, Lock, Search, StickyNote, UserPlus, Users } from 'lucide-react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ChatListRow, type ChatListAvatarAnchorRect } from '../../components/ChatListRow';
+import { PremiumFlashList } from '../../components/premium/PremiumFlashList';
 import ChatRowActionsSheet from '../../components/chats/ChatRowActionsSheet';
+import SecureChatSetupSheet from '../../components/secureChat/SecureChatSetupSheet';
+import { SecureChatVaultBanner } from '../../components/secureChat/SecureChatVaultBanner';
+import { SecureChatLockScreen } from '../../components/secureChat/SecureChatLockScreen';
+import { useSecureChatStore } from '../../hooks/useSecureChatStore';
 import ChatAvatarQuickActionsModal from '../../components/chats/ChatAvatarQuickActionsModal';
+import HeaderProfileQuickMenu, {
+  type HeaderProfileQuickMenuAnchorRect,
+} from '../../components/chats/HeaderProfileQuickMenu';
 import CreateGroupModal from '../../components/chats/CreateGroupModal';
+import CreatePrivateCircleScreen from '../community/CreatePrivateCircleScreen';
+import { listPrivateCirclesApi, privateCircleRouteId } from '../../lib/community/privateCirclesApi';
+import type { PrivateCircleSummary } from '../../lib/community/types';
 import DiscoverUsersScreen from '../../components/chats/DiscoverUsersScreen';
 import FindUserByIdModal from '../../components/chats/FindUserByIdModal';
 import { AppListStateBlock } from '../../components/ui/AppListStateBlock';
@@ -26,6 +37,7 @@ import {
   type UserGroupListItem,
 } from '../../lib/circleSpacesApi';
 import { humanizeCircleFetchError } from '../../lib/circleNetworkError';
+import { circleInfoPreviewFromDiscover } from '../../lib/circleInfoPreview';
 import { ensureSession } from '../../lib/circleSession';
 import { useShellTheme } from '../../contexts/ShellThemeContext';
 import { useAppUiLocale } from '../../contexts/AppUiLocaleContext';
@@ -37,7 +49,8 @@ import {
 } from '../../hooks/useChatListPreferencesStore';
 import { useNotificationStore } from '../../hooks/useNotificationStore';
 import { useAuthStore } from '../../hooks/useAuthStore';
-import { setActiveTab } from '../../hooks/useNavigationStore';
+import { requestOpenDropsNewCompose, setActiveTab } from '../../hooks/useNavigationStore';
+import { shellFloatingNavClearance, shellScrollPaddingBottom } from '../../lib/shellLayout';
 import { avatarStyleForGender } from '../../lib/userGender';
 import {
   CHATS_LIST_PATH_CIRCLES,
@@ -46,14 +59,18 @@ import {
 } from '../../lib/chatRoute';
 
 type Props = {
+  /** False when another bottom tab is selected (hides floating corner actions). */
+  isTabActive?: boolean;
   /** Web: current `location.pathname` from the shell so list segment tracks URL and history. */
   webPathname?: string;
   onOpenChat: (targetId: string) => void;
-  onOpenCircleInfo?: (circleSlug: string) => void;
+  onOpenCircleInfo?: (circleSlug: string, preview?: import('../../lib/circleInfoPreview').CircleInfoPreview) => void;
   onOpenUserProfile?: (userId: string) => void;
   onOpenReportUser?: (userId: string) => void;
   /** Opens in-app explainer (Chats footer “Private & protected” link). */
   onOpenE2eeInfo?: () => void;
+  /** Opens note composer for the signed-in user (from header avatar quick menu). */
+  onOpenNoteComposer?: () => void;
 };
 
 type RowItem = {
@@ -83,13 +100,35 @@ function readDmPeerId(rowId: string): string | null {
   return rest;
 }
 
+function userGroupToRowItem(g: UserGroupListItem, isZh: boolean): RowItem {
+  return {
+    id: `group:${g.chatId}`,
+    kind: 'group',
+    title: g.title,
+    subtitle:
+      (g.lastMessageText?.trim()
+        ? g.lastMessageText.trim().slice(0, 80)
+        : isZh
+          ? `${g.memberCount} 位成员`
+          : `${g.memberCount} members`) + (isZh ? ' · 群组' : ' · Group'),
+    timestampLabel: relativeTime(g.lastActivityAt),
+    avatarUrl: null,
+    avatarGender: 'other',
+    lastActivityAt: g.lastActivityAt,
+    leaveCircleTarget: '',
+    groupChatId: g.chatId,
+  };
+}
+
 export default function ChatsScreen({
+  isTabActive = true,
   webPathname,
   onOpenChat,
   onOpenCircleInfo,
   onOpenUserProfile,
   onOpenReportUser,
   onOpenE2eeInfo,
+  onOpenNoteComposer,
 }: Props) {
   const { theme } = useShellTheme();
   const { session } = useAuthStore();
@@ -102,6 +141,7 @@ export default function ChatsScreen({
   const insets = useSafeAreaInsets();
   const [joinedCircles, setJoinedCircles] = useState<DiscoverCircle[]>([]);
   const [userGroups, setUserGroups] = useState<UserGroupListItem[]>([]);
+  const [privateCircles, setPrivateCircles] = useState<PrivateCircleSummary[]>([]);
   const [privateChats, setPrivateChats] = useState<PrivateDmChat[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [query, setQuery] = useState('');
@@ -114,6 +154,7 @@ export default function ChatsScreen({
   });
   const [findUserOpen, setFindUserOpen] = useState(false);
   const [createGroupOpen, setCreateGroupOpen] = useState(false);
+  const [createPrivateCircleOpen, setCreatePrivateCircleOpen] = useState(false);
   const [showArchived, setShowArchived] = useState(false);
   const [showDiscoverUsers, setShowDiscoverUsers] = useState(false);
   const [sessionUserId, setSessionUserId] = useState<string | null>(null);
@@ -121,6 +162,20 @@ export default function ChatsScreen({
   const [avatarMenu, setAvatarMenu] = useState<{ row: RowItem; anchor: ChatListAvatarAnchorRect } | null>(
     null
   );
+  const [headerQuickMenuAnchor, setHeaderQuickMenuAnchor] = useState<HeaderProfileQuickMenuAnchorRect | null>(
+    null
+  );
+  const headerProfileMeasureRef = useRef<View>(null);
+  const [secureSetupRow, setSecureSetupRow] = useState<RowItem | null>(null);
+  const [pendingOpenRow, setPendingOpenRow] = useState<RowItem | null>(null);
+
+  const vaultVisible = useSecureChatStore((s) => s.vaultVisible);
+  const toggleVault = useSecureChatStore((s) => s.toggleVault);
+  const globalSecure = useSecureChatStore((s) => s.global);
+  const isProtected = useSecureChatStore((s) => s.isProtected);
+  const isHiddenFromList = useSecureChatStore((s) => s.isHiddenFromList);
+  const needsUnlock = useSecureChatStore((s) => s.needsUnlock);
+  const getSecureEntry = useSecureChatStore((s) => s.getEntry);
   const [headerAvatarFailed, setHeaderAvatarFailed] = useState(false);
   const fadeAnim = useRef(new Animated.Value(1)).current;
   const findFabScale = useRef(new Animated.Value(1)).current;
@@ -145,17 +200,20 @@ export default function ChatsScreen({
       discoverCirclesApi(s.userId, { limit: 60 }),
       listUserGroupsApi(s.userId, { limit: 40 }),
       listPrivateDmChatsApi(s.userId, { limit: 60 }),
+      listPrivateCirclesApi(s.userId, { limit: 40 }),
     ]);
     const failures: string[] = [];
     const circles = settled[0].status === 'fulfilled' ? settled[0].value : [];
     const groups = settled[1].status === 'fulfilled' ? settled[1].value : [];
     const dms = settled[2].status === 'fulfilled' ? settled[2].value : [];
+    const pc = settled[3].status === 'fulfilled' ? settled[3].value : [];
     for (const r of settled) {
       if (r.status === 'rejected') failures.push(humanizeCircleFetchError(r.reason, t));
     }
     setJoinedCircles(circles.filter((c) => c.isMember));
     setUserGroups(groups);
     setPrivateChats(dms);
+    setPrivateCircles(pc);
     if (failures.length === settled.length) {
       setError(failures[0] ?? "Couldn't load chats.");
     }
@@ -163,21 +221,25 @@ export default function ChatsScreen({
   }, [t]);
 
   useEffect(() => {
+    if (!isTabActive) return undefined;
     let alive = true;
-    void (async () => {
-      try {
-        await loadData();
-      } catch (e) {
-        if (alive) {
-          setError(humanizeCircleFetchError(e, t));
-          setLoading(false);
+    const task = InteractionManager.runAfterInteractions(() => {
+      void (async () => {
+        try {
+          await loadData();
+        } catch (e) {
+          if (alive) {
+            setError(humanizeCircleFetchError(e, t));
+            setLoading(false);
+          }
         }
-      }
-    })();
+      })();
+    });
     return () => {
       alive = false;
+      task.cancel();
     };
-  }, [loadData, t]);
+  }, [loadData, t, isTabActive]);
 
   useEffect(() => {
     Animated.timing(fadeAnim, { toValue: 0.93, duration: 80, useNativeDriver: true }).start(() => {
@@ -246,6 +308,18 @@ export default function ChatsScreen({
     return [...rows].sort((a, b) => b.lastActivityAt - a.lastActivityAt);
   }, [userGroups, query]);
 
+  const filteredPrivateCircles = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    const rows = q
+      ? privateCircles.filter(
+          (p) =>
+            p.title.toLowerCase().includes(q) ||
+            p.communityCircleId.toLowerCase().includes(q)
+        )
+      : privateCircles;
+    return [...rows].sort((a, b) => (b.lastActivityAt ?? 0) - (a.lastActivityAt ?? 0));
+  }, [privateCircles, query]);
+
   useEffect(() => {
     if (loading) return;
     const { replaceUnreadFromLists } = useNotificationStore.getState();
@@ -274,41 +348,25 @@ export default function ChatsScreen({
       lastActivityAt: c.lastActivityAt,
       leaveCircleTarget: c.slug || c.circleId,
     }));
-    const groupRows: RowItem[] = filteredUserGroups.map((g) => ({
-      id: `group:${g.chatId}`,
-      kind: 'group' as const,
-      title: g.title,
-      subtitle:
-        (g.lastMessageText?.trim()
-          ? g.lastMessageText.trim().slice(0, 80)
-          : isZh
-            ? `${g.memberCount} 位成员`
-            : `${g.memberCount} members`) + (isZh ? ' · 群组' : ' · Group'),
-      timestampLabel: relativeTime(g.lastActivityAt),
-      avatarUrl: null,
-      avatarGender: 'other',
-      lastActivityAt: g.lastActivityAt,
-      leaveCircleTarget: '',
-      groupChatId: g.chatId,
-    }));
+    const groupRows: RowItem[] = filteredUserGroups.map((g) => userGroupToRowItem(g, isZh));
     return [...circleRows, ...groupRows].sort((a, b) => b.lastActivityAt - a.lastActivityAt);
   }, [filteredCircles, filteredUserGroups, isZh]);
 
-  const personalRows: RowItem[] = useMemo(
-    () =>
-      filteredPrivate.map((dm) => ({
-        id: `dm:${dm.peerUserId}`,
-        kind: 'private' as const,
-        title: dm.peerDisplayName,
-        subtitle: dm.lastMessageText?.trim() || (isZh ? '暂无消息' : 'No messages yet'),
-        timestampLabel: relativeTime(dm.lastActivityAt),
-        avatarUrl: dm.peerAvatarUrl,
-        avatarGender: dm.peerGender,
-        lastActivityAt: dm.lastActivityAt,
-        leaveCircleTarget: '',
-      })),
-    [filteredPrivate, isZh]
-  );
+  const personalRows: RowItem[] = useMemo(() => {
+    const dmRows: RowItem[] = filteredPrivate.map((dm) => ({
+      id: `dm:${dm.peerUserId}`,
+      kind: 'private' as const,
+      title: dm.peerDisplayName,
+      subtitle: dm.lastMessageText?.trim() || (isZh ? '暂无消息' : 'No messages yet'),
+      timestampLabel: relativeTime(dm.lastActivityAt),
+      avatarUrl: dm.peerAvatarUrl,
+      avatarGender: dm.peerGender,
+      lastActivityAt: dm.lastActivityAt,
+      leaveCircleTarget: '',
+    }));
+    const groupRows: RowItem[] = filteredUserGroups.map((g) => userGroupToRowItem(g, isZh));
+    return [...dmRows, ...groupRows].sort((a, b) => b.lastActivityAt - a.lastActivityAt);
+  }, [filteredPrivate, filteredUserGroups, isZh]);
 
   const visibleRows: RowItem[] = useMemo(() => {
     const base = segment === 'circles' ? mergedCircleAndGroupRows : personalRows;
@@ -317,7 +375,15 @@ export default function ChatsScreen({
       ? base.filter((r) => (isSupportDmRowId(r.id) ? false : archPred(r)))
       : base.filter((r) => (isSupportDmRowId(r.id) ? true : !archPred(r)));
     const notHidden = filtered.filter((r) => (isSupportDmRowId(r.id) ? true : !hidden[keyFor(r.kind, r.id)]));
-    return sortChatRowsByPins(notHidden, pinOrder);
+    const vaultMode = vaultVisible && globalSecure.vaultGestureEnabled;
+    const visible = notHidden.filter((r) => {
+      if (isSupportDmRowId(r.id)) return true;
+      const secureHidden = isHiddenFromList(r.kind, r.id);
+      if (secureHidden && !vaultMode) return false;
+      if (!secureHidden && vaultMode) return false;
+      return true;
+    });
+    return sortChatRowsByPins(visible, pinOrder);
   }, [
     segment,
     mergedCircleAndGroupRows,
@@ -326,7 +392,26 @@ export default function ChatsScreen({
     pinOrder,
     showArchived,
     archivedMap,
+    vaultVisible,
+    globalSecure.vaultGestureEnabled,
+    isHiddenFromList,
   ]);
+
+  const hiddenSecureCount = useMemo(() => {
+    const base = segment === 'circles' ? mergedCircleAndGroupRows : personalRows;
+    return base.filter((r) => isHiddenFromList(r.kind, r.id)).length;
+  }, [segment, mergedCircleAndGroupRows, personalRows, isHiddenFromList]);
+
+  const openChatRow = useCallback(
+    (row: RowItem) => {
+      if (isProtected(row.kind, row.id) && needsUnlock(row.kind, row.id)) {
+        setPendingOpenRow(row);
+        return;
+      }
+      onOpenChat(row.id);
+    },
+    [isProtected, needsUnlock, onOpenChat]
+  );
 
   const visibleRowsRef = useRef(visibleRows);
   visibleRowsRef.current = visibleRows;
@@ -348,7 +433,7 @@ export default function ChatsScreen({
   }, [segment, mergedCircleAndGroupRows, personalRows, archivedMap]);
 
   const isDark = theme.mode === 'dark';
-  const findCornerBottom = 14 + Math.max(insets.bottom, 4);
+  const findCornerBottom = shellFloatingNavClearance(insets.bottom);
 
   const onFindFabPressIn = useCallback(() => {
     Animated.spring(findFabScale, {
@@ -375,6 +460,43 @@ export default function ChatsScreen({
     return { ...base, glyph: letter };
   }, [session?.gender, session?.displayName]);
 
+  const openHeaderProfileQuickMenu = useCallback(() => {
+    headerProfileMeasureRef.current?.measureInWindow((x, y, w, h) => {
+      if (!w || !h) return;
+      setHeaderQuickMenuAnchor((prev) => (prev ? null : { x, y, width: w, height: h }));
+    });
+  }, []);
+
+  const headerQuickMenuItems = useMemo(
+    () => [
+      {
+        key: 'friend',
+        label: isZh ? '添加好友' : 'Add a friend',
+        icon: <UserPlus size={20} color={theme.icon} strokeWidth={2.2} />,
+        onPress: () => {
+          if (segment !== 'private') setSegment('private');
+          setShowDiscoverUsers(true);
+        },
+      },
+      {
+        key: 'drop',
+        label: isZh ? '发布 Drop' : 'Make a drop',
+        icon: <Droplets size={20} color={theme.icon} strokeWidth={2.2} />,
+        onPress: () => requestOpenDropsNewCompose(),
+      },
+      {
+        key: 'note',
+        label: isZh ? '写笔记' : 'Write a note',
+        icon: <StickyNote size={20} color={theme.icon} strokeWidth={2.2} />,
+        onPress: () => {
+          if (onOpenNoteComposer) onOpenNoteComposer();
+          else Alert.alert(isZh ? '即将推出' : 'Coming soon');
+        },
+      },
+    ],
+    [isZh, onOpenNoteComposer, segment, theme.icon]
+  );
+
   return (
     <View style={[styles.screen, { backgroundColor: theme.bg }]}>
       {showDiscoverUsers ? (
@@ -395,6 +517,7 @@ export default function ChatsScreen({
         <>
       <SearchHeader
         title="Circle"
+        brandMark
         value={query}
         onChange={setQuery}
         placeholder={isZh ? '搜索会话' : 'Search conversations'}
@@ -415,7 +538,7 @@ export default function ChatsScreen({
         topRowTrailing={
           <View style={styles.headerTrailingRow}>
             <Pressable
-              onPress={() => setActiveTab('you')}
+              onPress={openHeaderProfileQuickMenu}
               style={({ pressed }) => [
                 styles.headerProfileBtn,
                 {
@@ -424,30 +547,32 @@ export default function ChatsScreen({
                 },
               ]}
               accessibilityRole="button"
-              accessibilityLabel={isZh ? '个人资料与设置' : 'Profile and settings'}
+              accessibilityLabel={isZh ? '快捷菜单' : 'Quick actions'}
             >
-              {headerAvatarUri && !headerAvatarFailed ? (
-                <Image
-                  source={{ uri: headerAvatarUri }}
-                  style={styles.headerProfileImg}
-                  onError={() => setHeaderAvatarFailed(true)}
-                />
-              ) : (
-                <View
-                  style={[
-                    styles.headerProfileImg,
-                    {
-                      backgroundColor: headerProfileFallback.bg,
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                    },
-                  ]}
-                >
-                  <Text style={[styles.headerProfileGlyph, { color: headerProfileFallback.fg }]}>
-                    {headerProfileFallback.glyph}
-                  </Text>
-                </View>
-              )}
+              <View ref={headerProfileMeasureRef} collapsable={false} style={styles.headerProfileMeasure}>
+                {headerAvatarUri && !headerAvatarFailed ? (
+                  <Image
+                    source={{ uri: headerAvatarUri }}
+                    style={styles.headerProfileImg}
+                    onError={() => setHeaderAvatarFailed(true)}
+                  />
+                ) : (
+                  <View
+                    style={[
+                      styles.headerProfileImg,
+                      {
+                        backgroundColor: headerProfileFallback.bg,
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                      },
+                    ]}
+                  >
+                    <Text style={[styles.headerProfileGlyph, { color: headerProfileFallback.fg }]}>
+                      {headerProfileFallback.glyph}
+                    </Text>
+                  </View>
+                )}
+              </View>
             </Pressable>
           </View>
         }
@@ -462,6 +587,20 @@ export default function ChatsScreen({
             ]}
           >
             <Text style={[styles.errorText, { color: theme.errorText }]}>{error}</Text>
+            <Pressable
+              onPress={() => void loadData()}
+              style={({ pressed }) => [
+                styles.errorRetryBtn,
+                {
+                  backgroundColor: theme.accent,
+                  opacity: pressed ? 0.88 : 1,
+                },
+              ]}
+            >
+              <Text style={styles.errorRetryText}>
+                {isZh ? '重试' : 'Try again'}
+              </Text>
+            </Pressable>
           </View>
         ) : null}
 
@@ -507,37 +646,49 @@ export default function ChatsScreen({
                         ? '还没有圈子或群组。在发现页加入圈子，或创建群组。'
                         : 'No circles or groups yet. Join from Explore or create a group.'
                       : isZh
-                        ? '个人文件夹还没有对话。'
-                        : 'No conversations in Personal yet.'
+                        ? '还没有个人对话或群组。发起聊天或创建群组。'
+                        : 'No personal chats or groups yet. Message someone or create a group.'
               }
             />
           </View>
         ) : null}
 
         {!loading ? (
-          <FlatList
+          <PremiumFlashList
+            variant="chatRow"
             style={styles.listFlex}
             data={visibleRows}
             keyExtractor={(item) => item.id}
-            initialNumToRender={14}
-            maxToRenderPerBatch={10}
-            windowSize={12}
-            updateCellsBatchingPeriod={50}
-            renderItem={({ item }) => (
-              <ChatListRow
-                id={item.id}
-                title={item.title}
-                subtitle={item.subtitle}
-                avatarUrl={item.avatarUrl}
-                avatarGender={item.avatarGender}
-                timestampLabel={item.timestampLabel}
-                isPinned={isPinned(item.kind, item.id)}
-                isMuted={isMuted(item.kind, item.id)}
-                onPress={onOpenChat}
-                onRequestRowActions={onRequestRowActions}
-                onAvatarPress={onAvatarPressRow}
-              />
-            )}
+            ListHeaderComponent={
+              globalSecure.vaultGestureEnabled ? (
+                <SecureChatVaultBanner
+                  hiddenCount={hiddenSecureCount}
+                  vaultOpen={vaultVisible}
+                  onToggle={toggleVault}
+                />
+              ) : null
+            }
+            renderItem={({ item }) => {
+              const entry = getSecureEntry(item.kind, item.id);
+              const locked = isProtected(item.kind, item.id) && needsUnlock(item.kind, item.id);
+              return (
+                <ChatListRow
+                  id={item.id}
+                  title={item.title}
+                  subtitle={item.subtitle}
+                  avatarUrl={item.avatarUrl}
+                  avatarGender={item.avatarGender}
+                  timestampLabel={item.timestampLabel}
+                  isPinned={isPinned(item.kind, item.id)}
+                  isMuted={isMuted(item.kind, item.id)}
+                  isSecureLocked={isProtected(item.kind, item.id)}
+                  isSecureBlurred={locked && entry.blurPreview}
+                  onPress={() => openChatRow(item)}
+                  onRequestRowActions={onRequestRowActions}
+                  onAvatarPress={onAvatarPressRow}
+                />
+              );
+            }}
             ListFooterComponent={
               <View style={styles.listFooter}>
                 <Lock size={14} color={theme.securityPositive} strokeWidth={2.2} />
@@ -568,12 +719,18 @@ export default function ChatsScreen({
                 </View>
               </View>
             }
-            contentContainerStyle={[styles.listContent, { backgroundColor: theme.listRowBg }]}
+            contentContainerStyle={[
+              styles.listContent,
+              {
+                backgroundColor: theme.listRowBg,
+                paddingBottom: shellScrollPaddingBottom('floatingNav', insets.bottom),
+              },
+            ]}
             showsVerticalScrollIndicator={false}
           />
         ) : null}
 
-        {!loading && archivedCount > 0 ? (
+        {isTabActive && !loading && archivedCount > 0 ? (
           <Pressable
             onPress={() => setShowArchived((v) => !v)}
             style={[
@@ -612,13 +769,24 @@ export default function ChatsScreen({
           </Pressable>
         ) : null}
 
-        {!loading ? (
+        {isTabActive && !loading ? (
           <Pressable
             onPressIn={onFindFabPressIn}
             onPressOut={onFindFabPressOut}
             onPress={() => {
               if (segment === 'circles') {
-                setCreateGroupOpen(true);
+                Alert.alert(
+                  isZh ? '创建' : 'Create',
+                  isZh ? '选择要创建的空间类型' : 'Choose what to create',
+                  [
+                    {
+                      text: isZh ? '私密圈子' : 'Private Circle',
+                      onPress: () => setCreatePrivateCircleOpen(true),
+                    },
+                    { text: isZh ? '快速群组' : 'Quick group', onPress: () => setCreateGroupOpen(true) },
+                    { text: isZh ? '取消' : 'Cancel', style: 'cancel' },
+                  ]
+                );
                 return;
               }
               if (segment !== 'private') setSegment('private');
@@ -677,6 +845,42 @@ export default function ChatsScreen({
         }}
       />
 
+      <CreatePrivateCircleScreen
+        visible={createPrivateCircleOpen}
+        onClose={() => setCreatePrivateCircleOpen(false)}
+        userId={sessionUserId}
+        onCreated={(pcId) => {
+          setCreatePrivateCircleOpen(false);
+          void loadData();
+          onOpenChat(privateCircleRouteId(pcId));
+        }}
+      />
+
+      {pendingOpenRow ? (
+        <View style={StyleSheet.absoluteFill}>
+          <SecureChatLockScreen
+            title={pendingOpenRow.title}
+            subtitle="Unlock to open this protected chat"
+            kind={pendingOpenRow.kind}
+            listRowId={pendingOpenRow.id}
+            onCancel={() => setPendingOpenRow(null)}
+            onUnlocked={() => {
+              const row = pendingOpenRow;
+              setPendingOpenRow(null);
+              onOpenChat(row.id);
+            }}
+          />
+        </View>
+      ) : null}
+
+      <SecureChatSetupSheet
+        visible={secureSetupRow != null}
+        title={secureSetupRow?.title ?? ''}
+        kind={secureSetupRow?.kind ?? 'circle'}
+        listRowId={secureSetupRow?.id ?? ''}
+        onClose={() => setSecureSetupRow(null)}
+      />
+
       <ChatRowActionsSheet
         visible={actionRow != null}
         title={actionRow?.title ?? ''}
@@ -684,9 +888,32 @@ export default function ChatsScreen({
         isPinned={actionRow ? isPinned(actionRow.kind, actionRow.id) : false}
         isMuted={actionRow ? isMuted(actionRow.kind, actionRow.id) : false}
         isArchived={actionRow ? isArchived(actionRow.kind, actionRow.id) : false}
+        isSecureProtected={actionRow ? isProtected(actionRow.kind, actionRow.id) : false}
+        onSecureChat={
+          actionRow
+            ? () => {
+                setSecureSetupRow(actionRow);
+                setActionRow(null);
+              }
+            : undefined
+        }
         onCircleInfo={
           actionRow?.kind === 'circle' && onOpenCircleInfo
-            ? () => onOpenCircleInfo(actionRow.leaveCircleTarget)
+            ? () => {
+                const target = actionRow.leaveCircleTarget;
+                const c = joinedCircles.find((x) => x.slug === target || x.circleId === target);
+                onOpenCircleInfo(
+                  target,
+                  c
+                    ? circleInfoPreviewFromDiscover(c)
+                    : {
+                        slug: target,
+                        title: actionRow.title,
+                        iconUrl: actionRow.avatarUrl ?? null,
+                        isMember: true,
+                      }
+                );
+              }
             : undefined
         }
         onClose={() => setActionRow(null)}
@@ -838,6 +1065,12 @@ export default function ChatsScreen({
             },
           ]);
         }}
+      />
+      <HeaderProfileQuickMenu
+        visible={headerQuickMenuAnchor != null}
+        anchorRect={headerQuickMenuAnchor}
+        items={headerQuickMenuItems}
+        onClose={() => setHeaderQuickMenuAnchor(null)}
       />
       <ChatAvatarQuickActionsModal
         visible={avatarMenu != null}
@@ -1006,7 +1239,6 @@ const styles = StyleSheet.create({
   listFlex: { flex: 1 },
   listContent: {
     flexGrow: 1,
-    paddingBottom: 104,
   },
   listFooter: {
     flexDirection: 'row',
@@ -1060,6 +1292,14 @@ const styles = StyleSheet.create({
     padding: 12,
   },
   errorText: { fontWeight: '700' },
+  errorRetryBtn: {
+    alignSelf: 'flex-start',
+    marginTop: 10,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: 999,
+  },
+  errorRetryText: { color: '#fff', fontWeight: '700', fontSize: 13 },
   headerTrailingRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end' },
   headerProfileBtn: {
     width: 38,
@@ -1068,6 +1308,7 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
     borderWidth: StyleSheet.hairlineWidth,
   },
+  headerProfileMeasure: { width: '100%', height: '100%' },
   headerProfileImg: { width: '100%', height: '100%', borderRadius: 19 },
   headerProfileGlyph: { fontSize: 16, fontWeight: '800' },
 });

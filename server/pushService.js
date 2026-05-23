@@ -110,6 +110,19 @@ async function chatNavHintsForRecipient(chatId, recipientUserId) {
     const targetId = slug || id || 'main';
     return { chatMode: 'circle', targetId };
   }
+  const pcChannel = await one(
+    `SELECT pc.id AS private_circle_id FROM private_circle_channels pcc
+      JOIN private_circles pc ON pc.id = pcc.private_circle_id
+     WHERE pcc.chat_id = ? LIMIT 1`,
+    [chatId]
+  );
+  if (pcChannel?.private_circle_id) {
+    return { chatMode: 'privateCircle', targetId: `private-circle:${String(pcChannel.private_circle_id)}` };
+  }
+  const ug = await one(`SELECT 1 AS ok FROM user_groups WHERE chat_id = ? LIMIT 1`, [chatId]);
+  if (ug) {
+    return { chatMode: 'group', targetId: String(chatId) };
+  }
   const chat = await one(`SELECT id, title FROM chats WHERE id = ? LIMIT 1`, [chatId]);
   if (chat && String(chat.id) === 'circle-main') {
     return { chatMode: 'circle', targetId: 'main' };
@@ -122,6 +135,19 @@ async function notificationTitleForChat(chatId) {
   if (support) return 'Support';
   const dm = await one(`SELECT 1 AS ok FROM private_chats WHERE chat_id = ? LIMIT 1`, [chatId]);
   if (dm) return 'Direct message';
+  const pc = await one(
+    `SELECT pc.title AS pc_title, pcc.title AS channel_title
+       FROM private_circle_channels pcc
+       JOIN private_circles pc ON pc.id = pcc.private_circle_id
+      WHERE pcc.chat_id = ?
+      LIMIT 1`,
+    [chatId]
+  );
+  if (pc?.pc_title) {
+    const t = String(pc.pc_title).trim();
+    const ch = pc.channel_title ? String(pc.channel_title).trim() : '';
+    return ch ? `${t} · ${ch}`.slice(0, 80) : t.slice(0, 80);
+  }
   const row = await one(
     `SELECT c.title AS circle_title, ch.title AS chat_title
        FROM chats ch
@@ -133,6 +159,34 @@ async function notificationTitleForChat(chatId) {
   if (row && row.circle_title) return String(row.circle_title).trim().slice(0, 80) || 'Circle';
   if (row && row.chat_title) return String(row.chat_title).trim().slice(0, 80) || 'Circle';
   return 'Circle';
+}
+
+/**
+ * Targeted Expo push for private-circle events (mentions, events, voice).
+ */
+async function sendPrivateCirclePush({ userIds, title, subtitle, body, data, io, chatId }) {
+  const ids = [...new Set((userIds || []).filter((u) => typeof u === 'string' && u.length >= 8))];
+  if (!ids.length) return;
+  let skip = new Set();
+  if (io && chatId) {
+    skip = await userIdsWithSocketInChat(io, chatId);
+  }
+  const targets = ids.filter((uid) => !skip.has(uid));
+  if (!targets.length) return;
+  const tokenRows = await listPushTokensForUserIds(targets);
+  const rowsWithTokens = tokenRows.filter((r) => isExpoPushToken(r.expo_push_token));
+  if (!rowsWithTokens.length) return;
+  const messages = rowsWithTokens.map((tr) => ({
+    to: String(tr.expo_push_token),
+    sound: 'default',
+    title: String(title || 'Private Circle').slice(0, 80),
+    subtitle: subtitle ? String(subtitle).slice(0, 80) : undefined,
+    body: String(body || '').slice(0, 180),
+    data: data || {},
+  }));
+  for (let i = 0; i < messages.length; i += 100) {
+    await sendExpoPushChunk(messages.slice(i, i + 100));
+  }
 }
 
 function bodyPreviewFromRow(row, { forUserId } = {}) {
@@ -334,4 +388,5 @@ module.exports = {
   removeExpoPushToken,
   listUserPushTokens,
   notifyNewChatMessage,
+  sendPrivateCirclePush,
 };

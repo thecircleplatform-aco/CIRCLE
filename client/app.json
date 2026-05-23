@@ -7,10 +7,10 @@
     "splash": {
       "image": "./assets/splash-screen.png",
       "resizeMode": "contain",
-      "backgroundColor": "#eef2f7"
+      "backgroundColor": "#ffffff"
     },
     "orientation": "default",
-    "userInterfaceStyle": "light",
+    "userInterfaceStyle": "automatic",
     "platforms": [
       "ios",
       "android",
@@ -23,8 +23,8 @@
       "name": "Circle",
       "shortName": "Circle",
       "description": "Circle messaging and voice app",
-      "themeColor": "#229ED9",
-      "backgroundColor": "#eef2f7",
+      "themeColor": "#000000",
+      "backgroundColor": "#ffffff",
       "display": "standalone",
       "startUrl": "/"
     },
@@ -34,10 +34,10 @@
         {
           "image": "./assets/splash-screen.png",
           "resizeMode": "contain",
-          "backgroundColor": "#eef2f7",
+          "backgroundColor": "#ffffff",
           "imageWidth": 220,
           "dark": {
-            "backgroundColor": "#0f172a",
+            "backgroundColor": "#000000",
             "image": "./assets/splash-screen.png"
           }
         }
@@ -45,6 +45,7 @@
       "expo-notifications",
       "expo-localization",
       "expo-asset",
+      "expo-secure-store",
       [
         "expo-av",
         {
@@ -86,13 +87,13 @@
       ]
     ],
     "android": {
-      "versionCode": 151,
+      "versionCode": 200,
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
-        "backgroundColor": "#eef2f7"
+        "backgroundColor": "#ffffff"
       },
       "newArchEnabled": true,
-      "softwareKeyboardLayoutMode": "resize",
+      "softwareKeyboardLayoutMode": "pan",
       "permissions": [
         "android.permission.RECORD_AUDIO",
         "android.permission.MODIFY_AUDIO_SETTINGS",

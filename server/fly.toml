@@ -1,9 +1,10 @@
-# Circle API — Fly app hostname: https://silent-frost-6804.fly.dev (custom domains may alias the same app)
+# Circle API — production: https://status.thecircleplatform.org (also https://silent-frost-6804.fly.dev)
+# This fly.toml app name is the deploy target; must match the Fly app you own (billing required).
 # Deploy: cd server && fly deploy
 #
 # DM auto-delete purge runs in-process (setInterval every 15m in server.js). Keep at least one
 # machine running in production so scheduled work and WebSockets stay reliable.
-app = "silent-frost-6804"
+app = "cool-cherry-4806"
 primary_region = "sin"
 
 [build]

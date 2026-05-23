@@ -1,5 +1,6 @@
 import Constants from 'expo-constants';
 import { apiErrorOrHttpFallback } from './apiUserFacingError';
+import { throwIfWorkerError } from './voiceWorkerError';
 import { circleApiBaseUrl } from './circleApiEnv';
 import {
   getMemoryAccessToken,
@@ -159,7 +160,7 @@ export async function createDirectRealtimeVoiceRoom(body: {
         'Voice worker URL is wrong (404). Set EXPO_PUBLIC_REALTIME_VOICE_WORKER_URL to the worker root, e.g. https://…workers.dev with no /api path, then restart Expo.'
       );
     }
-    throw new Error(apiErrorOrHttpFallback(typeof data.error === 'string' ? data.error : undefined, `createDirectCall HTTP ${res.status}`));
+    throwIfWorkerError(res, data, `createDirectCall HTTP ${res.status}`);
   }
   return { meetingId, authToken, participantId, kind: 'voice' };
 }
@@ -171,6 +172,9 @@ export async function createRealtimeVoiceRoom(body?: {
   recordOnStart?: boolean;
   /** 'voice' (audio-only) | 'video' (camera + mic). Defaults to 'voice'. */
   kind?: RealtimeRoomKind;
+  maxParticipants?: number;
+  visibility?: string;
+  waitingRoom?: boolean;
 }): Promise<CreateRealtimeVoiceRoomResult> {
   const requestBody = {
     ...(body ?? {}),
@@ -187,7 +191,7 @@ export async function createRealtimeVoiceRoom(body?: {
         'Voice worker URL is wrong (404). Set EXPO_PUBLIC_REALTIME_VOICE_WORKER_URL to the worker root (no /api), then restart Expo.'
       );
     }
-    throw new Error(apiErrorOrHttpFallback(typeof data.error === 'string' ? data.error : undefined, `createRoom HTTP ${res.status}`));
+    throwIfWorkerError(res, data, `createRoom HTTP ${res.status}`);
   }
   return { meetingId, authToken, participantId, kind: normalizeRoomKind(data.kind ?? requestBody.kind) };
 }
@@ -225,9 +229,7 @@ export async function joinOrCreateCircleRealtimeSession(body: {
     });
   }
 
-  throw new Error(
-    apiErrorOrHttpFallback(typeof data.error === 'string' ? data.error : undefined, `joinRoom HTTP ${res.status}`)
-  );
+  throwIfWorkerError(res, data, `joinRoom HTTP ${res.status}`);
 }
 
 /** POST /joinRoom */
@@ -244,9 +246,7 @@ export async function joinRealtimeVoiceRoom(
         };
   const { res, data } = await workerPostJson('/joinRoom', bodyIn as Record<string, unknown>);
   if (!res.ok || !data.ok || !data.authToken) {
-    throw new Error(
-      apiErrorOrHttpFallback(typeof data.error === 'string' ? data.error : undefined, `joinRoom HTTP ${res.status}`)
-    );
+    throwIfWorkerError(res, data, `joinRoom HTTP ${res.status}`);
   }
   return {
     meetingId: String(data.meetingId ?? bodyIn.meetingId ?? ''),

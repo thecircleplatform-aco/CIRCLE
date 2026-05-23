@@ -2,6 +2,28 @@
 
 Use this when you are on a **new Fly.io account** (or a new app). All Fly config for this repo lives under `server/` (`fly.toml`, `Dockerfile`).
 
+## 0) Troubleshooting: backend 502 / “trial has ended”
+
+Symptoms: `https://cool-cherry-4806.fly.dev` or `white-surf-6007` return **502**; `fly deploy` errors with **trial has ended**.
+
+Cause: Fly **suspended** machines on the personal trial org. Production may still be up on other hostnames:
+
+| Role | Healthy URL (check `/health` or `/`) |
+|------|--------------------------------------|
+| API | `https://status.thecircleplatform.org` |
+| API (fly.dev) | `https://silent-frost-6804.fly.dev` |
+| Expo web | `https://circle-expo-web.fly.dev` |
+
+Fix:
+
+1. Add a payment method: <https://fly.io/trial>
+2. `fly auth login` with the org that owns **production** apps (not only `personal` trial apps).
+3. From repo root: `.\scripts\fly-preflight.ps1` then `npm run deploy:fly:all`
+4. Restart API machines after deploy (restarts Gemini/DeepSeek in-process):  
+   `cd server && fly apps restart`
+
+Region: both `server/fly.toml` and `client/fly.toml` use **`sin` (Singapore)** — best Fly edge for Sri Lanka; reasonable for China (Fly has no mainland region; `hkg` is optional second region if you scale multi-region).
+
 ## 1) Prerequisites
 
 - Install Fly CLI: <https://fly.io/docs/hands-on/install-flyctl/>

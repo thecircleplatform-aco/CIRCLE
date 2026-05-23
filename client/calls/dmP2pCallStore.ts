@@ -16,7 +16,10 @@ export type OutgoingRequest = {
   accessToken: string | null;
   chatId: string;
   peerDisplayName: string;
+  peerUserId?: string;
   kind: DmP2pKind;
+  /** Invoked after repeated P2P ICE failure — e.g. fall back to RealtimeKit SFU. */
+  onP2pFailed?: () => void | Promise<void>;
 };
 
 export type DmP2pSocketCallEvent =

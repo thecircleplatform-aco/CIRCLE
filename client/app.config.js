@@ -22,8 +22,16 @@ function loadEnvFile() {
     ) {
       v = v.slice(1, -1);
     }
-    // Always prefer values from client/.env so local dev wins over stale shell / user env
-    // (e.g. EXPO_PUBLIC_FORCE_LOCAL_API=true left in the environment would otherwise force localhost:3004).
+    // Fly production web build sets EXPO_PUBLIC_* before `npm run build:web:pwa` — do not let .env revert them.
+    if (process.env.FLY_WEB_PRODUCTION_BUILD === '1') {
+      const flyLocked = new Set([
+        'EXPO_PUBLIC_CIRCLE_API_URL',
+        'EXPO_PUBLIC_SOCKET_URL',
+        'EXPO_PUBLIC_FORCE_LOCAL_API',
+      ]);
+      if (flyLocked.has(k) && process.env[k]) continue;
+    }
+    // Local dev: prefer client/.env over stale shell env.
     process.env[k] = v;
   }
 }
@@ -33,7 +41,7 @@ loadEnvFile();
 const appJson = require('./app.json');
 
 /** Production Circle API (Fly `*.fly.dev`). Override with EXPO_PUBLIC_CIRCLE_API_URL in client/.env for local dev. */
-const DEFAULT_CIRCLE_API_URL = 'https://silent-frost-6804.fly.dev';
+const DEFAULT_CIRCLE_API_URL = 'https://cool-cherry-4806.fly.dev';
 
 const apiFromEnv = (
   process.env.EXPO_PUBLIC_CIRCLE_API_URL ||
@@ -103,6 +111,9 @@ module.exports = {
       revenueCatApiKey:
         (process.env.EXPO_PUBLIC_REVENUECAT_API_KEY || '').trim() ||
         'test_ZylgyQgmlbYLmdLIHBvoUugsTzJ',
+      revenueCatDisabled:
+        process.env.EXPO_PUBLIC_REVENUECAT_DISABLED === 'true' ||
+        process.env.EXPO_PUBLIC_REVENUECAT_DISABLED === '1',
       realtimeVoiceWorkerUrl:
         (process.env.EXPO_PUBLIC_REALTIME_VOICE_WORKER_URL || '').trim() || null,
       eas: {

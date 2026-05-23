@@ -119,6 +119,11 @@ export function useCircleLiveSnapshot(circleId: string): CircleLiveSnapshot | nu
   return ctx.liveByCircleId[circleId] ?? null;
 }
 
+export function useCircleLiveMap(): Record<string, CircleLiveSnapshot> {
+  const ctx = useContext(CircleLiveContext);
+  return ctx?.liveByCircleId ?? {};
+}
+
 export function useCircleLiveSyncDiscoverIds(circleIds: string[]) {
   const ctx = useContext(CircleLiveContext);
   const latestIdsRef = useRef(circleIds);

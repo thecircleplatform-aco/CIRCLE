@@ -3,6 +3,7 @@ import {
   Alert,
   Animated,
   FlatList,
+  InteractionManager,
   Modal,
   Platform,
   Pressable,
@@ -18,6 +19,7 @@ import {
 import { Plus, Search, SlidersHorizontal, X } from 'lucide-react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { AppScreenHeader } from '../../components/AppScreenHeader';
+import { BrandedHeaderMark } from '../../components/shell';
 import { UserProfileModal } from '../../components/UserProfileModal';
 import QuickDropComposer from '../../components/drops/QuickDropComposer';
 import AdvancedDropEditor from '../../components/drops/AdvancedDropEditor';
@@ -55,6 +57,7 @@ import { AppListStateBlock } from '../../components/ui/AppListStateBlock';
 import { motionEaseNativeOut, motionMs } from '../../lib/appMotion';
 import { ScreenProfiler } from '../../components/dev/ScreenProfiler';
 import { useAuthStore } from '../../hooks/useAuthStore';
+import { useNavigationStore } from '../../hooks/useNavigationStore';
 import { circleApiBaseUrl } from '../../lib/circleApiEnv';
 import { io, type Socket } from 'socket.io-client';
 
@@ -64,8 +67,9 @@ type ListRow =
 
 const DROPS_SEARCH_HISTORY_LIMIT = 10;
 
-export default function DropsScreen() {
+export default function DropsScreen({ isTabActive = true }: { isTabActive?: boolean }) {
   const { session } = useAuthStore();
+  const { openDropsNewComposeSeq } = useNavigationStore();
   const { theme } = useShellTheme();
   const { lang, t } = useAppUiLocale();
   const isZh = lang === 'zh';
@@ -257,8 +261,12 @@ export default function DropsScreen() {
   );
 
   useEffect(() => {
-    void refresh();
-  }, [refresh]);
+    if (!isTabActive) return undefined;
+    const task = InteractionManager.runAfterInteractions(() => {
+      void refresh();
+    });
+    return () => task.cancel();
+  }, [refresh, isTabActive]);
 
   useEffect(() => {
     let cancelled = false;
@@ -486,6 +494,10 @@ export default function DropsScreen() {
   }, []);
 
   useEffect(() => {
+    if (openDropsNewComposeSeq > 0) setAdvancedOpen(true);
+  }, [openDropsNewComposeSeq]);
+
+  useEffect(() => {
     connectDropsUploadSocket(session?.accessToken ?? null);
   }, [session?.accessToken]);
 
@@ -547,6 +559,7 @@ export default function DropsScreen() {
   return (
     <ScreenProfiler id="Drops">
     <View style={[styles.root, { backgroundColor: dropsSurfaceBg }]}>
+      {isTabActive ? (
       <Animated.View
         pointerEvents="box-none"
         style={[
@@ -569,6 +582,7 @@ export default function DropsScreen() {
       >
       <AppScreenHeader
         style={{ backgroundColor: dropsSurfaceBg }}
+        titleLeading={<BrandedHeaderMark />}
         title={isZh ? '动态' : 'Drops'}
         end={
           <View style={styles.headerInlineControls}>
@@ -741,10 +755,15 @@ export default function DropsScreen() {
       />
       </View>
       </Animated.View>
+      ) : null}
       <View style={[styles.listWrap, showFilterMenu && styles.listWrapBehindMenu]}>
           <FlatList
         data={filteredListData}
         keyExtractor={(row, i) => `${row.type}-${row.type === 'post' ? row.item.id : row.item.circleId}-${i}`}
+        removeClippedSubviews={Platform.OS === 'android'}
+        maxToRenderPerBatch={8}
+        windowSize={7}
+        initialNumToRender={6}
         onRefresh={() => void refresh({ pull: true })}
         refreshing={refreshing}
         onEndReachedThreshold={0.5}

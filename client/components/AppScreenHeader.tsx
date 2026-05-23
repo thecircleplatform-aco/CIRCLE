@@ -1,9 +1,12 @@
 import React from 'react';
 import { StyleSheet, Text, View, type StyleProp, type ViewStyle } from 'react-native';
 import { useShellTheme } from '../contexts/ShellThemeContext';
+import { BRANDED_HEADER_ROW_GAP, brandedHeaderTitleTextStyle } from './shell/brandedHeaderTokens';
 
 export type AppScreenHeaderProps = {
   title: React.ReactNode;
+  /** Rendered before the title (e.g. app mark). Kept outside the title `Text` so non-text nodes are valid. */
+  titleLeading?: React.ReactNode;
   subtitle?: string;
   /** When set, passed to `Text` `numberOfLines` for the subtitle. Omit for no limit (e.g. Rooms explainer). */
   subtitleNumberOfLines?: number;
@@ -28,6 +31,7 @@ export type AppScreenHeaderProps = {
  */
 export function AppScreenHeader({
   title,
+  titleLeading,
   subtitle,
   subtitleNumberOfLines,
   layout = 'default',
@@ -40,6 +44,10 @@ export function AppScreenHeader({
   const { theme } = useShellTheme();
   const segmentTabs = layout === 'segmentTabs';
   const hasEnd = Boolean(end);
+  const brandedChrome = Boolean(titleLeading);
+  const titleTextStyle = brandedChrome
+    ? [brandedHeaderTitleTextStyle, styles.titleShrink, { color: theme.text }]
+    : [styles.title, styles.titleShrink, { color: theme.text }];
 
   return (
     <View style={[styles.wrap, { backgroundColor: theme.bg }, style]}>
@@ -47,13 +55,16 @@ export function AppScreenHeader({
         {segmentTabs && hasEnd ? (
           <>
             <View style={styles.segmentLeading}>
-              <Text
-                style={[styles.title, { color: theme.text }]}
-                numberOfLines={1}
-                ellipsizeMode="tail"
-              >
-                {title}
-              </Text>
+              <View style={styles.titleWithLeading}>
+                {titleLeading ? <View style={styles.titleLeadingSlot}>{titleLeading}</View> : null}
+                <Text
+                  style={titleTextStyle}
+                  numberOfLines={1}
+                  ellipsizeMode="tail"
+                >
+                  {title}
+                </Text>
+              </View>
               {subtitle ? (
                 <Text
                   style={[styles.subtitle, { color: theme.textMuted }]}
@@ -69,7 +80,10 @@ export function AppScreenHeader({
         ) : (
           <>
             <View style={styles.titleBlock}>
-              <Text style={[styles.title, { color: theme.text }]}>{title}</Text>
+              <View style={styles.titleWithLeading}>
+                {titleLeading ? <View style={styles.titleLeadingSlot}>{titleLeading}</View> : null}
+                <Text style={titleTextStyle}>{title}</Text>
+              </View>
               {subtitle ? (
                 <Text
                   style={[styles.subtitle, { color: theme.textMuted }]}
@@ -103,8 +117,12 @@ const styles = StyleSheet.create({
     paddingBottom: appScreenHeaderChrome.wrapPaddingBottom,
   },
   topRow: { flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'space-between' },
-  /** Title + segment fills middle + trailing actions (segment stretches between columns). */
-  topRowSegment: { alignItems: 'center', justifyContent: 'space-between' },
+  /** Title, segment control, then trailing actions pushed to the right edge. */
+  topRowSegment: {
+    width: '100%',
+    alignItems: 'center',
+    justifyContent: 'flex-start',
+  },
   topActions: {
     flex: 1,
     minWidth: 0,
@@ -121,27 +139,44 @@ const styles = StyleSheet.create({
   },
   segmentLeading: {
     flexGrow: 0,
-    flexShrink: 1,
+    flexShrink: 0,
     minWidth: 0,
-    maxWidth: '42%',
-    paddingRight: 6,
+    paddingRight: 0,
     alignItems: 'flex-start',
     alignSelf: 'center',
   },
+  titleWithLeading: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: BRANDED_HEADER_ROW_GAP,
+    minWidth: 0,
+    maxWidth: '100%',
+  },
+  titleLeadingSlot: {
+    flexShrink: 0,
+  },
+  titleShrink: {
+    flexShrink: 1,
+    minWidth: 0,
+  },
   segmentCenterSlot: {
+    flex: 1,
     flexGrow: 1,
     flexShrink: 1,
-    minWidth: 72,
-    paddingHorizontal: 4,
+    minWidth: 0,
+    marginLeft: 8,
+    marginRight: 8,
+    paddingHorizontal: 0,
     justifyContent: 'center',
     alignItems: 'stretch',
-    alignSelf: 'stretch',
+    alignSelf: 'center',
   },
   segmentTrailing: {
     flexGrow: 0,
     flexShrink: 0,
     minWidth: 0,
-    paddingLeft: 6,
+    marginLeft: 'auto',
+    paddingLeft: 8,
     alignItems: 'flex-end',
     justifyContent: 'center',
     alignSelf: 'center',

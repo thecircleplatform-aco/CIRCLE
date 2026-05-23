@@ -1,12 +1,13 @@
-import { Image } from 'expo-image';
+import { Image as ExpoImage } from 'expo-image';
 import * as Clipboard from 'expo-clipboard';
 import { StatusBar } from 'expo-status-bar';
-import { ChevronLeft, Copy, Star, Users } from 'lucide-react-native';
-import React, { useCallback, useEffect, useState } from 'react';
+import { ChevronLeft, Copy, Users } from 'lucide-react-native';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
   Modal,
+  Image,
   Platform,
   Pressable,
   ScrollView,
@@ -18,33 +19,43 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import QRCode from 'react-native-qrcode-svg';
 import { useShellTheme } from '../contexts/ShellThemeContext';
-import type { ShellTheme } from '../lib/shellTheme';
-import {
-  fetchCircleCommentsApi,
-  fetchCircleContext,
-  fetchCircleReviewsApi,
-  submitCircleCommentApi,
-  submitCircleReviewApi,
-  type CircleComment,
-  type CircleReview,
-} from '../lib/circleSpacesApi';
-import { fetchMyStorageSummaryInChat, type CircleChatStorageSummary } from '../lib/circleChatStorageApi';
+import { fetchCircleContext, type CircleCertificateInfo } from '../lib/circleSpacesApi';
+import CircleCertificatePanel from '../components/circle/CircleCertificatePanel';
+import CircleReviewsSection from '../components/circle/CircleReviewsSection';
+import { useAppUiLocale } from '../contexts/AppUiLocaleContext';
 import { resolveCircleAvatarUrl } from '../lib/circleAvatarUrl';
 import { circleInviteLink } from '../lib/circleShareLink';
+import { CircleProfileBody } from '../components/CircleProfileBody';
+import { useAuthStore } from '../hooks/useAuthStore';
+import type { CircleInfoPreview } from '../lib/circleInfoPreview';
+import { fetchCircleContextCached } from '../lib/circleInfoPreview';
 import { ensureSession } from '../lib/circleSession';
+import {
+  feedScrollRemoveClippedSubviews,
+  isMobileWeb,
+  mobileWebCompositorSafe,
+  mobileWebScrollContain,
+} from '../lib/webVisualSafe';
+
+function CircleHeroImage({ uri, style }: { uri: string; style: object }) {
+  if (Platform.OS === 'web' || Platform.OS === 'android') {
+    return <Image source={{ uri }} style={style} resizeMode="cover" />;
+  }
+  return <ExpoImage source={{ uri }} style={style} contentFit="cover" />;
+}
+
+export type { CircleInfoPreview } from '../lib/circleInfoPreview';
 
 type BodyProps = {
   circleSlug: string;
+  initialPreview?: CircleInfoPreview | null;
   onClose: () => void;
+  onOpenCircle?: (circleIdOrSlug: string) => void;
 };
 
 export type CircleInfoPresentation = 'modal' | 'inline' | 'page';
 
-type CircleInfoTab = 'about' | 'reviews' | 'comments' | 'media';
-
-type Props = BodyProps & {
-  presentation?: CircleInfoPresentation;
-};
+type CircleInfoTab = 'about' | 'certificate' | 'comments';
 
 function formatMemberCount(n: number): string {
   if (!Number.isFinite(n) || n < 0) return '0';
@@ -53,68 +64,53 @@ function formatMemberCount(n: number): string {
   return String(Math.round(n));
 }
 
-function StorageRow({
-  label,
-  value,
-  sub,
-  theme,
-}: {
-  label: string;
-  value: number | string;
-  sub?: string;
-  theme: ShellTheme;
-}) {
-  return (
-    <View style={[styles.storageRow, { borderBottomColor: theme.listRowBorder }]}>
-      <View style={{ flex: 1 }}>
-        <Text style={[styles.storageLabel, { color: theme.text }]}>{label}</Text>
-        {sub ? (
-          <Text style={[styles.storageSub, { color: theme.textMuted }]} numberOfLines={2}>
-            {sub}
-          </Text>
-        ) : null}
-      </View>
-      <Text style={[styles.storageValue, { color: theme.text }]}>{value}</Text>
-    </View>
-  );
+function applyPreview(preview: CircleInfoPreview | null | undefined) {
+  if (!preview?.title?.trim()) return null;
+  return {
+    title: preview.title.trim(),
+    memberCount: Math.max(0, Number(preview.memberCount ?? 0)),
+    iconUrl: preview.iconUrl ?? null,
+    isMember: Boolean(preview.isMember),
+    slug: (preview.slug || preview.circleId || '').trim(),
+    rulesText: preview.rulesText?.trim() || null,
+    bannerUrl: preview.bannerUrl ?? null,
+  };
 }
 
-function CircleInfoBody({ circleSlug, onClose }: BodyProps) {
+function CircleInfoBody({ circleSlug, initialPreview, onClose }: BodyProps) {
   const { theme, mode } = useShellTheme();
+  const { session } = useAuthStore();
   const dark = mode === 'dark';
-  const [loading, setLoading] = useState(true);
+  const seeded = useMemo(() => applyPreview(initialPreview), [initialPreview]);
+  const [loading, setLoading] = useState(!seeded);
+  const [refreshing, setRefreshing] = useState(false);
   const [err, setErr] = useState<string | null>(null);
-  const [title, setTitle] = useState('Circle');
-  const [memberCount, setMemberCount] = useState(0);
-  const [iconUrl, setIconUrl] = useState<string | null>(null);
-  const [isMember, setIsMember] = useState(false);
-  const [slug, setSlug] = useState(circleSlug);
-  const [rulesText, setRulesText] = useState<string | null>(null);
-  const [bannerUrl, setBannerUrl] = useState<string | null>(null);
-  const [storage, setStorage] = useState<CircleChatStorageSummary | null>(null);
-  const [storageErr, setStorageErr] = useState<string | null>(null);
+  const [title, setTitle] = useState(seeded?.title ?? 'Circle');
+  const [memberCount, setMemberCount] = useState(seeded?.memberCount ?? 0);
+  const [iconUrl, setIconUrl] = useState<string | null>(seeded?.iconUrl ?? null);
+  const [isMember, setIsMember] = useState(seeded?.isMember ?? false);
+  const [slug, setSlug] = useState(seeded?.slug || circleSlug);
+  const [rulesText, setRulesText] = useState<string | null>(seeded?.rulesText ?? null);
+  const [bannerUrl, setBannerUrl] = useState<string | null>(seeded?.bannerUrl ?? null);
   const [tab, setTab] = useState<CircleInfoTab>('about');
-  const [reviews, setReviews] = useState<CircleReview[]>([]);
-  const [comments, setComments] = useState<CircleComment[]>([]);
-  const [reviewsLoading, setReviewsLoading] = useState(false);
-  const [commentsLoading, setCommentsLoading] = useState(false);
-  const [reviewsErr, setReviewsErr] = useState<string | null>(null);
-  const [commentsErr, setCommentsErr] = useState<string | null>(null);
-  const [reviewBody, setReviewBody] = useState('');
-  const [reviewRating, setReviewRating] = useState(5);
-  const [commentBody, setCommentBody] = useState('');
-  const [postingReview, setPostingReview] = useState(false);
-  const [postingComment, setPostingComment] = useState(false);
-
+  const [certificate, setCertificate] = useState<CircleCertificateInfo | null>(null);
+  const [ageRestriction, setAgeRestriction] = useState('none');
+  const [securityLevel, setSecurityLevel] = useState('standard');
+  const { t } = useAppUiLocale();
   const inviteLink = circleInviteLink(slug || circleSlug);
 
   const load = useCallback(async () => {
-    setLoading(true);
+    if (!seeded) setLoading(true);
+    else setRefreshing(true);
     setErr(null);
-    setStorageErr(null);
     try {
-      const s = await ensureSession();
-      const ctx = await fetchCircleContext(s.userId, circleSlug);
+      let userId = session?.userId?.trim() || '';
+      if (!userId) {
+        const s = await ensureSession();
+        userId = s.userId?.trim() || '';
+      }
+      if (!userId) throw new Error('Sign in to view circle info.');
+      const ctx = await fetchCircleContextCached(userId, circleSlug);
       setTitle(ctx.title || 'Circle');
       setMemberCount(ctx.memberCount);
       setIconUrl(
@@ -130,30 +126,16 @@ function CircleInfoBody({ circleSlug, onClose }: BodyProps) {
       setSlug(ctx.slug || circleSlug);
       setRulesText(ctx.rulesText || null);
       setBannerUrl(ctx.bannerUrl || null);
-      if (ctx.isMember && ctx.chatId) {
-        try {
-          const sum = await fetchMyStorageSummaryInChat(s.userId, ctx.chatId);
-          setStorage(sum);
-        } catch (e) {
-          const code = (e as { code?: string })?.code;
-          if (code === 'FORBIDDEN') {
-            setStorage(null);
-            setStorageErr('Join this circle to see your storage breakdown.');
-          } else {
-            setStorage(null);
-            setStorageErr(e instanceof Error ? e.message : String(e));
-          }
-        }
-      } else {
-        setStorage(null);
-        setStorageErr('Join this circle to see how much you have shared here.');
-      }
+      setCertificate(ctx.certificate ?? null);
+      setAgeRestriction(ctx.ageRestriction || 'none');
+      setSecurityLevel(ctx.securityLevel || 'standard');
     } catch (e) {
       setErr(e instanceof Error ? e.message : String(e));
     } finally {
       setLoading(false);
+      setRefreshing(false);
     }
-  }, [circleSlug]);
+  }, [circleSlug, seeded, session?.userId]);
 
   useEffect(() => {
     void load();
@@ -178,75 +160,6 @@ function CircleInfoBody({ circleSlug, onClose }: BodyProps) {
     .map((w) => w[0]?.toUpperCase() || '')
     .join('');
 
-  const loadReviews = useCallback(async () => {
-    setReviewsLoading(true);
-    setReviewsErr(null);
-    try {
-      const s = await ensureSession();
-      const rows = await fetchCircleReviewsApi(s.userId, circleSlug, { limit: 40 });
-      setReviews(rows);
-    } catch (e) {
-      setReviewsErr(e instanceof Error ? e.message : String(e));
-    } finally {
-      setReviewsLoading(false);
-    }
-  }, [circleSlug]);
-
-  const loadComments = useCallback(async () => {
-    setCommentsLoading(true);
-    setCommentsErr(null);
-    try {
-      const s = await ensureSession();
-      const rows = await fetchCircleCommentsApi(s.userId, circleSlug, { limit: 80 });
-      setComments(rows);
-    } catch (e) {
-      setCommentsErr(e instanceof Error ? e.message : String(e));
-    } finally {
-      setCommentsLoading(false);
-    }
-  }, [circleSlug]);
-
-  useEffect(() => {
-    if (tab === 'reviews') void loadReviews();
-    if (tab === 'comments') void loadComments();
-  }, [tab, loadReviews, loadComments]);
-
-  const submitReview = useCallback(async () => {
-    const body = reviewBody.trim();
-    if (!body || postingReview) return;
-    setPostingReview(true);
-    try {
-      const s = await ensureSession();
-      await submitCircleReviewApi(s.userId, circleSlug, { rating: reviewRating, body });
-      setReviewBody('');
-      await loadReviews();
-    } catch (e) {
-      Alert.alert('Could not post review', e instanceof Error ? e.message : String(e));
-    } finally {
-      setPostingReview(false);
-    }
-  }, [circleSlug, loadReviews, postingReview, reviewBody, reviewRating]);
-
-  const submitComment = useCallback(async () => {
-    const body = commentBody.trim();
-    if (!body || postingComment) return;
-    setPostingComment(true);
-    try {
-      const s = await ensureSession();
-      await submitCircleCommentApi(s.userId, circleSlug, { body });
-      setCommentBody('');
-      await loadComments();
-    } catch (e) {
-      Alert.alert('Could not post comment', e instanceof Error ? e.message : String(e));
-    } finally {
-      setPostingComment(false);
-    }
-  }, [circleSlug, commentBody, loadComments, postingComment]);
-
-  const ratingCount = reviews.length;
-  const ratingAvg =
-    ratingCount > 0 ? reviews.reduce((sum, r) => sum + Math.max(1, Math.min(5, r.rating || 0)), 0) / ratingCount : 0;
-
   const tabButton = (id: CircleInfoTab, label: string) => {
     const active = tab === id;
     return (
@@ -267,7 +180,13 @@ function CircleInfoBody({ circleSlug, onClose }: BodyProps) {
   };
 
   return (
-    <SafeAreaView style={[styles.safe, { backgroundColor: theme.bg }]} edges={['top', 'left', 'right']}>
+    <SafeAreaView
+      style={[styles.safe, { backgroundColor: theme.bg }, mobileWebCompositorSafe() && styles.safeMobile]}
+      edges={['top', 'left', 'right']}
+      {...(Platform.OS === 'web' && mobileWebCompositorSafe()
+        ? ({ dataSet: { mobileSafeShell: 'true' } } as object)
+        : {})}
+    >
       <StatusBar style={dark ? 'light' : 'dark'} />
       <View style={[styles.topBar, { borderBottomColor: theme.listRowBorder }]}>
         <Pressable
@@ -289,7 +208,7 @@ function CircleInfoBody({ circleSlug, onClose }: BodyProps) {
         <View style={styles.center}>
           <ActivityIndicator color={theme.textMuted} />
         </View>
-      ) : err ? (
+      ) : err && !seeded ? (
         <View style={styles.centerPad}>
           <Text style={[styles.errText, { color: theme.errorText }]}>{err}</Text>
           <Pressable onPress={() => void load()} style={[styles.retry, { backgroundColor: theme.accent }]}>
@@ -297,10 +216,28 @@ function CircleInfoBody({ circleSlug, onClose }: BodyProps) {
           </Pressable>
         </View>
       ) : (
-        <ScrollView contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false}>
+        <ScrollView
+          contentContainerStyle={styles.scroll}
+          showsVerticalScrollIndicator={false}
+          nestedScrollEnabled={false}
+          removeClippedSubviews={feedScrollRemoveClippedSubviews()}
+          style={[{ flex: 1, backgroundColor: theme.bg }, mobileWebScrollContain()]}
+          {...(Platform.OS === 'web'
+            ? ({ dataSet: { exploreScrollFeed: 'true' } } as object)
+            : {})}
+        >
+          {refreshing ? (
+            <View style={styles.refreshRow}>
+              <ActivityIndicator size="small" color={theme.textMuted} />
+              <Text style={[styles.refreshText, { color: theme.textMuted }]}>Updating…</Text>
+            </View>
+          ) : null}
+          {err && seeded ? (
+            <Text style={[styles.inlineErr, { color: theme.errorText }]}>{err}</Text>
+          ) : null}
           <View style={[styles.hero, { backgroundColor: theme.surface, borderColor: theme.borderSubtle }]}>
             {iconUrl ? (
-              <Image source={{ uri: iconUrl }} style={styles.avatar} contentFit="cover" />
+              <CircleHeroImage uri={iconUrl} style={styles.avatar} />
             ) : (
               <View style={[styles.avatarFallback, { backgroundColor: theme.segmentTrack }]}>
                 <Text style={[styles.avatarFallbackText, { color: theme.text }]}>{initials || 'C'}</Text>
@@ -338,22 +275,25 @@ function CircleInfoBody({ circleSlug, onClose }: BodyProps) {
               <Copy size={18} color={theme.icon} strokeWidth={2.2} />
               <Text style={[styles.copyLabel, { color: theme.text }]}>Copy link</Text>
             </Pressable>
-            <View style={styles.qrWrap}>
-              <QRCode
-                value={inviteLink}
-                size={168}
-                color={dark ? '#f8fafc' : '#0f172a'}
-                backgroundColor={theme.surface}
-              />
-            </View>
-            <Text style={[styles.qrHint, { color: theme.textMuted }]}>Scan to open this circle</Text>
+            {isMobileWeb() ? null : (
+              <View style={styles.qrWrap}>
+                <QRCode
+                  value={inviteLink}
+                  size={168}
+                  color={dark ? '#f8fafc' : '#0f172a'}
+                  backgroundColor={theme.surface}
+                />
+              </View>
+            )}
+            <Text style={[styles.qrHint, { color: theme.textMuted }]}>
+              {isMobileWeb() ? 'Share the link above to invite others' : 'Scan to open this circle'}
+            </Text>
           </View>
 
           <View style={styles.tabsRow}>
             {tabButton('about', 'About')}
-            {tabButton('reviews', 'Reviews')}
-            {tabButton('comments', 'Comments')}
-            {tabButton('media', 'Media')}
+            {tabButton('certificate', t('explore.circles.tabs.certificate'))}
+            {tabButton('comments', 'Reviews')}
           </View>
 
           {tab === 'about' ? (
@@ -365,184 +305,65 @@ function CircleInfoBody({ circleSlug, onClose }: BodyProps) {
               {bannerUrl ? (
                 <>
                   <Text style={[styles.sectionTitle, { color: theme.textSecondary, marginTop: 12 }]}>Cover</Text>
-                  <Image source={{ uri: bannerUrl }} style={styles.aboutBanner} contentFit="cover" />
+                  <CircleHeroImage uri={bannerUrl} style={styles.aboutBanner} />
                 </>
               ) : null}
             </View>
           ) : null}
 
-          {tab === 'reviews' ? (
-            <View style={[styles.card, { backgroundColor: theme.surface, borderColor: theme.borderSubtle }]}>
-              <Text style={[styles.sectionTitle, { color: theme.textSecondary }]}>Community reviews</Text>
-              <View
-                style={[
-                  styles.reviewSummary,
-                  { backgroundColor: theme.inputBg, borderColor: theme.inputBorder },
-                ]}
-              >
-                <Star size={15} color={theme.accent} />
-                <Text style={[styles.reviewSummaryText, { color: theme.text }]}>
-                  {ratingCount ? `${ratingAvg.toFixed(1)} / 5 · ${ratingCount} review${ratingCount === 1 ? '' : 's'}` : 'No ratings yet'}
-                </Text>
-              </View>
-              <View style={styles.composeWrap}>
-                <View style={styles.ratingRow}>
-                  {[1, 2, 3, 4, 5].map((n) => (
-                    <Pressable key={n} onPress={() => setReviewRating(n)} style={styles.ratingBtn}>
-                      <Star size={16} color={n <= reviewRating ? theme.accent : theme.textMuted} />
-                    </Pressable>
-                  ))}
-                </View>
-                <TextInput
-                  value={reviewBody}
-                  onChangeText={setReviewBody}
-                  placeholder="Write your review..."
-                  placeholderTextColor={theme.textMuted}
-                  style={[
-                    styles.input,
-                    { backgroundColor: theme.inputBg, borderColor: theme.inputBorder, color: theme.text },
-                  ]}
-                  multiline
-                />
-                <Pressable
-                  onPress={() => void submitReview()}
-                  disabled={!reviewBody.trim() || postingReview}
-                  style={[
-                    styles.submitBtn,
-                    { backgroundColor: !reviewBody.trim() || postingReview ? theme.segmentTrack : theme.accent },
-                  ]}
-                >
-                  <Text style={[styles.submitBtnText, { color: theme.accentFg }]}>
-                    {postingReview ? 'Posting…' : 'Post review'}
-                  </Text>
-                </Pressable>
-              </View>
-              {reviewsLoading ? <ActivityIndicator color={theme.textMuted} style={{ marginVertical: 8 }} /> : null}
-              {reviewsErr ? <Text style={[styles.storageHint, { color: theme.errorText }]}>{reviewsErr}</Text> : null}
-              {reviews.map((r) => (
-                <View key={r.id} style={[styles.reviewRow, { borderBottomColor: theme.listRowBorder }]}>
-                  <Text style={[styles.reviewAuthor, { color: theme.text }]}>{r.author}</Text>
-                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
-                    <Star size={14} color={theme.accent} />
-                    <Text style={{ color: theme.textMuted, fontWeight: '700' }}>{r.rating}/5</Text>
-                  </View>
-                  <Text style={[styles.storageHint, { color: theme.textMuted }]}>{r.body}</Text>
-                </View>
-              ))}
-              {!reviewsLoading && !reviews.length && !reviewsErr ? (
-                <Text style={[styles.storageHint, { color: theme.textMuted }]}>No reviews yet.</Text>
-              ) : null}
-            </View>
+          {tab === 'certificate' ? (
+            <CircleCertificatePanel
+              circleTitle={title}
+              certificate={certificate}
+              ageRestriction={ageRestriction}
+              securityLevel={securityLevel}
+            />
           ) : null}
 
-          {tab === 'comments' ? (
-            <View style={[styles.card, { backgroundColor: theme.surface, borderColor: theme.borderSubtle }]}>
-              <Text style={[styles.sectionTitle, { color: theme.textSecondary }]}>Recent comments</Text>
-              <View style={styles.composeWrap}>
-                <TextInput
-                  value={commentBody}
-                  onChangeText={setCommentBody}
-                  placeholder="Share a comment..."
-                  placeholderTextColor={theme.textMuted}
-                  style={[
-                    styles.input,
-                    { backgroundColor: theme.inputBg, borderColor: theme.inputBorder, color: theme.text },
-                  ]}
-                  multiline
-                />
-                <Pressable
-                  onPress={() => void submitComment()}
-                  disabled={!commentBody.trim() || postingComment}
-                  style={[
-                    styles.submitBtn,
-                    { backgroundColor: !commentBody.trim() || postingComment ? theme.segmentTrack : theme.accent },
-                  ]}
-                >
-                  <Text style={[styles.submitBtnText, { color: theme.accentFg }]}>
-                    {postingComment ? 'Posting…' : 'Post comment'}
-                  </Text>
-                </Pressable>
-              </View>
-              {commentsLoading ? <ActivityIndicator color={theme.textMuted} style={{ marginVertical: 8 }} /> : null}
-              {commentsErr ? <Text style={[styles.storageHint, { color: theme.errorText }]}>{commentsErr}</Text> : null}
-              {comments.map((c) => (
-                <View key={c.id} style={[styles.reviewRow, { borderBottomColor: theme.listRowBorder }]}>
-                  <Text style={[styles.reviewAuthor, { color: theme.text }]}>{c.author}</Text>
-                  <Text style={[styles.storageHint, { color: theme.textMuted }]}>{c.body}</Text>
-                </View>
-              ))}
-              {!commentsLoading && !comments.length && !commentsErr ? (
-                <Text style={[styles.storageHint, { color: theme.textMuted }]}>No comments yet.</Text>
-              ) : null}
-            </View>
-          ) : null}
-
-          {tab === 'media' ? (
-            <>
-              <Text style={[styles.sectionTitle, { color: theme.textSecondary }]}>Your storage in this circle</Text>
-              <View style={[styles.card, { backgroundColor: theme.surface, borderColor: theme.borderSubtle }]}>
-                {storageErr ? (
-                  <Text style={[styles.storageHint, { color: theme.textMuted }]}>{storageErr}</Text>
-                ) : null}
-                {storage ? (
-                  <>
-                    <StorageRow
-                      label="Media"
-                      value={storage.mediaTotal}
-                      sub={
-                        storage.mediaImages || storage.mediaVideos
-                          ? `${storage.mediaImages} photos · ${storage.mediaVideos} videos`
-                          : undefined
-                      }
-                      theme={theme}
-                    />
-                    <StorageRow
-                      label="Files"
-                      value={storage.files}
-                      sub="Links to docs, archives, cloud files"
-                      theme={theme}
-                    />
-                    <StorageRow label="Music" value={storage.music} sub="Spotify, Apple Music, SoundCloud…" theme={theme} />
-                    <StorageRow label="Voice" value={storage.voice} sub="Voice messages you sent" theme={theme} />
-                    <StorageRow
-                      label="Links"
-                      value={storage.links}
-                      sub="Other messages containing a URL"
-                      theme={theme}
-                    />
-                  </>
-                ) : !storageErr ? (
-                  <Text style={[styles.storageHint, { color: theme.textMuted }]}>No data yet.</Text>
-                ) : null}
-              </View>
-            </>
-          ) : null}
+          {tab === 'comments' ? <CircleReviewsSection circleSlug={circleSlug} variant="light" /> : null}
         </ScrollView>
       )}
     </SafeAreaView>
   );
 }
 
-export default function CircleInfoScreen({ circleSlug, onClose, presentation = 'inline' }: Props) {
+type ScreenProps = BodyProps & {
+  presentation?: CircleInfoPresentation;
+};
+
+export default function CircleInfoScreen({
+  circleSlug,
+  initialPreview,
+  onClose,
+  onOpenCircle,
+  presentation = 'inline',
+}: ScreenProps) {
   const { theme } = useShellTheme();
+  const usePreviewLayout = presentation === 'page' || presentation === 'modal';
+  const body = usePreviewLayout ? (
+    <CircleProfileBody
+      circleSlug={circleSlug}
+      initialPreview={initialPreview}
+      onClose={onClose}
+      onOpenCircle={onOpenCircle}
+    />
+  ) : (
+    <CircleInfoBody circleSlug={circleSlug} initialPreview={initialPreview} onClose={onClose} />
+  );
   if (presentation === 'modal') {
     return (
-      <Modal visible animationType="slide" presentationStyle="pageSheet" onRequestClose={onClose}>
-        <View style={{ flex: 1, backgroundColor: theme.bg }}>
-          <CircleInfoBody circleSlug={circleSlug} onClose={onClose} />
-        </View>
+      <Modal visible animationType="slide" presentationStyle="fullScreen" onRequestClose={onClose}>
+        <View style={{ flex: 1, backgroundColor: theme.bg }}>{body}</View>
       </Modal>
     );
   }
   if (presentation === 'page') {
-    return <CircleInfoBody circleSlug={circleSlug} onClose={onClose} />;
+    return body;
   }
   return (
     <View style={styles.overlayRoot}>
       <Pressable style={styles.overlayBackdrop} onPress={onClose} accessibilityLabel="Dismiss" />
-      <View style={[styles.overlayCard, { backgroundColor: theme.bg }]}>
-        <CircleInfoBody circleSlug={circleSlug} onClose={onClose} />
-      </View>
+      <View style={[styles.overlayCard, { backgroundColor: theme.bg }]}>{body}</View>
     </View>
   );
 }
@@ -563,7 +384,15 @@ const styles = StyleSheet.create({
     borderTopRightRadius: 20,
     overflow: 'hidden',
   },
-  safe: { flex: 1 },
+  safe: { flex: 1, overflow: 'hidden' },
+  safeMobile: {
+    overflow: 'hidden',
+    maxWidth: '100%',
+    ...Platform.select({
+      web: { contain: 'layout style', overflowX: 'hidden' } as object,
+      default: {},
+    }),
+  },
   topBar: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -638,13 +467,13 @@ const styles = StyleSheet.create({
     borderWidth: 1,
   },
   tabBtnText: { fontSize: 12, fontWeight: '800' },
-  reviewRow: {
+  aboutBanner: { width: '100%', height: 120, borderRadius: 10, marginTop: 6 },
+  commentRow: {
     paddingVertical: 10,
     borderBottomWidth: StyleSheet.hairlineWidth,
     gap: 4,
   },
-  reviewAuthor: { fontSize: 13, fontWeight: '800' },
-  aboutBanner: { width: '100%', height: 120, borderRadius: 10, marginTop: 6 },
+  commentAuthor: { fontSize: 13, fontWeight: '800' },
   composeWrap: { gap: 8, marginBottom: 8 },
   input: {
     borderWidth: 1,
@@ -663,19 +492,6 @@ const styles = StyleSheet.create({
     paddingHorizontal: 14,
   },
   submitBtnText: { fontSize: 13, fontWeight: '800' },
-  ratingRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  ratingBtn: { padding: 4 },
-  reviewSummary: {
-    borderWidth: 1,
-    borderRadius: 10,
-    minHeight: 36,
-    paddingHorizontal: 10,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    marginBottom: 8,
-  },
-  reviewSummaryText: { fontSize: 13, fontWeight: '700' },
   storageRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -686,4 +502,13 @@ const styles = StyleSheet.create({
   storageSub: { fontSize: 12, fontWeight: '500', marginTop: 3 },
   storageValue: { fontSize: 18, fontWeight: '800', minWidth: 36, textAlign: 'right' },
   storageHint: { fontSize: 14, fontWeight: '500', lineHeight: 20 },
+  refreshRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    marginBottom: 8,
+  },
+  refreshText: { fontSize: 13, fontWeight: '600' },
+  inlineErr: { textAlign: 'center', fontSize: 13, fontWeight: '600', marginBottom: 10 },
 });

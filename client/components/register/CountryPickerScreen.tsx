@@ -10,9 +10,11 @@ type Props = {
   visible: boolean;
   onClose: () => void;
   onPick: (country: CountryOption) => void;
+  /** Override modal title (e.g. filter sheet). */
+  title?: string;
 };
 
-export default function CountryPickerScreen({ visible, onClose, onPick }: Props) {
+export default function CountryPickerScreen({ visible, onClose, onPick, title }: Props) {
   const { theme } = useShellTheme();
   const { t } = useAppUiLocale();
   const styles = useMemo(() => makeStyles(theme), [theme]);
@@ -37,7 +39,7 @@ export default function CountryPickerScreen({ visible, onClose, onPick }: Props)
     <Modal visible={visible} transparent={false} animationType="slide" onRequestClose={onClose}>
       <SafeAreaView style={styles.safe} edges={['top', 'bottom']}>
         <View style={styles.header}>
-          <Text style={styles.title}>{t('auth.countryPicker.title')}</Text>
+          <Text style={styles.title}>{title ?? t('auth.countryPicker.title')}</Text>
           <Pressable style={styles.closeBtn} onPress={onClose}>
             <X size={18} color={theme.textSecondary} />
           </Pressable>

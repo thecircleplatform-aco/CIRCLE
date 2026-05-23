@@ -1,0 +1,6 @@
+# Serve a local `npm run build:web:pwa` export (see scripts/fly-deploy-web.ps1).
+# Avoids Metro/RealtimeKit ESM issues on Fly's remote builder.
+FROM nginx:1.27-alpine
+COPY nginx.fly.conf /etc/nginx/conf.d/default.conf
+COPY dist /usr/share/nginx/html
+EXPOSE 8080

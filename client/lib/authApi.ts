@@ -55,6 +55,22 @@ export type RegisterBody = {
   mobileFingerprint?: string;
 };
 
+export type AccountPendingDeletion = {
+  pendingDeletion: true;
+  userId: string;
+  circleId: string;
+  displayName: string;
+  email: string | null;
+  deletedAt: number;
+  restoreUntil: number;
+};
+
+export type LoginResult = AuthSuccess | AccountPendingDeletion;
+
+export function isAccountPendingDeletion(r: LoginResult): r is AccountPendingDeletion {
+  return (r as AccountPendingDeletion).pendingDeletion === true;
+}
+
 export type AuthSuccess = {
   ok: true;
   accessToken: string;
@@ -164,7 +180,7 @@ export async function redeemQrLogin(challengeId: string): Promise<AuthSuccess> {
 export async function loginAccount(body: {
   emailOrCircleId: string;
   password: string;
-}): Promise<AuthSuccess> {
+}): Promise<LoginResult> {
   const api = circleApiBaseUrl();
   const res = await authFetch(`${api}/api/auth/login`, {
     method: 'POST',
@@ -177,8 +193,63 @@ export async function loginAccount(body: {
       apiErrorOrHttpFallback(typeof data.error === 'string' ? data.error : undefined, `login HTTP ${res.status}`)
     );
   }
+  if (data.pendingDeletion) {
+    return {
+      pendingDeletion: true,
+      userId: String(data.userId ?? ''),
+      circleId: String(data.circleId ?? ''),
+      displayName: String(data.displayName ?? ''),
+      email: data.email != null && String(data.email).trim() ? String(data.email) : null,
+      deletedAt: Number(data.deletedAt ?? 0),
+      restoreUntil: Number(data.restoreUntil ?? 0),
+    };
+  }
   if (!data.accessToken || !data.refreshToken || !data.userId || !data.chatId) {
     throw new Error('Bad login response');
+  }
+  return {
+    ok: true,
+    accessToken: String(data.accessToken),
+    refreshToken: String(data.refreshToken),
+    userId: String(data.userId),
+    circleId: String(data.circleId ?? ''),
+    displayName: String(data.displayName ?? ''),
+    email: String(data.email ?? ''),
+    chatId: String(data.chatId),
+    isVerified: Boolean(data.isVerified),
+    accountStatus:
+      typeof data.accountStatus === 'string'
+        ? (data.accountStatus as AuthSuccess['accountStatus'])
+        : 'active',
+    requiresCompletion: Boolean(data.requiresCompletion),
+    needsOnboarding: Boolean(data.needsOnboarding),
+    avatarUrl: typeof data.avatarUrl === 'string' ? data.avatarUrl : null,
+    gender:
+      data.gender === 'male' || data.gender === 'female' || data.gender === 'other'
+        ? data.gender
+        : 'other',
+    country: data.country != null && String(data.country).trim() ? String(data.country).trim() : null,
+  };
+}
+
+export async function restoreDeletedAccount(body: {
+  emailOrCircleId: string;
+  password: string;
+}): Promise<AuthSuccess> {
+  const api = circleApiBaseUrl();
+  const res = await authFetch(`${api}/api/auth/restore-account`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  const data = await readJsonObject(res);
+  if (!res.ok) {
+    throw new Error(
+      apiErrorOrHttpFallback(typeof data.error === 'string' ? data.error : undefined, `restore HTTP ${res.status}`)
+    );
+  }
+  if (!data.accessToken || !data.refreshToken || !data.userId || !data.chatId) {
+    throw new Error('Bad restore response');
   }
   return {
     ok: true,

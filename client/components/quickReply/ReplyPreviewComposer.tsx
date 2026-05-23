@@ -20,7 +20,7 @@ export type ReplyPreviewComposerProps = {
   onClear: () => void;
 };
 
-const THUMB = 52;
+const THUMB = 40;
 /** Max height for quoted text in composer (~8 lines); scroll if longer. */
 const PREVIEW_TEXT_MAX_H = 168;
 
