@@ -36,9 +36,7 @@ import Animated, {
   SlideOutDown,
 } from 'react-native-reanimated';
 import {
-  ChevronDown,
   ChevronLeft,
-  ChevronUp,
   Eye,
   EyeOff,
   Ghost,
@@ -48,7 +46,6 @@ import {
   Phone,
   Search,
   Video,
-  X,
 } from 'lucide-react-native';
 import type { FlashList } from '@shopify/flash-list';
 import { MessageList } from '../components/chat/MessageList';
@@ -103,7 +100,6 @@ import { ScreenProfiler } from '../components/dev/ScreenProfiler';
 import { PeerTypingDotRow, PeerTypingPill } from '../components/PeerTypingIndicator';
 import { TiledChatPattern } from '../components/TiledChatPattern';
 import { MessageActionsMenu } from '../components/MessageActionsMenu';
-import { MessageReactionBubbleBar } from '../components/chat/MessageReactionBubbleBar';
 import { MessageReactionPickerModal } from '../components/MessageReactionPickerModal';
 import { MessageReactionStrip } from '../components/MessageReactionStrip';
 import { normalizePlainMessageBody } from '../components/MessageBubble';
@@ -113,7 +109,10 @@ import { HighlightedPlainText } from '../components/HighlightedPlainText';
 import { TranslationPanel } from '../components/TranslationPanel';
 import { PollMessageCard } from '../components/PollMessageCard';
 import { MessageInlineReply } from '../components/quickReply/MessageInlineReply';
-import { ReadSummarySheetHeader } from '../src/chats/components/ReadSummarySheetHeader';
+import { ChatMessageSearchBar, chatMessageSearchHighlightStyle } from '../src/chats/components/ChatMessageSearchBar';
+import { ChatReactionBarOverlay } from '../src/chats/components/ChatReactionBarOverlay';
+import { ReadSummarySheet } from '../src/chats/components/ReadSummarySheet';
+import { useReadSummarySheet } from '../src/chats/hooks/useReadSummarySheet';
 import { SwipeableMessageBubble } from '../components/quickReply/SwipeableMessageBubble';
 import { TranslationLanguagePicker } from '../components/TranslationLanguagePicker';
 import { VoiceBubble } from '../components/chat/VoiceBubble';
@@ -187,7 +186,6 @@ import {
   createPoll,
   deleteMessage,
   fetchMessages,
-  fetchMessageReadSummary,
   patchVoiceMessageTranscript,
   postEddieCoach,
   postMessage,
@@ -199,7 +197,6 @@ import {
   type PendingVoiceMessage,
   type ServerMessage,
   votePoll,
-  type MessageReadSummaryReader,
 } from '../lib/circleMessagesApi';
 import { chatMessageSearchHaystack } from '../lib/chatMessageSearchHaystack';
 import {
@@ -680,12 +677,11 @@ export default function ChatScreen({
     x: number;
     y: number;
   } | null>(null);
-  const [readSummarySheet, setReadSummarySheet] = useState<null | {
-    messageId: string;
-    loading: boolean;
-    readers: MessageReadSummaryReader[];
-    error: string | null;
-  }>(null);
+  const readSummary = useReadSummarySheet({
+    userId,
+    chatId,
+    onOpen: () => setContextMenu(null),
+  });
   const [translatePickerFor, setTranslatePickerFor] = useState<ChatListMessage | null>(null);
   const [translatePickerMode, setTranslatePickerMode] = useState<'message' | 'preferences'>('message');
   const [translationPanel, setTranslationPanel] = useState<{
@@ -2324,51 +2320,6 @@ export default function ChatScreen({
     [windowWidth, windowHeight]
   );
 
-  const openSeenByForMessage = useCallback(
-    (item: ChatListMessage) => {
-      const uid = userId;
-      const cid = chatId;
-      if (!uid || !cid) return;
-      if (item.kind === 'deleted') return;
-      if (isPendingChatMessage(item)) return;
-      if (String(item.id || '').startsWith('pending-')) return;
-      if ((item as { status?: string }).status === 'sending') return;
-      if (String(item.senderId || '').trim() !== uid.trim()) return;
-      setContextMenu(null);
-      setReadSummarySheet({ messageId: item.id, loading: true, readers: [], error: null });
-      void (async () => {
-        const mid = item.id;
-        try {
-          const { readers, unavailable } = await fetchMessageReadSummary(uid, cid, mid);
-          setReadSummarySheet((prev) =>
-            prev?.messageId === mid
-              ? {
-                  messageId: mid,
-                  loading: false,
-                  readers,
-                  error: unavailable
-                    ? 'This message is not on the server yet. Try again after it finishes sending.'
-                    : null,
-                }
-              : prev
-          );
-        } catch (e) {
-          setReadSummarySheet((prev) =>
-            prev?.messageId === mid
-              ? {
-                  messageId: mid,
-                  loading: false,
-                  readers: [],
-                  error: e instanceof Error ? e.message : String(e),
-                }
-              : prev
-          );
-        }
-      })();
-    },
-    [userId, chatId]
-  );
-
   const openMessageReactionBar = useCallback(
     (item: ChatListMessage) => {
       uiImpactLight();
@@ -2712,7 +2663,7 @@ export default function ChatScreen({
             {
               key: 'seen_by',
               label: 'Seen by…',
-              onPress: () => openSeenByForMessage(menuItem),
+              onPress: () => readSummary.openForMessage(menuItem),
             },
           ]
         : [];
@@ -2749,7 +2700,7 @@ export default function ChatScreen({
     openMessageThread,
     threadCounts,
     chatMode,
-    openSeenByForMessage,
+    readSummary.openForMessage,
   ]);
 
   const persistTranslationPrefs = useCallback(
@@ -3451,7 +3402,7 @@ export default function ChatScreen({
                                 styles.deletedBubbleBody,
                                 isOutgoing && styles.deletedBubbleBodyOutgoing,
                               ]}
-                              matchStyle={styles.messageSearchHlMatch}
+                              matchStyle={chatMessageSearchHighlightStyle}
                             />
                           ) : item.kind === 'voice' ? (
                             <VoiceBubble
@@ -3794,7 +3745,7 @@ export default function ChatScreen({
                     styles.deletedBubbleBody,
                     isOutgoing && styles.deletedBubbleBodyOutgoing,
                   ]}
-                  matchStyle={styles.messageSearchHlMatch}
+                  matchStyle={chatMessageSearchHighlightStyle}
                 />
               ) : item.kind === 'voice' ? (
                 <VoiceBubble
@@ -4542,103 +4493,21 @@ export default function ChatScreen({
             </View>
           </View>
           {messageSearchOpen ? (
-            <View style={[styles.messageSearchRow, darkMode && styles.messageSearchRowDark]}>
-              <TextInput
-                ref={messageSearchInputRef}
-                value={messageSearchQuery}
-                onChangeText={setMessageSearchQuery}
-                placeholder="Search messages…"
-                placeholderTextColor={darkMode ? '#64748b' : '#94a3b8'}
-                style={[
-                  styles.messageSearchInput,
-                  darkMode && styles.messageSearchInputDark,
-                  Platform.OS === 'web' &&
-                    ({
-                      outlineWidth: 0,
-                      outlineStyle: 'solid',
-                      outlineColor: 'transparent',
-                      boxShadow: 'none',
-                    } as TextStyle),
-                ]}
-                autoCorrect={false}
-                autoCapitalize="none"
-                autoComplete="off"
-                returnKeyType="search"
-                accessibilityLabel="Message search field"
-              />
-              <Text
-                style={[styles.messageSearchCount, darkMode && styles.messageSearchCountDark]}
-                numberOfLines={1}
-              >
-                {messageSearchMatchingIndices.length
-                  ? `${messageSearchMatchIndex + 1}/${messageSearchMatchingIndices.length}`
-                  : messageSearchNormalized
-                    ? '0'
-                    : '—'}
-              </Text>
-              <Pressable
-                onPress={() => jumpMessageSearchMatch(-1)}
-                disabled={!messageSearchMatchingIndices.length}
-                style={({ pressed }) => [
-                  styles.messageSearchNavBtn,
-                  !messageSearchMatchingIndices.length && styles.messageSearchNavBtnDisabled,
-                  pressed && messageSearchMatchingIndices.length > 0 && { opacity: 0.65 },
-                ]}
-                accessibilityRole="button"
-                accessibilityLabel="Previous search result"
-              >
-                <ChevronUp
-                  size={22}
-                  color={
-                    messageSearchMatchingIndices.length
-                      ? darkMode
-                        ? '#e2e8f0'
-                        : '#475569'
-                      : darkMode
-                        ? '#475569'
-                        : '#cbd5e1'
-                  }
-                  strokeWidth={2.2}
-                />
-              </Pressable>
-              <Pressable
-                onPress={() => jumpMessageSearchMatch(1)}
-                disabled={!messageSearchMatchingIndices.length}
-                style={({ pressed }) => [
-                  styles.messageSearchNavBtn,
-                  !messageSearchMatchingIndices.length && styles.messageSearchNavBtnDisabled,
-                  pressed && messageSearchMatchingIndices.length > 0 && { opacity: 0.65 },
-                ]}
-                accessibilityRole="button"
-                accessibilityLabel="Next search result"
-              >
-                <ChevronDown
-                  size={22}
-                  color={
-                    messageSearchMatchingIndices.length
-                      ? darkMode
-                        ? '#e2e8f0'
-                        : '#475569'
-                      : darkMode
-                        ? '#475569'
-                        : '#cbd5e1'
-                  }
-                  strokeWidth={2.2}
-                />
-              </Pressable>
-              <Pressable
-                onPress={() => {
-                  setMessageSearchOpen(false);
-                  setMessageSearchQuery('');
-                  Keyboard.dismiss();
-                }}
-                style={({ pressed }) => [styles.messageSearchNavBtn, pressed && { opacity: 0.65 }]}
-                accessibilityRole="button"
-                accessibilityLabel="Close search"
-              >
-                <X size={20} color={darkMode ? '#cbd5e1' : '#64748b'} strokeWidth={2.2} />
-              </Pressable>
-            </View>
+            <ChatMessageSearchBar
+              darkMode={darkMode}
+              inputRef={messageSearchInputRef}
+              query={messageSearchQuery}
+              onChangeQuery={setMessageSearchQuery}
+              matchIndex={messageSearchMatchIndex}
+              matchingCount={messageSearchMatchingIndices.length}
+              hasNormalizedQuery={!!messageSearchNormalized}
+              onPrevMatch={() => jumpMessageSearchMatch(-1)}
+              onNextMatch={() => jumpMessageSearchMatch(1)}
+              onClose={() => {
+                setMessageSearchOpen(false);
+                setMessageSearchQuery('');
+              }}
+            />
           ) : null}
         </View>
 
@@ -4855,10 +4724,8 @@ export default function ChatScreen({
         items={contextMenuItems}
         onClose={() => setContextMenu(null)}
       />
-      <MessageReactionBubbleBar
-        visible={reactionBar != null}
-        anchorX={reactionBar?.x ?? 0}
-        anchorY={reactionBar?.y ?? 0}
+      <ChatReactionBarOverlay
+        reactionBar={reactionBar}
         darkMode={darkMode}
         currentReaction={
           reactionBar ? localMessageReactions[reactionBar.item.id] ?? null : null
@@ -4871,66 +4738,12 @@ export default function ChatScreen({
         }}
         onClose={() => setReactionBar(null)}
       />
-      <Modal
-        visible={readSummarySheet != null}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setReadSummarySheet(null)}
-      >
-        <Pressable style={styles.readSummaryBackdrop} onPress={() => setReadSummarySheet(null)}>
-          <Pressable
-            style={[styles.readSummaryCard, darkMode && styles.readSummaryCardDark]}
-            onPress={(e) => e.stopPropagation()}
-          >
-            <ReadSummarySheetHeader darkMode={darkMode} />
-            {readSummarySheet?.loading ? (
-              <Text style={[styles.readSummaryBody, darkMode && styles.readSummaryBodyDark]}>Loading…</Text>
-            ) : readSummarySheet?.error ? (
-              <Text style={[styles.readSummaryError]}>{readSummarySheet.error}</Text>
-            ) : readSummarySheet && readSummarySheet.readers.length === 0 ? (
-              <Text style={[styles.readSummaryBody, darkMode && styles.readSummaryBodyDark]}>
-                No other members yet, or nobody’s read cursor has reached this message.
-              </Text>
-            ) : (
-              <ScrollView style={styles.readSummaryList} keyboardShouldPersistTaps="handled">
-                {(readSummarySheet?.readers ?? []).map((r) => {
-                  const uri = r.avatarUrl ? sanitizePublicMediaUrl(r.avatarUrl) : null;
-                  return (
-                    <View key={r.userId} style={styles.readSummaryRow}>
-                      {uri ? (
-                        <Image source={{ uri }} style={styles.readSummaryAvatar} />
-                      ) : (
-                        <View style={[styles.readSummaryAvatar, styles.readSummaryAvatarFallback]}>
-                          <Text style={styles.readSummaryAvatarLetter}>
-                            {(r.displayName || '?').trim().charAt(0).toUpperCase() || '?'}
-                          </Text>
-                        </View>
-                      )}
-                      <Text
-                        style={[styles.readSummaryName, darkMode && styles.readSummaryNameDark]}
-                        selectable={false}
-                      >
-                        {r.displayName}
-                      </Text>
-                    </View>
-                  );
-                })}
-              </ScrollView>
-            )}
-            <Pressable
-              onPress={() => setReadSummarySheet(null)}
-              style={({ pressed }) => [
-                styles.readSummaryCloseBtn,
-                pressed && { opacity: 0.8 },
-              ]}
-              accessibilityRole="button"
-              accessibilityLabel="Close"
-            >
-              <Text style={styles.readSummaryCloseBtnText}>Close</Text>
-            </Pressable>
-          </Pressable>
-        </Pressable>
-      </Modal>
+      <ReadSummarySheet
+        visible={readSummary.visible}
+        sheet={readSummary.sheet}
+        darkMode={darkMode}
+        onClose={readSummary.close}
+      />
       <MessageReactionPickerModal
         visible={reactionPickerForMessageId != null}
         onClose={() => setReactionPickerForMessageId(null)}
@@ -5400,62 +5213,6 @@ const styles = StyleSheet.create({
   },
   headerSearchIconActiveDark: {
     backgroundColor: 'rgba(51, 65, 85, 0.55)',
-  },
-  messageSearchRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    marginTop: 6,
-    paddingVertical: 6,
-    paddingHorizontal: 4,
-    borderRadius: 10,
-    backgroundColor: 'rgba(255, 255, 255, 0.65)',
-    borderWidth: 0,
-  },
-  messageSearchRowDark: {
-    backgroundColor: 'rgba(30, 41, 59, 0.85)',
-    borderWidth: 0,
-  },
-  messageSearchInput: {
-    flex: 1,
-    minWidth: 0,
-    fontSize: 15,
-    fontWeight: '500',
-    color: '#0f172a',
-    paddingVertical: Platform.OS === 'ios' ? 8 : 6,
-    paddingHorizontal: 10,
-    borderRadius: 8,
-    backgroundColor: '#ffffff',
-    borderWidth: 0,
-  },
-  messageSearchInputDark: {
-    color: '#f1f5f9',
-    backgroundColor: 'rgba(15, 23, 42, 0.9)',
-    borderWidth: 0,
-  },
-  messageSearchCount: {
-    fontSize: 12,
-    fontWeight: '700',
-    color: '#475569',
-    minWidth: 28,
-    textAlign: 'center',
-    fontVariant: ['tabular-nums'],
-  },
-  messageSearchCountDark: {
-    color: '#94a3b8',
-  },
-  messageSearchNavBtn: {
-    padding: 6,
-    borderRadius: 8,
-  },
-  messageSearchNavBtnDisabled: {
-    opacity: 0.35,
-  },
-  messageSearchHlMatch: {
-    backgroundColor: 'rgba(253, 224, 71, 0.95)',
-    color: '#0f172a',
-    borderRadius: 3,
-    overflow: 'hidden',
   },
   title: {
     fontSize: 18,
@@ -6070,80 +5827,5 @@ const styles = StyleSheet.create({
   },
   agentMessageBodyGhostLight: {
     color: '#7f1d1d',
-  },
-  readSummaryBackdrop: {
-    flex: 1,
-    backgroundColor: 'rgba(15, 23, 42, 0.45)',
-    justifyContent: 'center',
-    padding: 24,
-  },
-  readSummaryCard: {
-    maxHeight: '70%',
-    borderRadius: 16,
-    backgroundColor: '#ffffff',
-    padding: 18,
-  },
-  readSummaryCardDark: {
-    backgroundColor: '#1e293b',
-  },
-  readSummaryBody: {
-    fontSize: 14,
-    color: '#475569',
-  },
-  readSummaryBodyDark: {
-    color: '#cbd5e1',
-  },
-  readSummaryError: {
-    fontSize: 14,
-    color: '#b91c1c',
-    marginTop: 4,
-  },
-  readSummaryList: {
-    maxHeight: 280,
-  },
-  readSummaryRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    paddingVertical: 8,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: '#e2e8f0',
-  },
-  readSummaryAvatar: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
-  },
-  readSummaryAvatarFallback: {
-    backgroundColor: '#94a3b8',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  readSummaryAvatarLetter: {
-    color: '#f8fafc',
-    fontWeight: '800',
-    fontSize: 14,
-  },
-  readSummaryName: {
-    fontSize: 15,
-    fontWeight: '600',
-    color: '#0f172a',
-    flex: 1,
-  },
-  readSummaryNameDark: {
-    color: '#e2e8f0',
-  },
-  readSummaryCloseBtn: {
-    marginTop: 14,
-    alignSelf: 'center',
-    paddingVertical: 10,
-    paddingHorizontal: 20,
-    borderRadius: 10,
-    backgroundColor: '#0ea5e9',
-  },
-  readSummaryCloseBtnText: {
-    color: '#fff',
-    fontWeight: '700',
-    fontSize: 15,
   },
 });
