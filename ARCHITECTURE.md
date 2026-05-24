@@ -2,6 +2,8 @@
 
 Circle is an Expo (React Native) client + Node.js API monorepo. This file is the **entry point**; the full product and migration plan lives in **[docs/PRODUCT_ARCHITECTURE.md](docs/PRODUCT_ARCHITECTURE.md)**.
 
+**WhatsApp-style folder tree (what you should see in the IDE):** [docs/WHATSAPP_STYLE_LAYOUT.md](docs/WHATSAPP_STYLE_LAYOUT.md)
+
 ## Runtime today
 
 | Layer | Location | Role |
