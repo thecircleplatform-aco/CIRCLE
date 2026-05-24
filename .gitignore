@@ -2,8 +2,17 @@
 .env.local
 .env.*.local
 client/.env
+client/.env.dev
+client/.env.fly
+client/.env.pre-release.bak
+client/.env.*.bak
 server/.env
 server/data/
+
+# Expo bundle smoke / temp output
+client/.expo-tmp-bundle-test/
+# Windows reserved-name artifact path (Metro/PWA tooling)
+client/nul/
 
 node_modules/
 client/dist/
