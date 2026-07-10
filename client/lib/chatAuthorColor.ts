@@ -34,7 +34,7 @@ export function chatAuthorColorForMessage(
     typeof (msg as { senderDisplayName?: string }).senderDisplayName === 'string'
       ? (msg as { senderDisplayName?: string }).senderDisplayName!.trim().toLowerCase()
       : '';
-  if (dn.includes('eddie')) return darkMode ? COLORS.ai.dark : COLORS.ai.light;
+  if (dn.includes('eddie') || dn.includes('rivenn')) return darkMode ? COLORS.ai.dark : COLORS.ai.light;
   if (dn.includes('ghost')) return darkMode ? COLORS.ghost.dark : COLORS.ghost.light;
   return darkMode ? COLORS.member.dark : COLORS.member.light;
 }

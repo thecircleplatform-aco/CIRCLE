@@ -21,19 +21,15 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { AppScreenHeader } from '../../components/AppScreenHeader';
 import { BrandedHeaderMark } from '../../components/shell';
 import { UserProfileModal } from '../../components/UserProfileModal';
-import QuickDropComposer from '../../components/drops/QuickDropComposer';
-import AdvancedDropEditor from '../../components/drops/AdvancedDropEditor';
+import DropComposerScreen from '../../components/drops/DropComposerScreen';
 import DropCard from '../../components/drops/DropCard';
 import DropEditTextModal from '../../components/drops/DropEditTextModal';
-import SuggestedCircleCard from '../../components/drops/SuggestedCircleCard';
 import { TranslationPanel } from '../../components/TranslationPanel';
 import { humanizeCircleFetchError } from '../../lib/circleNetworkError';
 import { ensureSession } from '../../lib/circleSession';
-import { discoverCirclesApi, joinCircleApi } from '../../lib/circleSpacesApi';
+import { discoverCirclesApi } from '../../lib/circleSpacesApi';
 import {
-  createDropApi,
   fetchDropsFeed,
-  fetchSuggestedCirclesApi,
   joinCircleFromDropApi,
   editDropApi,
   deleteDropApi,
@@ -41,8 +37,6 @@ import {
   toggleDropLikeApi,
   toggleDropSaveApi,
   type DropPost,
-  type DropPostType,
-  type SuggestedCircle,
 } from '../../lib/dropsApi';
 import RepliesScreen from '../RepliesScreen';
 import { translateText } from '../../lib/translateApi';
@@ -61,9 +55,7 @@ import { useNavigationStore } from '../../hooks/useNavigationStore';
 import { circleApiBaseUrl } from '../../lib/circleApiEnv';
 import { io, type Socket } from 'socket.io-client';
 
-type ListRow =
-  | { type: 'post'; item: DropPost }
-  | { type: 'suggested'; item: SuggestedCircle };
+type ListRow = { type: 'post'; item: DropPost };
 
 const DROPS_SEARCH_HISTORY_LIMIT = 10;
 
@@ -84,9 +76,7 @@ export default function DropsScreen({ isTabActive = true }: { isTabActive?: bool
   const [refreshing, setRefreshing] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [quickComposerOpen, setQuickComposerOpen] = useState(false);
-  const [advancedOpen, setAdvancedOpen] = useState(false);
-  const [suggestedCircles, setSuggestedCircles] = useState<SuggestedCircle[]>([]);
+  const [composerOpen, setComposerOpen] = useState(false);
   const [composeTargets, setComposeTargets] = useState<Array<{ circleId: string; title: string }>>([]);
   const [translationPanel, setTranslationPanel] = useState<{
     originalText: string;
@@ -105,7 +95,6 @@ export default function DropsScreen({ isTabActive = true }: { isTabActive?: bool
   const [circleInterest, setCircleInterest] = useState<Record<string, number>>({});
   const [selectedCircleId, setSelectedCircleId] = useState<string | null>(null);
   const [circleFilterSearch, setCircleFilterSearch] = useState('');
-  const tapTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const didHydrateProfile = useRef(false);
   const feedSocketRef = useRef<Socket | null>(null);
   const lastLiveRefreshRef = useRef(0);
@@ -238,17 +227,11 @@ export default function DropsScreen({ isTabActive = true }: { isTabActive?: bool
         setItems(feed.items);
         setNextCursor(feed.nextCursor);
 
-        const [circlesResult, suggestionsResult] = await Promise.allSettled([
+        const [circlesResult] = await Promise.allSettled([
           discoverCirclesApi(userId, { limit: 24 }),
-          fetchSuggestedCirclesApi(userId, 4),
         ]);
         if (circlesResult.status === 'fulfilled') {
           setComposeTargets(circlesResult.value.map((c) => ({ circleId: c.circleId, title: c.title })));
-        }
-        if (suggestionsResult.status === 'fulfilled') {
-          setSuggestedCircles(suggestionsResult.value);
-        } else {
-          setSuggestedCircles([]);
         }
       } catch (e) {
         setError(humanizeCircleFetchError(e, t));
@@ -314,15 +297,10 @@ export default function DropsScreen({ isTabActive = true }: { isTabActive?: bool
     }
   }, [loadingMore, loading, nextCursor, userId, selectedCircleId]);
 
-  const listData = useMemo(() => {
-    const merged: ListRow[] = [];
-    items.forEach((it, idx) => {
-      merged.push({ type: 'post', item: it });
-      if (idx === 2 && suggestedCircles[0]) merged.push({ type: 'suggested', item: suggestedCircles[0] });
-      if (idx === 7 && suggestedCircles[1]) merged.push({ type: 'suggested', item: suggestedCircles[1] });
-    });
-    return merged;
-  }, [items, suggestedCircles]);
+  const listData = useMemo(
+    () => items.map((it) => ({ type: 'post' as const, item: it })),
+    [items]
+  );
 
   const circleOptions = useMemo(() => {
     const map = new Map<string, { circleId: string; title: string; count: number }>();
@@ -418,12 +396,10 @@ export default function DropsScreen({ isTabActive = true }: { isTabActive?: bool
   const filteredListData = useMemo(() => {
     const byCircle = listData.filter((row) => {
       if (!selectedCircleId) return true;
-      if (row.type === 'suggested') return false;
-      return row.type === 'post' && String(row.item.circleId || '') === String(selectedCircleId);
+      return String(row.item.circleId || '') === String(selectedCircleId);
     });
     if (!searchNeedle) return byCircle;
     return byCircle.filter((row) => {
-      if (row.type !== 'post') return false;
       if (searchScope === 'users') {
         return row.item.authorName.toLowerCase().includes(searchNeedle);
       }
@@ -486,7 +462,7 @@ export default function DropsScreen({ isTabActive = true }: { isTabActive?: bool
     if (Platform.OS !== 'web' || typeof window === 'undefined') return;
     const syncFromPath = () => {
       const path = (window.location.pathname || '').replace(/\/$/, '').toLowerCase() || '/';
-      setAdvancedOpen(isDropsNewPath(path));
+      setComposerOpen(isDropsNewPath(path));
     };
     syncFromPath();
     window.addEventListener('popstate', syncFromPath);
@@ -494,7 +470,7 @@ export default function DropsScreen({ isTabActive = true }: { isTabActive?: bool
   }, []);
 
   useEffect(() => {
-    if (openDropsNewComposeSeq > 0) setAdvancedOpen(true);
+    if (openDropsNewComposeSeq > 0) setComposerOpen(true);
   }, [openDropsNewComposeSeq]);
 
   useEffect(() => {
@@ -536,22 +512,19 @@ export default function DropsScreen({ isTabActive = true }: { isTabActive?: bool
     return () => clearInterval(timer);
   }, [userId, refresh]);
 
-  const onComposerPrimaryPress = useCallback(() => {
-    uiImpactLight();
-    if (tapTimerRef.current) {
-      clearTimeout(tapTimerRef.current);
-      tapTimerRef.current = null;
-      if (Platform.OS === 'web' && typeof window !== 'undefined' && window.location.pathname !== DROPS_NEW_PATH) {
-        window.history.pushState({}, '', DROPS_NEW_PATH);
-      }
-      setAdvancedOpen(true);
-      setQuickComposerOpen(false);
-      return;
+  const closeComposer = useCallback(() => {
+    setComposerOpen(false);
+    if (Platform.OS === 'web' && typeof window !== 'undefined' && window.location.pathname !== '/drops') {
+      window.history.pushState({}, '', '/drops');
     }
-    tapTimerRef.current = setTimeout(() => {
-      tapTimerRef.current = null;
-      setQuickComposerOpen(true);
-    }, 220);
+  }, []);
+
+  const openComposer = useCallback(() => {
+    uiImpactLight();
+    setComposerOpen(true);
+    if (Platform.OS === 'web' && typeof window !== 'undefined' && !isDropsNewPath(window.location.pathname)) {
+      window.history.pushState({}, '', DROPS_NEW_PATH);
+    }
   }, []);
 
   const hasHeaderAfterTitle = Boolean(activeCircleLabel);
@@ -585,77 +558,43 @@ export default function DropsScreen({ isTabActive = true }: { isTabActive?: bool
         titleLeading={<BrandedHeaderMark />}
         title={isZh ? '动态' : 'Drops'}
         end={
-          <View style={styles.headerInlineControls}>
-            <View
-              style={[
-                styles.headerSearchWrap,
-                styles.headerSearchInline,
+          <View style={styles.headerIconCluster}>
+            <Pressable
+              onPress={() => setSearchOpen(true)}
+              style={({ pressed }) => [
+                styles.headerIconBtn,
+                { backgroundColor: headerIconBg, borderColor: headerIconBorder, opacity: pressed ? 0.85 : 1 },
+              ]}
+              accessibilityRole="button"
+              accessibilityLabel={isZh ? '搜索动态' : 'Search drops'}
+            >
+              <Search size={20} color={theme.accent} strokeWidth={2.4} />
+            </Pressable>
+            <Pressable
+              onPress={() => setShowFilterMenu((v) => !v)}
+              style={({ pressed }) => [
+                styles.headerIconBtn,
                 {
-                  backgroundColor: '#FFFFFF',
-                  borderColor: 'rgba(15, 23, 42, 0.2)',
+                  backgroundColor: showFilterMenu || selectedCircleId ? theme.accentSoft : headerIconBg,
+                  borderColor: showFilterMenu || selectedCircleId ? theme.accent : headerIconBorder,
+                  opacity: pressed ? 0.85 : 1,
                 },
               ]}
+              accessibilityRole="button"
+              accessibilityLabel={isZh ? '筛选社区' : 'Filter by community'}
             >
-              <Search size={16} color={theme.accent} strokeWidth={2.4} />
-              <TextInput
-                value={searchDraft}
-                onChangeText={setSearchDraft}
-                onFocus={() => setSearchOpen(true)}
-                onSubmitEditing={() => {
-                  submitSearchTerm(searchDraft);
-                  setSearchOpen(false);
-                }}
-                placeholder={searchScope === 'drops' ? (isZh ? '搜索动态…' : 'Search drops...') : isZh ? '搜索用户…' : 'Search users...'}
-                placeholderTextColor={theme.placeholder}
-                autoCorrect={false}
-                autoCapitalize="none"
-                autoComplete="off"
-                spellCheck={false}
-                returnKeyType="search"
-                style={[styles.headerSearchInput, styles.searchInputWeb, { color: theme.text }]}
-                accessibilityLabel={isZh ? '搜索动态或用户' : 'Search drops or users'}
-              />
-              {searchDraft.trim().length ? (
-                <Pressable
-                  onPress={() => {
-                    setSearchDraft('');
-                    setSearchQuery('');
-                  }}
-                  style={styles.headerSearchClearBtn}
-                  accessibilityRole="button"
-                  accessibilityLabel={isZh ? '清除搜索内容' : 'Clear search input'}
-                >
-                  <X size={14} color={theme.textMuted} strokeWidth={2.6} />
-                </Pressable>
-              ) : null}
+              <SlidersHorizontal size={18} color={theme.accent} strokeWidth={2.4} />
+            </Pressable>
+            {!composerOpen ? (
               <Pressable
-                onPress={() => setShowFilterMenu((v) => !v)}
-                style={({ pressed }) => [
-                  styles.headerSearchFilterBtn,
-                  {
-                    backgroundColor: headerIconBg,
-                    borderColor: headerIconBorder,
-                    opacity: pressed ? 0.85 : 1,
-                  },
-                ]}
-                accessibilityRole="button"
-                accessibilityLabel={isZh ? 'Open drops filter' : 'Open drops filter'}
-              >
-                <SlidersHorizontal size={15} color={theme.accent} strokeWidth={2.4} />
-              </Pressable>
-            </View>
-            {!advancedOpen ? (
-              <Pressable
-                onPress={onComposerPrimaryPress}
+                onPress={openComposer}
                 style={({ pressed }) => [
                   styles.headerIconBtn,
                   styles.headerCreateBtn,
                   { backgroundColor: theme.accent, opacity: pressed ? 0.9 : 1 },
                 ]}
                 accessibilityRole="button"
-                accessibilityLabel={
-                  isZh ? '创建动态：单击快速发布，双击高级编辑' : 'Create drop: single tap quick, double tap advanced'
-                }
+                accessibilityLabel={t('drops.compose.title')}
               >
                 <Plus size={22} color={theme.accentFg} strokeWidth={2.8} />
               </Pressable>
@@ -776,13 +715,14 @@ export default function DropsScreen({ isTabActive = true }: { isTabActive?: bool
           styles.wrap,
           {
             paddingHorizontal: 0,
-            paddingTop: dropsHeaderInset > 8 ? dropsHeaderInset : 96,
+            paddingTop: dropsHeaderInset > 8 ? dropsHeaderInset : 56,
           },
         ]}
         ListHeaderComponent={error ? <Text style={[styles.error, { color: theme.dropsErrorText, backgroundColor: theme.dropsErrorBg }]}>{error}</Text> : null}
-        renderItem={({ item }) =>
-          item.type === 'post' ? (
+        renderItem={({ item }) => (
             <DropCard
+              feedVariant="instagram"
+              feedSpacing="flush"
               item={item.item}
               viewerUserId={userId}
               viewerDisplayName={viewerDisplayName}
@@ -910,20 +850,7 @@ export default function DropsScreen({ isTabActive = true }: { isTabActive?: bool
               }}
               onOpenCreator={(authorUserId) => setCreatorProfileUserId(authorUserId)}
             />
-          ) : (
-            <SuggestedCircleCard
-              item={item.item}
-              onJoin={async (circleId) => {
-                if (!userId) return;
-                await joinCircleApi(userId, circleId);
-                setSuggestedCircles((prev) =>
-                  prev.map((c) => (c.circleId === circleId ? { ...c, isMember: true } : c))
-                );
-                Alert.alert(isZh ? '已加入' : 'Joined', isZh ? '已通过推荐加入圈子。' : 'Circle joined from recommendation.');
-              }}
-            />
-          )
-        }
+        )}
         ListEmptyComponent={
           loading && !error ? (
             <AppListStateBlock kind="busy" caption={t('drops.feed.loading')} />
@@ -944,70 +871,13 @@ export default function DropsScreen({ isTabActive = true }: { isTabActive?: bool
           />
       </View>
 
-      <QuickDropComposer
-        visible={quickComposerOpen}
-        onClose={() => setQuickComposerOpen(false)}
-        onSubmit={async ({ text, imageUrls, videoUrl }) => {
-          setQuickComposerOpen(false);
-          if (!userId) {
-            Alert.alert(isZh ? '无法发布' : 'Unable to post', isZh ? '请先登录 Circle 再发布动态。' : 'Please sign in to Circle before posting.');
-            return;
-          }
-          try {
-            await createDropApi(userId, {
-              text,
-              imageUrl: imageUrls?.[0],
-              imageUrls,
-              videoUrl,
-              visibility: 'circle',
-              circleId: composeTargets[0]?.circleId || null,
-              postType: videoUrl
-                ? 'video'
-                : imageUrls?.length && imageUrls.length > 1
-                  ? 'carousel'
-                  : imageUrls?.length
-                    ? 'image'
-                    : 'text',
-            });
-            await refresh();
-          } catch (e) {
-            Alert.alert(isZh ? '发布失败' : 'Post failed', e instanceof Error ? e.message : String(e));
-          }
-        }}
-      />
-      <AdvancedDropEditor
-        visible={advancedOpen}
-        onBack={() => {
-          setAdvancedOpen(false);
-          if (Platform.OS === 'web' && typeof window !== 'undefined' && window.location.pathname !== '/drops') {
-            window.history.pushState({}, '', '/drops');
-          }
-        }}
-        onSubmit={async (payload) => {
-          setAdvancedOpen(false);
-          if (Platform.OS === 'web' && typeof window !== 'undefined' && window.location.pathname !== '/drops') {
-            window.history.pushState({}, '', '/drops');
-          }
-          if (!userId) {
-            Alert.alert(isZh ? '无法发布' : 'Unable to post', isZh ? '请先登录 Circle 再发布动态。' : 'Please sign in to Circle before posting.');
-            return;
-          }
-          try {
-            await createDropApi(userId, {
-              text: payload.text,
-              imageUrl: payload.imageUrls?.[0],
-              imageUrls: payload.imageUrls,
-              videoUrl: payload.videoUrl,
-              visibility: 'circle',
-              circleId: composeTargets[0]?.circleId || null,
-              postType: (payload.postType as DropPostType | undefined) || 'text',
-              payload: payload.payload,
-            });
-            await refresh();
-          } catch (e) {
-            Alert.alert(isZh ? '发布失败' : 'Post failed', e instanceof Error ? e.message : String(e));
-          }
-        }}
+      <DropComposerScreen
+        visible={composerOpen}
+        userId={userId}
+        circles={composeTargets}
+        defaultCircleId={selectedCircleId}
+        onClose={closeComposer}
+        onPosted={refresh}
       />
 
       <Modal visible={!!repliesPost} animationType="slide" onRequestClose={() => setRepliesPost(null)}>
@@ -1309,12 +1179,11 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 8,
   },
-  headerInlineControls: {
-    flex: 1,
-    minWidth: 0,
+  headerIconCluster: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
+    flexShrink: 0,
   },
   headerSearchInline: {
     minWidth: 120,

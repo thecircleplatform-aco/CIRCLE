@@ -48,9 +48,10 @@ export async function saveChatAppearancePrefs(prefs: ChatAppearancePrefs): Promi
 }
 
 /** Maps wallpaperStrength (0–1) to SVG doodle opacity. */
-export function doodleOpacityFromStrength(strength: number): number {
+export function doodleOpacityFromStrength(strength: number, darkMode = false): number {
   const t = clamp(strength, 0, 1);
-  return 0.02 + t * 0.07;
+  const base = 0.02 + t * 0.07;
+  return darkMode ? base * 1.35 : base;
 }
 
 export function bubbleFontSizeFromScale(scale: number): number {

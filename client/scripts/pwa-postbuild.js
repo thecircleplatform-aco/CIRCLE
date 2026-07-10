@@ -75,6 +75,37 @@ const MOBILE_COMPOSITOR_CSS = `<style id="circle-mobile-compositor-safe">
 }
 </style>`;
 
+const WEB_TEXT_INPUT_CSS = `<style id="circle-web-text-input-safe">
+#root input,
+#root textarea {
+  background-color: transparent !important;
+  border: none !important;
+  outline: none !important;
+  outline-style: none !important;
+  outline-width: 0 !important;
+  box-shadow: none !important;
+  -webkit-appearance: none;
+  appearance: none;
+}
+#root input:focus,
+#root textarea:focus {
+  outline: none !important;
+  box-shadow: none !important;
+}
+#root input:-webkit-autofill,
+#root input:-webkit-autofill:hover,
+#root input:-webkit-autofill:focus,
+#root textarea:-webkit-autofill {
+  -webkit-text-fill-color: inherit !important;
+  caret-color: inherit;
+  transition: background-color 99999s ease-out 0s;
+  box-shadow: 0 0 0 1000px transparent inset !important;
+}
+</style>`;
+
+const NOTO_EMOJI_FONT_LINK = `<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Color+Emoji&display=swap">`;
+
 const bootSplashHeadInjection = [
   '<meta name="theme-color" content="#ffffff" />',
   '<meta name="apple-mobile-web-app-capable" content="yes" />',
@@ -82,7 +113,9 @@ const bootSplashHeadInjection = [
   '<script src="/boot-theme.js"></script>',
   '<link rel="stylesheet" href="/loading-shell.css" />',
   '<style>html, body { overscroll-behavior: none; }</style>',
+  NOTO_EMOJI_FONT_LINK,
   MOBILE_COMPOSITOR_CSS,
+  WEB_TEXT_INPUT_CSS,
 ].join('\n');
 
 const fragmentPath = path.join(publicDir, 'boot-splash.fragment.html');
@@ -99,6 +132,12 @@ if (!html.includes('manifest.webmanifest')) {
   html = html.replace('</head>', `${bootSplashHeadInjection}\n</head>`);
 } else if (!html.includes('circle-mobile-compositor-safe')) {
   html = html.replace('</head>', `${MOBILE_COMPOSITOR_CSS}\n</head>`);
+} else if (!html.includes('circle-web-text-input-safe')) {
+  html = html.replace('</head>', `${WEB_TEXT_INPUT_CSS}\n</head>`);
+}
+
+if (!html.includes('family=Noto+Color+Emoji')) {
+  html = html.replace('</head>', `${NOTO_EMOJI_FONT_LINK}\n</head>`);
 }
 
 if (!html.includes(SPLASH_MARKER)) {

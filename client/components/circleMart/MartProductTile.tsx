@@ -32,9 +32,9 @@ type Props =
       buyLabel: string;
       demoCheckoutHint: string;
       density?: Density;
-      /** Fixed width for horizontal strips / grid columns (compact). */
       compactWidth?: number;
       containerStyle?: ViewStyle;
+      onOpenListing?: (listingId: string) => void;
     }
   | {
       variant: 'circle';
@@ -241,11 +241,17 @@ export default function MartProductTile(props: Props) {
   const styles = useMemo(() => tileStyles(theme, theme.mode, density), [theme, density]);
 
   if (props.variant === 'deal') {
-    const { deal, addLabel, buyLabel, demoCheckoutHint, containerStyle, compactWidth } = props;
-    const showCompare = deal.compareAt != null && deal.compareAt > deal.price;
+    const { deal, addLabel, buyLabel, demoCheckoutHint, containerStyle, compactWidth, onOpenListing } = props;
+    const priceValue = deal.price ?? 0;
+    const showCompare = deal.compareAt != null && deal.compareAt > priceValue;
+    const creatorMeta = [deal.builderName, deal.circleTitle].filter(Boolean).join(' · ');
     const compact = density === 'compact';
 
-    const onDemo = () => {
+    const onOpen = () => {
+      if (onOpenListing) {
+        onOpenListing(deal.id);
+        return;
+      }
       if (Platform.OS === 'web' && typeof window !== 'undefined') {
         window.alert(demoCheckoutHint);
         return;
@@ -256,7 +262,7 @@ export default function MartProductTile(props: Props) {
     const cardShell = (inner: React.ReactNode) =>
       compact ? (
         <Pressable
-          onPress={onDemo}
+          onPress={onOpen}
           style={({ pressed }) => [
             styles.card,
             compactWidth != null ? { width: compactWidth } : null,
@@ -290,21 +296,29 @@ export default function MartProductTile(props: Props) {
           <Text style={styles.title} numberOfLines={2}>
             {deal.title}
           </Text>
-          <View style={styles.ratingRow}>
-            <Text style={styles.ratingStar}>★</Text>
-            <Text style={styles.ratingText}>
-              {deal.rating.toFixed(1)} ({deal.reviewCount.toLocaleString()})
+          {creatorMeta ? (
+            <Text style={styles.subMuted} numberOfLines={1}>
+              {creatorMeta}
             </Text>
-          </View>
+          ) : (
+            <View style={styles.ratingRow}>
+              <Text style={styles.ratingStar}>★</Text>
+              <Text style={styles.ratingText}>
+                {(deal.rating ?? 4.5).toFixed(1)} ({(deal.reviewCount ?? 0).toLocaleString()})
+              </Text>
+            </View>
+          )}
           <View style={styles.priceRow}>
-            <Text style={styles.priceNow}>{money(deal.price)}</Text>
+            <Text style={styles.priceNow}>
+              {priceValue === 0 && deal.compareAt == null ? 'Free' : money(priceValue)}
+            </Text>
             {showCompare ? <Text style={styles.priceWas}>{money(deal.compareAt!)}</Text> : null}
           </View>
           {compact ? null : (
             <View style={styles.actions}>
               <Pressable
                 style={({ pressed }) => [styles.cartBtn, pressed && { opacity: 0.88 }]}
-                onPress={onDemo}
+                onPress={onOpen}
                 accessibilityRole="button"
                 accessibilityLabel={addLabel}
               >
@@ -312,7 +326,7 @@ export default function MartProductTile(props: Props) {
               </Pressable>
               <Pressable
                 style={({ pressed }) => [styles.buyBtn, pressed && { opacity: 0.92 }]}
-                onPress={onDemo}
+                onPress={onOpen}
                 accessibilityRole="button"
                 accessibilityLabel={buyLabel}
               >

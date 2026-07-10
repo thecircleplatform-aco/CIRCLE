@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from 'react';
 
-export type NavTabId = 'drops' | 'explore' | 'chats' | 'rooms' | 'you';
+export type NavTabId = 'drops' | 'explore' | 'chats' | 'mart' | 'rooms' | 'you';
 
 export type IncomingDmVoiceInvite = {
   meetingId: string;
@@ -32,6 +32,11 @@ type NavigationState = {
   youSubPageDepth: 'root' | 'subpage';
   /** Increment to open Drops advanced composer (native; web uses `/drops/new`). */
   openDropsNewComposeSeq: number;
+  /** Bumped when a Mart mini-circle is installed — Chats list refreshes installed rows. */
+  martInstallSeq: number;
+  /** Open Explore + circle hub after Studio certificate tap (seq bumps per request). */
+  exploreCircleFocusSeq: number;
+  exploreCircleFocusSlug: string;
 };
 
 let state: NavigationState = {
@@ -51,6 +56,9 @@ let state: NavigationState = {
   shellBottomNavHidden: false,
   youSubPageDepth: 'root',
   openDropsNewComposeSeq: 0,
+  martInstallSeq: 0,
+  exploreCircleFocusSeq: 0,
+  exploreCircleFocusSlug: '',
 };
 
 const listeners = new Set<() => void>();
@@ -129,6 +137,31 @@ export function requestOpenDropsNewCompose() {
   emit();
 }
 
+/** Call after Mart install/uninstall so Chats → Personal shows updated mini-circles. */
+export function notifyMartInstallChanged() {
+  state = { ...state, martInstallSeq: state.martInstallSeq + 1 };
+  emit();
+}
+
+/** Leave Mart/Studio and open this public circle on the Explore tab. */
+export function focusExploreCircle(slug: string) {
+  const safe = String(slug || '').trim();
+  if (!safe) return;
+  state = {
+    ...state,
+    activeTab: 'explore',
+    exploreCircleFocusSlug: safe,
+    exploreCircleFocusSeq: state.exploreCircleFocusSeq + 1,
+  };
+  emit();
+}
+
+export function clearExploreCircleFocus() {
+  if (!state.exploreCircleFocusSlug && state.exploreCircleFocusSeq === 0) return;
+  state = { ...state, exploreCircleFocusSlug: '', exploreCircleFocusSeq: 0 };
+  emit();
+}
+
 export function setBadges(next: Partial<NavigationState['badges']>) {
   state = {
     ...state,
@@ -164,7 +197,7 @@ export function goToRoomsAndRequestDmDirectVoice(ctx: { peerUserId: string; disp
   if (!id) return;
   state = {
     ...state,
-    activeTab: 'rooms',
+    activeTab: 'chats',
     dmDirectCallSeq: state.dmDirectCallSeq + 1,
     dmDirectCallPeerUserId: id,
     dmDirectCallPeerName: name,

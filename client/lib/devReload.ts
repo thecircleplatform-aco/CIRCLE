@@ -1,7 +1,8 @@
 import { NativeModules, Platform } from 'react-native';
 
-/** Reload the JS bundle (dev client / Metro). Falls back to opening the Expo dev menu. */
-export function reloadJsBundle(): void {
+import { shutdownExpoAvBeforeHostDestroy } from './safeExpoAudio';
+
+function invokeNativeReload(): void {
   try {
     const DS = NativeModules.DevSettings as { reload?: () => void } | undefined;
     if (typeof DS?.reload === 'function') {
@@ -30,4 +31,16 @@ export function reloadJsBundle(): void {
   } catch {
     /* expo-dev-client not available (release APK) */
   }
+}
+
+/** Reload the JS bundle (dev client / Metro). Falls back to opening the Expo dev menu. */
+export function reloadJsBundle(): void {
+  if (Platform.OS === 'web') {
+    invokeNativeReload();
+    return;
+  }
+  void shutdownExpoAvBeforeHostDestroy()
+    .then(() => new Promise((r) => setTimeout(r, 80)))
+    .then(invokeNativeReload)
+    .catch(() => invokeNativeReload());
 }

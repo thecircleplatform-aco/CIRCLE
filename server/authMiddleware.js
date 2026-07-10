@@ -15,14 +15,6 @@ function requireAuth() {
         });
         return next();
       }
-      // Continuity fallback for legacy clients carrying user id header.
-      if (legacy && legacy.length >= 8) {
-        req.circleUserId = legacy;
-        setImmediate(() => {
-          authService.touchProfileLastActiveThrottled(legacy).catch((e) => console.warn('[presence]', e?.message || e));
-        });
-        return next();
-      }
       return res.status(401).json({ ok: false, error: 'invalid_token' });
     }
     if (legacy && legacy.length >= 8) {

@@ -1,0 +1,10 @@
+^C:\USERS\DELL\CIRCLE-EXPO\CLIENT\ADMIN-SECURE-NATIVE\CMAKELISTS.TXT
+setlocal
+"C:\Program Files\Microsoft Visual Studio\18\Insiders\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe" -SC:/Users/Dell/CIRCLE-EXPO/client/admin-secure-native -BC:/Users/Dell/CIRCLE-EXPO/client/admin-secure-native/build --check-stamp-file C:/Users/Dell/CIRCLE-EXPO/client/admin-secure-native/build/CMakeFiles/generate.stamp
+if %errorlevel% neq 0 goto :cmEnd
+:cmEnd
+endlocal & call :cmErrorLevel %errorlevel% & goto :cmDone
+:cmErrorLevel
+exit /b %1
+:cmDone
+if %errorlevel% neq 0 goto :VCEnd

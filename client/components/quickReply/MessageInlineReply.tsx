@@ -91,8 +91,40 @@ export function MessageInlineReply({
   const isVoice = reply.kind === 'voice';
   const isVideo = reply.kind === 'video';
   const outgoing = bubbleVariant === 'outgoing';
+  const isDark = mode === 'dark';
+  const outgoingOnLight = outgoing && !isDark;
+  const outgoingOnDark = outgoing && isDark;
+  const incomingOnDark = isDark && !outgoing;
   const snippet = compactSnippet(reply.previewText);
-  const incomingOnDark = mode === 'dark' && !outgoing;
+
+  const wrapToneStyle =
+    outgoingOnLight
+      ? styles.wrapOutgoingLight
+      : outgoingOnDark
+        ? styles.wrapOutgoingDark
+        : incomingOnDark
+          ? styles.wrapIncomingDark
+          : styles.wrapIncoming;
+
+  const accentColor = outgoingOnLight
+    ? theme.chatMentionOutgoing
+    : outgoingOnDark || incomingOnDark
+      ? '#6AB3F3'
+      : theme.chatReplyAccent;
+
+  const whoColor = outgoingOnLight
+    ? theme.chatMentionOutgoing
+    : outgoingOnDark || incomingOnDark
+      ? '#6AB3F3'
+      : theme.chatReplyAccent;
+
+  const snippetColorStyle = outgoingOnLight
+    ? styles.snippetOutgoingLight
+    : outgoingOnDark
+      ? styles.snippetOutgoingDark
+      : incomingOnDark
+        ? styles.snippetIncomingDark
+        : undefined;
 
   return (
     <Pressable
@@ -102,12 +134,15 @@ export function MessageInlineReply({
       style={({ pressed }) => [
         styles.wrap,
         dense && styles.wrapDense,
-        outgoing ? styles.wrapOutgoing : incomingOnDark ? styles.wrapIncomingDark : styles.wrapIncoming,
+        wrapToneStyle,
         pressed && styles.pressed,
       ]}
     >
       <View
-        style={[styles.accent, { backgroundColor: outgoing ? theme.chatMentionOutgoing : theme.chatReplyAccent }]}
+        style={[
+          styles.accent,
+          { backgroundColor: accentColor },
+        ]}
       />
       <View style={[styles.row, dense && styles.rowDense]}>
         {isImage ? (
@@ -131,7 +166,10 @@ export function MessageInlineReply({
         ) : null}
         <View style={styles.textCol}>
           <Text
-            style={[styles.who, { color: outgoing ? theme.chatMentionOutgoing : theme.chatReplyAccent }]}
+            style={[
+              styles.who,
+              { color: whoColor },
+            ]}
             numberOfLines={1}
           >
             {who}
@@ -139,8 +177,7 @@ export function MessageInlineReply({
           <Text
             style={[
               styles.snippet,
-              outgoing && styles.snippetOutgoing,
-              incomingOnDark && styles.snippetIncomingDark,
+              snippetColorStyle,
             ]}
             numberOfLines={1}
             ellipsizeMode="tail"
@@ -164,21 +201,31 @@ const styles = StyleSheet.create({
   wrap: {
     flexDirection: 'row',
     alignItems: 'stretch',
-    marginBottom: 6,
-    borderRadius: 7,
+    marginBottom: 4,
+    borderRadius: 8,
     overflow: 'hidden',
     borderWidth: StyleSheet.hairlineWidth,
+    alignSelf: 'stretch',
+    maxWidth: '100%',
   },
   wrapDense: {
     marginBottom: 2,
   },
   wrapIncoming: {
-    backgroundColor: 'rgba(226, 232, 240, 0.88)',
-    borderColor: 'rgba(148, 163, 184, 0.3)',
+    backgroundColor: 'rgba(0, 0, 0, 0.04)',
+    borderColor: 'rgba(0, 0, 0, 0.06)',
   },
-  wrapOutgoing: {
-    backgroundColor: 'rgba(17, 24, 39, 0.38)',
-    borderColor: 'rgba(99, 102, 241, 0.42)',
+  wrapIncomingDark: {
+    backgroundColor: 'rgba(0, 0, 0, 0.28)',
+    borderColor: 'rgba(255, 255, 255, 0.1)',
+  },
+  wrapOutgoingLight: {
+    backgroundColor: 'rgba(36, 129, 204, 0.2)',
+    borderColor: 'rgba(36, 129, 204, 0.38)',
+  },
+  wrapOutgoingDark: {
+    backgroundColor: 'rgba(0, 0, 0, 0.28)',
+    borderColor: 'rgba(255, 255, 255, 0.1)',
   },
   pressed: {
     opacity: 0.88,
@@ -254,16 +301,20 @@ const styles = StyleSheet.create({
   },
   snippet: {
     fontSize: 13,
-    fontWeight: '500',
+    fontWeight: '400',
     color: '#334155',
-    lineHeight: 16,
-    letterSpacing: -0.15,
+    lineHeight: 17,
+    letterSpacing: -0.1,
   },
   snippetIncomingDark: {
-    color: '#E2E8F0',
+    color: 'rgba(255, 255, 255, 0.88)',
   },
-  snippetOutgoing: {
-    color: '#E2E8F0',
+  snippetOutgoingLight: {
+    color: '#1e293b',
+    fontWeight: '500',
+  },
+  snippetOutgoingDark: {
+    color: 'rgba(255, 255, 255, 0.88)',
   },
   searchHlIncoming: {
     backgroundColor: 'rgba(250, 204, 21, 0.55)',

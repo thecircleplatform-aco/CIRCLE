@@ -203,12 +203,12 @@ function bodyPreviewFromRow(row, { forUserId } = {}) {
       : null;
   const ghostPublic = Number(r.ghost_public || 0) === 1;
   if (senderPrivateAgent && ghostReq && !ghostPublic && forUserId && forUserId !== ghostReq) {
-    return sid === EDDIE_AGENT_ID ? 'New secured Eddie reply' : 'New secured Ghost reply';
+    return sid === EDDIE_AGENT_ID ? 'New secured Rivenn reply' : 'New secured Ghost reply';
   }
   const userAgentCmd =
     ghostReq &&
     String(r.sender_id || '') === ghostReq &&
-    /^\s*\/(?:ghost|ghist|eddie)\b/i.test(String(r.text || ''));
+    /^\s*\/(?:ghost|ghist|eddie|rivenn)\b/i.test(String(r.text || ''));
   if (userAgentCmd && !ghostPublic && forUserId && forUserId !== String(r.sender_id || '')) {
     return 'Secured agent command';
   }
@@ -222,6 +222,8 @@ function bodyPreviewFromRow(row, { forUserId } = {}) {
   if (type === 'voice') return 'Voice message';
   if (type === 'image') return 'Photo';
   if (type === 'video') return 'Video';
+  if (type === 'location') return 'Location';
+  if (type === 'document') return 'File';
   return 'New message';
 }
 
@@ -244,7 +246,7 @@ async function recipientUserIdsForPush(chatId, senderId, row) {
     ghostReq &&
     !ghostPublic &&
     sid === ghostReq &&
-    /^\s*\/(?:ghost|ghist|eddie)\b/i.test(String(row.text || ''));
+    /^\s*\/(?:ghost|ghist|eddie|rivenn)\b/i.test(String(row.text || ''));
   if (userPrivateAgentCmd) {
     return [];
   }
@@ -361,6 +363,7 @@ async function notifyNewChatMessage(io, chatId, messageId) {
       title: `${senderName}`,
       subtitle: title,
       body: bodyLine,
+      categoryId: 'CHAT_REPLY',
       data: {
         scope: 'chat_message',
         chatId: String(chatId),

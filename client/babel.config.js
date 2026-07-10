@@ -9,7 +9,6 @@ module.exports = function (api) {
           root: ['.'],
           alias: {
             '@': '.',
-            '@app': './src/app',
             '@chats': './src/chats',
             '@admin': './src/admin',
             '@shared': './src/shared',

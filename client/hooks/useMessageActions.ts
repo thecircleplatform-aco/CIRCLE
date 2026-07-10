@@ -8,7 +8,9 @@ type Input = {
   onCopy: () => void;
   onReply: () => void;
   onTranslate: () => void;
-  onDelete?: () => void;
+  onChooseTranslateLanguage?: () => void;
+  /** Opens delete-for-me / delete-for-everyone picker. */
+  onDeleteMenu?: () => void;
   onReport?: () => void;
 };
 
@@ -19,7 +21,8 @@ export function useMessageActions({
   onCopy,
   onReply,
   onTranslate,
-  onDelete,
+  onChooseTranslateLanguage,
+  onDeleteMenu,
   onReport,
 }: Input): MessageMenuItem[] {
   return useMemo(() => {
@@ -31,16 +34,24 @@ export function useMessageActions({
     if (canTranslate) {
       items.push({
         key: 'translate',
-        label: translatedAlready ? 'Translate again…' : 'Translate…',
+        label: translatedAlready ? 'Translate again' : 'Translate',
         onPress: onTranslate,
       });
+      if (onChooseTranslateLanguage) {
+        items.push({
+          key: 'translate_pick_lang',
+          label: 'Choose language…',
+          onPress: onChooseTranslateLanguage,
+        });
+      }
     }
-    if (onDelete) {
+    if (onDeleteMenu) {
       items.push({
-        key: 'delete_everyone',
-        label: 'Delete for everyone',
+        key: 'delete',
+        label: 'Delete…',
         destructive: true,
-        onPress: onDelete,
+        keepPopoverOpen: true,
+        onPress: onDeleteMenu,
       });
     }
     if (onReport) {
@@ -52,5 +63,5 @@ export function useMessageActions({
       });
     }
     return items;
-  }, [canCopy, canTranslate, onCopy, onDelete, onReply, onReport, onTranslate, translatedAlready]);
+  }, [canCopy, canTranslate, onChooseTranslateLanguage, onCopy, onDeleteMenu, onReply, onReport, onTranslate, translatedAlready]);
 }

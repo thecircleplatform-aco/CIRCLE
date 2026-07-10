@@ -1,9 +1,15 @@
-import { ArrowLeft } from 'lucide-react-native';
+import { Bell } from 'lucide-react-native';
 import { StatusBar } from 'expo-status-bar';
 import React from 'react';
-import { Pressable, ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
+import { ScrollView, StyleSheet, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+
+import SettingsScreenShell from '../../components/settings/SettingsScreenShell';
+import { SettingsSection } from '../../components/ui/SettingsSection';
+import { SettingsToggleRow } from '../../components/ui/SettingsToggleRow';
+import { useAppUiLocale } from '../../contexts/AppUiLocaleContext';
 import { useShellTheme } from '../../contexts/ShellThemeContext';
-import { settingsPageBackground } from '../../components/profile/youPageColors';
+import { SCREEN_PAD_H } from '../../lib/shellLayout';
 import type { AccountCenterSnapshot } from '../../lib/accountCenterApi';
 
 type ToggleKey = keyof AccountCenterSnapshot['notifications'];
@@ -15,153 +21,52 @@ type Props = {
   onToggle: (key: ToggleKey, enabled: boolean) => void;
 };
 
-function ToggleRow({
-  label,
-  hint,
-  enabled,
-  disabled,
-  onValueChange,
-  rowStyle,
-  labelColor,
-  hintColor,
-  accent,
-  switchThumbOn,
-}: {
-  label: string;
-  hint: string;
-  enabled: boolean;
-  disabled: boolean;
-  onValueChange: (v: boolean) => void;
-  rowStyle: object;
-  labelColor: string;
-  hintColor: string;
-  accent: string;
-  switchThumbOn: string;
-}) {
-  return (
-    <View style={rowStyle}>
-      <View style={styles.rowBody}>
-        <Text style={[styles.rowLabel, { color: labelColor }]}>{label}</Text>
-        <Text style={[styles.rowHint, { color: hintColor }]}>{hint}</Text>
-      </View>
-      <Switch
-        value={enabled}
-        onValueChange={onValueChange}
-        disabled={disabled}
-        thumbColor={enabled ? switchThumbOn : '#f8fafc'}
-        trackColor={{ false: '#cbd5e1', true: accent }}
-      />
-    </View>
-  );
-}
+const TOGGLES: { key: ToggleKey; label: string; hint: string }[] = [
+  { key: 'messages', label: 'Messages', hint: 'New messages and DM activity.' },
+  { key: 'circleActivity', label: 'Circle activity', hint: 'Posts, joins, and activity inside circles.' },
+  { key: 'voiceRoomReminders', label: 'Voice room reminders', hint: 'Live room starts and scheduled reminders.' },
+  { key: 'mentions', label: 'Mentions', hint: 'Mentions and replies with your name.' },
+  { key: 'emailNotifications', label: 'Email notifications', hint: 'Important account and activity emails.' },
+];
 
 export default function NotificationsScreen({ onBack, value, savingKey, onToggle }: Props) {
   const { mode, theme } = useShellTheme();
-  const dark = mode === 'dark';
-  const switchThumbOn = dark ? '#e0f2fe' : '#f0f9ff';
-  const rowStyle = [
-    styles.row,
-    { borderColor: theme.border, backgroundColor: theme.surface2 },
-  ];
+  const { t } = useAppUiLocale();
+  const insets = useSafeAreaInsets();
+
   return (
-    <View style={[styles.root, { backgroundColor: settingsPageBackground(mode) }]}>
-      <StatusBar style={dark ? 'light' : 'dark'} />
-      <View style={[styles.topBar, { backgroundColor: theme.surface, borderBottomColor: theme.border }]}>
-        <Pressable style={({ pressed }) => [styles.iconBtn, pressed && { opacity: 0.7 }]} onPress={onBack}>
-          <ArrowLeft size={22} color={theme.icon} />
-        </Pressable>
-        <Text style={[styles.title, { color: theme.text }]}>Notifications</Text>
-        <View style={styles.spacer} />
-      </View>
-      <ScrollView contentContainerStyle={styles.content}>
-        <ToggleRow
-          label="Messages"
-          hint="New messages and DM activity."
-          enabled={value.messages}
-          disabled={savingKey === 'messages'}
-          rowStyle={rowStyle}
-          labelColor={theme.text}
-          hintColor={theme.textMuted}
-          accent={theme.accent}
-          switchThumbOn={switchThumbOn}
-          onValueChange={(v) => onToggle('messages', v)}
-        />
-        <ToggleRow
-          label="Circle activity"
-          hint="Posts, joins, and activity inside circles."
-          enabled={value.circleActivity}
-          disabled={savingKey === 'circleActivity'}
-          rowStyle={rowStyle}
-          labelColor={theme.text}
-          hintColor={theme.textMuted}
-          accent={theme.accent}
-          switchThumbOn={switchThumbOn}
-          onValueChange={(v) => onToggle('circleActivity', v)}
-        />
-        <ToggleRow
-          label="Voice room reminders"
-          hint="Live room starts and scheduled reminders."
-          enabled={value.voiceRoomReminders}
-          disabled={savingKey === 'voiceRoomReminders'}
-          rowStyle={rowStyle}
-          labelColor={theme.text}
-          hintColor={theme.textMuted}
-          accent={theme.accent}
-          switchThumbOn={switchThumbOn}
-          onValueChange={(v) => onToggle('voiceRoomReminders', v)}
-        />
-        <ToggleRow
-          label="Mentions"
-          hint="Mentions and replies with your name."
-          enabled={value.mentions}
-          disabled={savingKey === 'mentions'}
-          rowStyle={rowStyle}
-          labelColor={theme.text}
-          hintColor={theme.textMuted}
-          accent={theme.accent}
-          switchThumbOn={switchThumbOn}
-          onValueChange={(v) => onToggle('mentions', v)}
-        />
-        <ToggleRow
-          label="Email notifications"
-          hint="Important account and activity emails."
-          enabled={value.emailNotifications}
-          disabled={savingKey === 'emailNotifications'}
-          rowStyle={rowStyle}
-          labelColor={theme.text}
-          hintColor={theme.textMuted}
-          accent={theme.accent}
-          switchThumbOn={switchThumbOn}
-          onValueChange={(v) => onToggle('emailNotifications', v)}
-        />
-      </ScrollView>
+    <View style={styles.flex}>
+      <StatusBar style={mode === 'dark' ? 'light' : 'dark'} />
+      <SettingsScreenShell title={t('pref.notify')} onBack={onBack}>
+        <ScrollView
+          contentContainerStyle={[styles.content, { paddingBottom: Math.max(insets.bottom, 24) }]}
+          showsVerticalScrollIndicator={false}
+        >
+          <SettingsSection>
+            {TOGGLES.map((row, index) => (
+              <SettingsToggleRow
+                key={row.key}
+                icon={<Bell size={18} color={theme.accent} strokeWidth={2} />}
+                iconBg={theme.accentSoft}
+                title={row.label}
+                subtitle={row.hint}
+                value={value[row.key]}
+                onValueChange={(v) => onToggle(row.key, v)}
+                disabled={savingKey === row.key}
+                isLast={index === TOGGLES.length - 1}
+              />
+            ))}
+          </SettingsSection>
+        </ScrollView>
+      </SettingsScreenShell>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  root: { flex: 1 },
-  topBar: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    paddingVertical: 8,
-    paddingHorizontal: 8,
+  flex: { flex: 1 },
+  content: {
+    paddingTop: 12,
+    paddingHorizontal: SCREEN_PAD_H,
   },
-  iconBtn: { padding: 10, borderRadius: 8 },
-  title: { flex: 1, textAlign: 'center', fontWeight: '900', fontSize: 17 },
-  spacer: { width: 42 },
-  content: { padding: 16, gap: 10, paddingBottom: 40 },
-  row: {
-    borderRadius: 8,
-    borderWidth: 1,
-    paddingHorizontal: 12,
-    paddingVertical: 12,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-  },
-  rowBody: { flex: 1, minWidth: 0 },
-  rowLabel: { fontWeight: '700', fontSize: 14 },
-  rowHint: { marginTop: 3, fontWeight: '500', fontSize: 12 },
 });

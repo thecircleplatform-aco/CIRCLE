@@ -8,6 +8,7 @@ import {
   Dimensions,
   Modal,
   Pressable,
+  ScrollView,
   StyleSheet,
   Text,
   View,
@@ -23,7 +24,8 @@ import Animated, {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 
-import { CHAT_QUICK_REACTION_EMOJIS } from '../../lib/chatQuickReactionEmojis';
+import { AnimatedReactionEmoji } from '../chat/AnimatedReactionEmoji';
+import { CHAT_REACTION_PACK } from '../../lib/chatReactionPack';
 import { sanitizePublicMediaUrl } from '../../lib/sanitizeMediaUrl';
 import ImageCanvasEditor, { type ImageCanvasEdits } from '../drops/ImageCanvasEditor';
 import { formatViewerHeaderTime } from './formatViewerTime';
@@ -398,17 +400,23 @@ export function MobileMediaViewer(props: MediaViewerProps) {
               ]}
             >
               <Text style={styles.reactionTitle}>React</Text>
-              <View style={styles.reactionRow}>
-                {CHAT_QUICK_REACTION_EMOJIS.map((e) => (
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                contentContainerStyle={styles.reactionRow}
+              >
+                {CHAT_REACTION_PACK.map((reaction) => (
                   <Pressable
-                    key={e}
-                    onPress={() => pickReaction(e)}
+                    key={reaction.id}
+                    onPress={() => pickReaction(reaction.emoji)}
                     style={styles.reactionHit}
+                    accessibilityRole="button"
+                    accessibilityLabel={`React with ${reaction.label}`}
                   >
-                    <Text style={styles.reactionEmoji}>{e}</Text>
+                    <AnimatedReactionEmoji reaction={reaction} size={36} />
                   </Pressable>
                 ))}
-              </View>
+              </ScrollView>
             </View>
           ) : null}
         </View>

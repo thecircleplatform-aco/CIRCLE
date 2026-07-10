@@ -18,10 +18,6 @@
 - No anonymous writes to social graph or message resources.
 
 ## Monorepo Evolution Path
-- Keep existing `client` and `server` as active apps.
-- Introduce workspace-ready directories for:
-  - `apps/web`
-  - `apps/mobile`
-  - `services/*`
-  - `packages/*`
+- Keep existing `client/` and `server/` as the active apps.
+- If the repo is split later, add workspace packages under `apps/`, `services/`, or `packages/` as needed.
 - Migrate gradually without blocking alpha shipping.

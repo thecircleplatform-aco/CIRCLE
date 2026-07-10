@@ -121,6 +121,10 @@ async function getCircleContext(circleIdRaw, userId) {
   }
   const chatId = row.chat_id;
   const member = await messageService.isMember(userId, chatId);
+  const adminRow = await one(
+    `SELECT badge_label FROM circle_admin_bindings WHERE circle_id = ? AND user_id = ? LIMIT 1`,
+    [row.id, userId]
+  );
   const countRow = await one(
     `SELECT COUNT(*)::bigint AS c FROM chat_members WHERE chat_id = ?`,
     [chatId]
@@ -140,6 +144,7 @@ async function getCircleContext(circleIdRaw, userId) {
     title: row.title,
     memberCount,
     isMember: member,
+    viewerIsAdmin: Boolean(adminRow),
     iconUrl: row.icon_url || null,
     bannerUrl: row.banner_url || null,
     rulesText: row.rules_text || null,
@@ -695,6 +700,15 @@ async function openOrCreateDm(userId, peerUserIdRaw) {
   if (!peer || peer === userId) {
     const err = new Error('BAD_PEER');
     err.code = 'BAD_PEER';
+    throw err;
+  }
+  const officialBroadcastService = require('./officialBroadcastService');
+  if (
+    peer === officialBroadcastService.CIRCLE_OFFICIAL_USER_ID &&
+    userId !== officialBroadcastService.CIRCLE_OFFICIAL_USER_ID
+  ) {
+    const err = new Error('READ_ONLY_OFFICIAL');
+    err.code = 'READ_ONLY_OFFICIAL';
     throw err;
   }
   const peerRow = await one('SELECT id, display_name, avatar_url, gender, country FROM users WHERE id = ?', [
@@ -1863,6 +1877,13 @@ async function openPrivateChatByCircleId(currentUserId, circleIdRaw) {
 }
 
 async function listDmChats(userId, { limit = 30, search = '' } = {}) {
+  const officialBroadcastService = require('./officialBroadcastService');
+  const hiddenDmPeerIds = new Set([
+    officialBroadcastService.CIRCLE_OFFICIAL_USER_ID,
+    'ai-support-agent',
+    'eddie-agent',
+    'ghost-agent',
+  ]);
   const lim = Math.min(100, Math.max(1, Number(limit) || 30));
   const needle = String(search || '').trim().toLowerCase();
   const rows = await many(
@@ -1962,32 +1983,21 @@ async function listDmChats(userId, { limit = 30, search = '' } = {}) {
   const filtered = needle
     ? rows.filter((r) => String(r.peer_display_name || '').toLowerCase().includes(needle))
     : rows;
-  const mappedPrivate = filtered.map((r) => ({
-    chatId: String(r.chat_id),
-    peerUserId: String(r.peer_user_id),
-    peerDisplayName: String(r.peer_display_name || 'Circle user'),
-    peerAvatarUrl: r.peer_avatar_url ? String(r.peer_avatar_url) : null,
-    peerGender: String(r.peer_gender || 'other').trim().toLowerCase(),
-    peerCircleId: r.peer_circle_id ? String(r.peer_circle_id).trim() : null,
-    lastActivityAt: Number(r.last_activity_at || 0),
-    lastMessageText: String(r.last_message_text || ''),
-    unreadCount: Number(r.unread_count || 0),
-  }));
-  const mappedSupport = supportRows
+  const mappedPrivate = filtered
     .map((r) => ({
       chatId: String(r.chat_id),
-      peerUserId: `support:${String(r.support_target_user_id)}`,
-      peerDisplayName: 'Support',
-      peerAvatarUrl: null,
-      peerGender: 'other',
+      peerUserId: String(r.peer_user_id),
+      peerDisplayName: String(r.peer_display_name || 'Circle user'),
+      peerAvatarUrl: r.peer_avatar_url ? String(r.peer_avatar_url) : null,
+      peerGender: String(r.peer_gender || 'other').trim().toLowerCase(),
+      peerCircleId: r.peer_circle_id ? String(r.peer_circle_id).trim() : null,
       lastActivityAt: Number(r.last_activity_at || 0),
       lastMessageText: String(r.last_message_text || ''),
       unreadCount: Number(r.unread_count || 0),
-      isSupportThread: true,
-      supportTargetUserId: String(r.support_target_user_id),
     }))
-    .filter((r) => (!needle ? true : r.peerDisplayName.toLowerCase().includes(needle)));
-  return [...mappedPrivate, ...mappedSupport]
+    .filter((r) => !hiddenDmPeerIds.has(r.peerUserId));
+  const mappedSupport = [];
+  return mappedPrivate
     .sort((a, b) => Number(b.lastActivityAt || 0) - Number(a.lastActivityAt || 0))
     .slice(0, lim);
 }
@@ -2679,6 +2689,83 @@ async function moderateVoiceRoom(hostUserId, roomIdRaw, actionRaw, targetUserIdR
   return { ok: true, action, roomId, targetUserId };
 }
 
+const CIRCLE_MOD_CMD = /^#(ban|mute|warn)@([a-zA-Z0-9_.-]+)\s*$/i;
+
+async function resolveCircleChatMember(chatId, handleRaw) {
+  const needle = String(handleRaw || '').trim().toLowerCase();
+  if (!needle) return null;
+  const rows = await many(
+    `SELECT u.id AS user_id, u.display_name, u.circle_id
+       FROM chat_members cm
+       JOIN users u ON u.id = cm.user_id
+      WHERE cm.chat_id = ?
+      LIMIT 500`,
+    [chatId]
+  );
+  for (const r of rows) {
+    const dn = String(r.display_name || '').trim().toLowerCase();
+    const cid = String(r.circle_id || '').trim().toLowerCase();
+    const uid = String(r.user_id || '').trim().toLowerCase();
+    if (dn === needle || cid === needle || uid === needle || dn.replace(/\s+/g, '') === needle) {
+      return String(r.user_id);
+    }
+  }
+  return null;
+}
+
+async function getCircleAdminBindingForChat(userId, chatId) {
+  const circleRow = await one(`SELECT c.id FROM circles c WHERE c.chat_id = ? LIMIT 1`, [chatId]);
+  if (!circleRow) return null;
+  const binding = await one(
+    `SELECT badge_label FROM circle_admin_bindings WHERE circle_id = ? AND user_id = ? LIMIT 1`,
+    [String(circleRow.id), userId]
+  );
+  if (!binding) return null;
+  return {
+    circleId: String(circleRow.id),
+    badgeLabel: String(binding.badge_label || 'Circle Admin'),
+  };
+}
+
+/** Intercepts #ban@user / #mute@user / #warn@user in public circle chats. */
+async function tryCircleAdminModerationCommand({ chatId, senderId, text }) {
+  const match = String(text || '').trim().match(CIRCLE_MOD_CMD);
+  if (!match) return null;
+  const admin = await getCircleAdminBindingForChat(senderId, chatId);
+  if (!admin) {
+    const err = new Error('FORBIDDEN');
+    err.code = 'FORBIDDEN';
+    throw err;
+  }
+  const action = match[1].toLowerCase();
+  const targetHandle = match[2];
+  const targetUserId = await resolveCircleChatMember(chatId, targetHandle);
+  if (!targetUserId) {
+    return { notice: `Could not find @${targetHandle} in this Circle.` };
+  }
+  if (targetUserId === senderId) {
+    return { notice: 'You cannot moderate yourself with this command.' };
+  }
+  const t = Date.now();
+  if (action === 'ban') {
+    await q('DELETE FROM chat_members WHERE chat_id = ? AND user_id = ?', [chatId, targetUserId]);
+    const circleRow = await one(`SELECT id FROM circles WHERE chat_id = ? LIMIT 1`, [chatId]);
+    if (circleRow) {
+      await syncCircleMemberCount(chatId, circleRow.id);
+    }
+    return { notice: `${admin.badgeLabel} banned @${targetHandle} from this Circle.` };
+  }
+  if (action === 'mute') {
+    const until = t + 60 * 60 * 1000;
+    await q(`UPDATE users SET posting_muted_until = ? WHERE id = ?`, [until, targetUserId]);
+    return { notice: `${admin.badgeLabel} muted @${targetHandle} for 60 minutes.` };
+  }
+  if (action === 'warn') {
+    return { notice: `${admin.badgeLabel} warned @${targetHandle}. Further violations may lead to mute or removal.` };
+  }
+  return null;
+}
+
 module.exports = {
   seedCircles,
   syncAllCircleMemberCounts,
@@ -2694,6 +2781,8 @@ module.exports = {
   leaveVoiceRoom,
   listVoiceRoomParticipants,
   moderateVoiceRoom,
+  tryCircleAdminModerationCommand,
+  getCircleAdminBindingForChat,
   getCircleContext,
   joinCircle,
   getCircleMemberCount,

@@ -1,7 +1,10 @@
 import { sessionHeaders } from './circleSession';
 import { circleApiBaseUrl, localCircleApiFallbackCandidates } from './circleApiEnv';
+import { withCircleApiLocalFallback } from './circleApiFetch';
 import { apiErrorOrHttpFallback } from './apiUserFacingError';
 import { fetchWithTimeout, isNetworkFetchError, readJsonObjectSafe } from './httpJson';
+import { isHiddenSystemDmPeer } from './officialBroadcast';
+import type { ServerMessage } from './circleMessagesApi';
 
 export type CircleDossierPerson = {
   userId: string;
@@ -21,6 +24,14 @@ export type CircleGrowthMetrics = {
   pct30d: number;
 };
 
+export type CircleCertificateLetterBody = {
+  headline: string;
+  summary: string;
+  paragraphs: string[];
+  tags: string[];
+  aiGenerated?: boolean;
+};
+
 export type CircleCertificateInfo = {
   id: string;
   status: 'pending' | 'approved' | 'revoked';
@@ -35,6 +46,7 @@ export type CircleCertificateInfo = {
   signedByCofounder: string;
   signatureHash: string | null;
   letterPreview: string;
+  letterBody?: CircleCertificateLetterBody | null;
   reviewNotes: string | null;
 };
 
@@ -57,6 +69,7 @@ export type CircleContext = {
   certificate?: CircleCertificateInfo | null;
   registryUpdatedAt?: number;
   isVerified?: boolean;
+  viewerIsAdmin?: boolean;
 };
 
 export type CircleReview = {
@@ -80,6 +93,40 @@ export type CircleComment = {
   body: string;
   createdAt: number;
 };
+
+function parseCircleCertificateInfo(certRaw: Record<string, unknown> | null | undefined): CircleCertificateInfo | null {
+  if (!certRaw) return null;
+  const letterRaw = certRaw.letterBody as Record<string, unknown> | null | undefined;
+  const letterBody =
+    letterRaw && typeof letterRaw === 'object'
+      ? {
+          headline: String(letterRaw.headline ?? 'Certificate of Authorization'),
+          summary: String(letterRaw.summary ?? ''),
+          paragraphs: Array.isArray(letterRaw.paragraphs)
+            ? letterRaw.paragraphs.map((p) => String(p)).filter(Boolean)
+            : [],
+          tags: Array.isArray(letterRaw.tags) ? letterRaw.tags.map((t) => String(t)).filter(Boolean) : [],
+          aiGenerated: Boolean(letterRaw.aiGenerated),
+        }
+      : null;
+  return {
+    id: String(certRaw.id ?? ''),
+    status: (certRaw.status as CircleCertificateInfo['status']) || 'pending',
+    licenseNumber: certRaw.licenseNumber != null ? String(certRaw.licenseNumber) : null,
+    issuedBy: String(certRaw.issuedBy ?? ''),
+    issuerMotherNetwork: String(certRaw.issuerMotherNetwork ?? 'ACO'),
+    issuerPlatform: String(certRaw.issuerPlatform ?? 'Circle'),
+    platformLiabilityPct: Number(certRaw.platformLiabilityPct ?? 0),
+    adminLiabilityPct: Number(certRaw.adminLiabilityPct ?? 0),
+    approvedAt: certRaw.approvedAt != null ? Number(certRaw.approvedAt) : null,
+    signedByFounder: String(certRaw.signedByFounder ?? ''),
+    signedByCofounder: String(certRaw.signedByCofounder ?? ''),
+    signatureHash: certRaw.signatureHash != null ? String(certRaw.signatureHash) : null,
+    letterPreview: String(certRaw.letterPreview ?? ''),
+    letterBody,
+    reviewNotes: certRaw.reviewNotes != null ? String(certRaw.reviewNotes) : null,
+  };
+}
 
 export async function fetchCircleContext(
   userId: string,
@@ -139,26 +186,10 @@ export async function fetchCircleContext(
           pct30d: Number(growthRaw.pct30d ?? 0),
         }
       : undefined,
-    certificate: certRaw
-      ? {
-          id: String(certRaw.id ?? ''),
-          status: (certRaw.status as CircleCertificateInfo['status']) || 'pending',
-          licenseNumber: certRaw.licenseNumber != null ? String(certRaw.licenseNumber) : null,
-          issuedBy: String(certRaw.issuedBy ?? ''),
-          issuerMotherNetwork: String(certRaw.issuerMotherNetwork ?? 'ACO'),
-          issuerPlatform: String(certRaw.issuerPlatform ?? 'Circle'),
-          platformLiabilityPct: Number(certRaw.platformLiabilityPct ?? 50),
-          adminLiabilityPct: Number(certRaw.adminLiabilityPct ?? 50),
-          approvedAt: certRaw.approvedAt != null ? Number(certRaw.approvedAt) : null,
-          signedByFounder: String(certRaw.signedByFounder ?? ''),
-          signedByCofounder: String(certRaw.signedByCofounder ?? ''),
-          signatureHash: certRaw.signatureHash != null ? String(certRaw.signatureHash) : null,
-          letterPreview: String(certRaw.letterPreview ?? ''),
-          reviewNotes: certRaw.reviewNotes != null ? String(certRaw.reviewNotes) : null,
-        }
-      : null,
+    certificate: parseCircleCertificateInfo(certRaw),
     registryUpdatedAt: data.registryUpdatedAt != null ? Number(data.registryUpdatedAt) : undefined,
     isVerified: Boolean(data.isVerified ?? (certRaw && certRaw.status === 'approved')),
+    viewerIsAdmin: Boolean(data.viewerIsAdmin),
   };
 }
 
@@ -370,6 +401,78 @@ export type OpenDmResult = {
   supportTargetUserId?: string;
 };
 
+export type EnsureAiAssistantResult = {
+  chatId: string;
+  kind: string;
+  targetId: string;
+  peerUserId: string;
+  peerDisplayName: string;
+  title: string;
+};
+
+export type EnsureOfficialBroadcastResult = {
+  chatId: string;
+  peerUserId: string;
+  peerDisplayName: string;
+  title: string;
+  peerAvatarUrl?: string | null;
+  peerGender?: string;
+  lastActivityAt?: number;
+  lastMessageText?: string;
+  unreadCount?: number;
+  isOfficialBroadcast?: boolean;
+  readOnly?: boolean;
+};
+
+export function officialBroadcastDmFromEnsure(data: EnsureOfficialBroadcastResult): PrivateDmChat {
+  return {
+    chatId: String(data.chatId ?? ''),
+    peerUserId: String(data.peerUserId ?? ''),
+    peerDisplayName: String(data.peerDisplayName ?? data.title ?? 'Circle Official'),
+    peerAvatarUrl: data.peerAvatarUrl != null ? String(data.peerAvatarUrl) : null,
+    peerGender: String(data.peerGender ?? 'other'),
+    lastActivityAt: Number(data.lastActivityAt ?? Date.now()),
+    lastMessageText: String(data.lastMessageText ?? ''),
+    unreadCount: Math.max(0, Math.floor(Number(data.unreadCount ?? 0))),
+    isOfficialBroadcast: true,
+    readOnly: Boolean(data.readOnly ?? true),
+  };
+}
+
+function sanitizePrivateDmChats(chats: PrivateDmChat[]): PrivateDmChat[] {
+  return chats.filter((c) => c.isOfficialBroadcast || !isHiddenSystemDmPeer(c.peerUserId));
+}
+
+export function mergeOfficialBroadcastDmList(
+  chats: PrivateDmChat[],
+  ensured: EnsureOfficialBroadcastResult | null | undefined
+): PrivateDmChat[] {
+  const visible = sanitizePrivateDmChats(chats);
+  if (!ensured?.chatId || !ensured.peerUserId) return visible;
+  const row = officialBroadcastDmFromEnsure(ensured);
+  const without = visible.filter((c) => c.peerUserId !== row.peerUserId);
+  return [row, ...without].sort((a, b) => b.lastActivityAt - a.lastActivityAt);
+}
+
+export type OfficialBroadcastComposeAccess = {
+  canCompose: boolean;
+  isOfficialAccount: boolean;
+};
+
+export type OfficialBroadcastSendResult = {
+  ok: boolean;
+  sent: number;
+  totalTargets: number;
+  message?: Record<string, unknown>;
+};
+
+export type OfficialComposeChatResult = {
+  chatId: string;
+  peerUserId: string;
+  peerDisplayName: string;
+  title: string;
+};
+
 /** Server allows at most this many members per user-created group (includes creator). */
 export const USER_GROUP_MEMBER_LIMIT = 32;
 
@@ -387,6 +490,8 @@ export type PrivateDmChat = {
   unreadCount?: number;
   isSupportThread?: boolean;
   supportTargetUserId?: string;
+  isOfficialBroadcast?: boolean;
+  readOnly?: boolean;
 };
 
 export type VoiceRoomParticipantPreview = {
@@ -436,13 +541,14 @@ export async function discoverCirclesApi(
   userId: string,
   opts?: { limit?: number; search?: string }
 ): Promise<DiscoverCircle[]> {
-  try {
-    const api = circleApiBaseUrl();
-    const params = new URLSearchParams();
-    if (opts?.limit) params.set('limit', String(opts.limit));
-    if (opts?.search) params.set('search', opts.search);
-    const qs = params.toString();
-    const res = await fetchWithTimeout(`${api}/api/circles${qs ? `?${qs}` : ''}`, {
+  const params = new URLSearchParams();
+  if (opts?.limit) params.set('limit', String(opts.limit));
+  if (opts?.search) params.set('search', opts.search);
+  const qs = params.toString();
+  const path = `/api/circles${qs ? `?${qs}` : ''}`;
+
+  const requestAtBase = async (api: string): Promise<DiscoverCircle[]> => {
+    const res = await fetchWithTimeout(`${api}${path}`, {
       headers: sessionHeaders(userId),
     });
     const data = await readJsonObjectSafe(res, 'circles_discover');
@@ -456,25 +562,28 @@ export async function discoverCirclesApi(
     }
     const rows = Array.isArray(data.circles) ? data.circles : [];
     return rows.map((row) => {
-    const r = row as Record<string, unknown>;
-    return {
-      circleId: String(r.circleId ?? ''),
-      slug: String(r.slug ?? ''),
-      title: String(r.title ?? 'Circle'),
-      chatId: String(r.chatId ?? ''),
-      memberCount: Number(r.memberCount ?? 0),
-      lastActivityAt: Number(r.lastActivityAt ?? 0),
-      isMember: Boolean(r.isMember),
-      unreadCount: Math.max(0, Math.floor(Number(r.unreadCount ?? r.unread_count ?? 0))),
-      iconUrl: r.iconUrl != null ? String(r.iconUrl) : null,
-      bannerUrl: r.bannerUrl != null ? String(r.bannerUrl) : null,
-      rulesText: r.rulesText != null ? String(r.rulesText) : null,
-      isVerified: Boolean(r.isVerified),
-    };
-  });
+      const r = row as Record<string, unknown>;
+      return {
+        circleId: String(r.circleId ?? ''),
+        slug: String(r.slug ?? ''),
+        title: String(r.title ?? 'Circle'),
+        chatId: String(r.chatId ?? ''),
+        memberCount: Number(r.memberCount ?? 0),
+        lastActivityAt: Number(r.lastActivityAt ?? 0),
+        isMember: Boolean(r.isMember),
+        unreadCount: Math.max(0, Math.floor(Number(r.unreadCount ?? r.unread_count ?? 0))),
+        iconUrl: r.iconUrl != null ? String(r.iconUrl) : null,
+        bannerUrl: r.bannerUrl != null ? String(r.bannerUrl) : null,
+        rulesText: r.rulesText != null ? String(r.rulesText) : null,
+        isVerified: Boolean(r.isVerified),
+      };
+    });
+  };
+
+  try {
+    return await withCircleApiLocalFallback((api) => requestAtBase(api));
   } catch (err) {
     if (__DEV__) console.warn('[discoverCirclesApi]', err);
-    if (isNetworkFetchError(err)) return [];
     throw err;
   }
 }
@@ -484,42 +593,45 @@ export async function fetchActiveVoiceRoomsApi(
   userId: string,
   opts?: { limit?: number }
 ): Promise<LiveVoiceRoom[]> {
-  const api = circleApiBaseUrl();
   const params = new URLSearchParams();
   if (opts?.limit) params.set('limit', String(opts.limit));
   const qs = params.toString();
-  const res = await fetch(`${api}/api/voice-rooms/active${qs ? `?${qs}` : ''}`, {
-    headers: sessionHeaders(userId),
-  });
-  const data = await readJsonObjectSafe(res, 'voice_rooms_active');
-  if (!res.ok) {
-    throw new Error(
-      apiErrorOrHttpFallback(typeof data.error === 'string' ? data.error : undefined, `voice_rooms HTTP ${res.status}`)
-    );
-  }
-  const rows = Array.isArray(data.rooms) ? data.rooms : [];
-  return rows.map((row) => {
-    const r = row as Record<string, unknown>;
-    return {
-      roomId: String(r.roomId ?? ''),
-      circleId: String(r.circleId ?? ''),
-      slug: String(r.slug ?? ''),
-      circleTitle: String(r.circleTitle ?? 'Circle'),
-      title: String(r.title ?? 'Voice Room'),
-      chatId: String(r.chatId ?? ''),
-      hostUserId: String(r.hostUserId ?? ''),
-      startedAt: Number(r.startedAt ?? 0),
-      participantCount: Number(r.participantCount ?? 0),
-      joinedByMe: Boolean(r.joinedByMe),
-      kind: r.kind === 'video' ? 'video' : 'voice',
-      participantPreviews: Array.isArray(r.participantPreviews)
-        ? (r.participantPreviews as Record<string, unknown>[]).map((p) => ({
-            userId: String(p.userId ?? ''),
-            displayName: String(p.displayName ?? 'Member'),
-            avatarUrl: p.avatarUrl != null ? String(p.avatarUrl) : null,
-          }))
-        : undefined,
-    };
+  const path = `/api/voice-rooms/active${qs ? `?${qs}` : ''}`;
+
+  return withCircleApiLocalFallback(async (api) => {
+    const res = await fetch(`${api}${path}`, {
+      headers: sessionHeaders(userId),
+    });
+    const data = await readJsonObjectSafe(res, 'voice_rooms_active');
+    if (!res.ok) {
+      throw new Error(
+        apiErrorOrHttpFallback(typeof data.error === 'string' ? data.error : undefined, `voice_rooms HTTP ${res.status}`)
+      );
+    }
+    const rows = Array.isArray(data.rooms) ? data.rooms : [];
+    return rows.map((row) => {
+      const r = row as Record<string, unknown>;
+      return {
+        roomId: String(r.roomId ?? ''),
+        circleId: String(r.circleId ?? ''),
+        slug: String(r.slug ?? ''),
+        circleTitle: String(r.circleTitle ?? 'Circle'),
+        title: String(r.title ?? 'Voice Room'),
+        chatId: String(r.chatId ?? ''),
+        hostUserId: String(r.hostUserId ?? ''),
+        startedAt: Number(r.startedAt ?? 0),
+        participantCount: Number(r.participantCount ?? 0),
+        joinedByMe: Boolean(r.joinedByMe),
+        kind: r.kind === 'video' ? 'video' : 'voice',
+        participantPreviews: Array.isArray(r.participantPreviews)
+          ? (r.participantPreviews as Record<string, unknown>[]).map((p) => ({
+              userId: String(p.userId ?? ''),
+              displayName: String(p.displayName ?? 'Member'),
+              avatarUrl: p.avatarUrl != null ? String(p.avatarUrl) : null,
+            }))
+          : undefined,
+      };
+    });
   });
 }
 
@@ -1802,48 +1914,333 @@ export async function openDmApi(userId: string, peerUserId: string): Promise<Ope
   };
 }
 
+/** Ensure a persistent AI assistant thread (Rivenn, AI Support, Ghost). */
+export async function ensureAiAssistantApi(
+  userId: string,
+  targetId: string
+): Promise<EnsureAiAssistantResult> {
+  const api = circleApiBaseUrl();
+  const target = String(targetId || '').trim();
+  const res = await fetch(`${api}/api/ai-assistant/ensure`, {
+    method: 'POST',
+    headers: {
+      ...sessionHeaders(userId),
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ kind: target, targetId: target }),
+  });
+  const data = await readJsonObjectSafe(res, 'ai_assistant_ensure');
+  if (!res.ok) {
+    throw new Error(
+      apiErrorOrHttpFallback(
+        typeof data.error === 'string' ? data.error : undefined,
+        `ai assistant HTTP ${res.status}`
+      )
+    );
+  }
+  return {
+    chatId: String(data.chatId ?? ''),
+    kind: String(data.kind ?? ''),
+    targetId: String(data.targetId ?? target),
+    peerUserId: String(data.peerUserId ?? ''),
+    peerDisplayName: String(data.peerDisplayName ?? data.title ?? 'AI'),
+    title: String(data.title ?? data.peerDisplayName ?? 'AI'),
+  };
+}
+
+export async function ensureOfficialBroadcastApi(
+  userId: string
+): Promise<EnsureOfficialBroadcastResult> {
+  return withCircleApiLocalFallback(async (api) => {
+    const res = await fetch(`${api}/api/official-broadcast/ensure`, {
+      method: 'POST',
+      headers: {
+        ...sessionHeaders(userId),
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({}),
+    });
+    const data = await readJsonObjectSafe(res, 'official_broadcast_ensure');
+    if (!res.ok) {
+      throw new Error(
+        apiErrorOrHttpFallback(
+          typeof data.error === 'string' ? data.error : undefined,
+          `official broadcast HTTP ${res.status}`
+        )
+      );
+    }
+    return {
+      chatId: String(data.chatId ?? ''),
+      peerUserId: String(data.peerUserId ?? ''),
+      peerDisplayName: String(data.peerDisplayName ?? data.title ?? 'Circle Official'),
+      title: String(data.title ?? data.peerDisplayName ?? 'Circle Official'),
+      peerAvatarUrl: data.peerAvatarUrl != null ? String(data.peerAvatarUrl) : null,
+      peerGender: String(data.peerGender ?? 'other'),
+      lastActivityAt: Number(data.lastActivityAt ?? Date.now()),
+      lastMessageText: String(data.lastMessageText ?? ''),
+      unreadCount: Math.max(0, Math.floor(Number(data.unreadCount ?? 0))),
+      isOfficialBroadcast: Boolean(data.isOfficialBroadcast ?? true),
+      readOnly: Boolean(data.readOnly ?? true),
+    };
+  });
+}
+
+export async function fetchOfficialBroadcastComposeAccessApi(
+  userId: string
+): Promise<OfficialBroadcastComposeAccess> {
+  return withCircleApiLocalFallback(async (api) => {
+    const res = await fetch(`${api}/api/official-broadcast/compose-access`, {
+      headers: sessionHeaders(userId),
+    });
+    const data = await readJsonObjectSafe(res, 'official_broadcast_compose');
+    if (!res.ok) {
+      return { canCompose: false, isOfficialAccount: false };
+    }
+    return {
+      canCompose: Boolean(data.canCompose),
+      isOfficialAccount: Boolean(data.isOfficialAccount),
+    };
+  });
+}
+
+export async function fetchOfficialComposeChatApi(userId: string): Promise<OfficialComposeChatResult> {
+  return withCircleApiLocalFallback(async (api) => {
+    const res = await fetch(`${api}/api/official-broadcast/compose-chat`, {
+      headers: sessionHeaders(userId),
+    });
+    const data = await readJsonObjectSafe(res, 'official_broadcast_compose_chat');
+    if (!res.ok) {
+      throw new Error(
+        apiErrorOrHttpFallback(
+          typeof data.error === 'string' ? data.error : undefined,
+          `official compose chat HTTP ${res.status}`
+        )
+      );
+    }
+    return {
+      chatId: String(data.chatId ?? ''),
+      peerUserId: String(data.peerUserId ?? ''),
+      peerDisplayName: String(data.peerDisplayName ?? data.title ?? 'Circle Official'),
+      title: String(data.title ?? data.peerDisplayName ?? 'Circle Official'),
+    };
+  });
+}
+
+export async function sendOfficialBroadcastApi(
+  userId: string,
+  opts: { body: Record<string, unknown>; userIds?: string[] }
+): Promise<OfficialBroadcastSendResult> {
+  return withCircleApiLocalFallback(async (api) => {
+    const res = await fetch(`${api}/api/official-broadcast/send`, {
+      method: 'POST',
+      headers: {
+        ...sessionHeaders(userId),
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        body: opts.body,
+        userIds: opts.userIds,
+      }),
+    });
+    const data = await readJsonObjectSafe(res, 'official_broadcast_send');
+    if (!res.ok) {
+      throw new Error(
+        apiErrorOrHttpFallback(
+          typeof data.error === 'string' ? data.error : undefined,
+          `official broadcast send HTTP ${res.status}`
+        )
+      );
+    }
+    return {
+      ok: Boolean(data.ok),
+      sent: Number(data.sent ?? 0),
+      totalTargets: Number(data.totalTargets ?? 0),
+      message:
+        data.message && typeof data.message === 'object'
+          ? (data.message as Record<string, unknown>)
+          : undefined,
+    };
+  });
+}
+
+export type OfficialAnnouncementFeedback = {
+  rating: 'useful' | 'useless' | null;
+  feedbackText: string | null;
+};
+
+export async function fetchOfficialAnnouncementFeedbackApi(
+  userId: string,
+  messageId: string
+): Promise<OfficialAnnouncementFeedback> {
+  return withCircleApiLocalFallback(async (api) => {
+    const res = await fetch(
+      `${api}/api/official-broadcast/feedback/${encodeURIComponent(messageId)}`,
+      { headers: sessionHeaders(userId) }
+    );
+    const data = await readJsonObjectSafe(res, 'official_feedback_get');
+    if (!res.ok) {
+      return { rating: null, feedbackText: null };
+    }
+    const ratingRaw = typeof data.rating === 'string' ? data.rating.trim().toLowerCase() : '';
+    const rating =
+      ratingRaw === 'useful' || ratingRaw === 'useless' ? (ratingRaw as 'useful' | 'useless') : null;
+    return {
+      rating,
+      feedbackText: typeof data.feedbackText === 'string' ? data.feedbackText : null,
+    };
+  });
+}
+
+export async function saveOfficialAnnouncementFeedbackApi(
+  userId: string,
+  opts: { messageId: string; rating: 'useful' | 'useless'; feedbackText?: string }
+): Promise<OfficialAnnouncementFeedback> {
+  return withCircleApiLocalFallback(async (api) => {
+    const res = await fetch(`${api}/api/official-broadcast/feedback`, {
+      method: 'POST',
+      headers: {
+        ...sessionHeaders(userId),
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        messageId: opts.messageId,
+        rating: opts.rating,
+        feedbackText: opts.feedbackText ?? '',
+      }),
+    });
+    const data = await readJsonObjectSafe(res, 'official_feedback_post');
+    if (!res.ok) {
+      throw new Error(
+        apiErrorOrHttpFallback(
+          typeof data.error === 'string' ? data.error : undefined,
+          `official feedback HTTP ${res.status}`
+        )
+      );
+    }
+    const ratingRaw = typeof data.rating === 'string' ? data.rating.trim().toLowerCase() : opts.rating;
+    return {
+      rating: ratingRaw === 'useful' || ratingRaw === 'useless' ? ratingRaw : opts.rating,
+      feedbackText:
+        typeof data.feedbackText === 'string'
+          ? data.feedbackText
+          : opts.feedbackText?.trim()
+            ? opts.feedbackText.trim()
+            : null,
+    };
+  });
+}
+
+export async function deleteOfficialAnnouncementApi(
+  userId: string,
+  messageId: string
+): Promise<{ ok: boolean; chatId: string; messageId: string }> {
+  return withCircleApiLocalFallback(async (api) => {
+    const res = await fetch(
+      `${api}/api/official-broadcast/posts/${encodeURIComponent(messageId)}`,
+      {
+        method: 'DELETE',
+        headers: sessionHeaders(userId),
+      }
+    );
+    const data = await readJsonObjectSafe(res, 'official_post_delete');
+    if (!res.ok) {
+      throw new Error(
+        apiErrorOrHttpFallback(
+          typeof data.error === 'string' ? data.error : undefined,
+          `official post delete HTTP ${res.status}`
+        )
+      );
+    }
+    return {
+      ok: Boolean(data.ok),
+      chatId: String(data.chatId ?? ''),
+      messageId: String(data.messageId ?? messageId),
+    };
+  });
+}
+
+export async function editOfficialAnnouncementApi(
+  userId: string,
+  messageId: string,
+  text: string
+): Promise<ServerMessage> {
+  return withCircleApiLocalFallback(async (api) => {
+    const res = await fetch(
+      `${api}/api/official-broadcast/posts/${encodeURIComponent(messageId)}`,
+      {
+        method: 'PATCH',
+        headers: {
+          ...sessionHeaders(userId),
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ text }),
+      }
+    );
+    const data = await readJsonObjectSafe(res, 'official_post_edit');
+    if (!res.ok) {
+      throw new Error(
+        apiErrorOrHttpFallback(
+          typeof data.error === 'string' ? data.error : undefined,
+          `official post edit HTTP ${res.status}`
+        )
+      );
+    }
+    if (!data.message || typeof data.message !== 'object') {
+      throw new Error('No message in official post edit response');
+    }
+    const msg = data.message as Record<string, unknown>;
+    if ('editedAt' in msg) delete msg.editedAt;
+    return msg as ServerMessage;
+  });
+}
+
 export async function listPrivateDmChatsApi(
   userId: string,
   opts?: { limit?: number; search?: string }
 ): Promise<PrivateDmChat[]> {
-  const api = circleApiBaseUrl();
   const params = new URLSearchParams();
   if (opts?.limit) params.set('limit', String(opts.limit));
   if (opts?.search) params.set('search', opts.search);
   const qs = params.toString();
-  const res = await fetch(`${api}/api/dm${qs ? `?${qs}` : ''}`, {
-    headers: sessionHeaders(userId),
-  });
-  const data = await readJsonObjectSafe(res, 'dm_list');
-  if (!res.ok) {
-    if (res.status === 404 && String(data.error).trim() === 'not_found') {
-      return [];
+  const path = `/api/dm${qs ? `?${qs}` : ''}`;
+
+  return withCircleApiLocalFallback(async (api) => {
+    const res = await fetch(`${api}${path}`, {
+      headers: sessionHeaders(userId),
+    });
+    const data = await readJsonObjectSafe(res, 'dm_list');
+    if (!res.ok) {
+      if (res.status === 404 && String(data.error).trim() === 'not_found') {
+        return [];
+      }
+      throw new Error(
+        apiErrorOrHttpFallback(typeof data.error === 'string' ? data.error : undefined, `dm_list HTTP ${res.status}`)
+      );
     }
-    throw new Error(
-      apiErrorOrHttpFallback(typeof data.error === 'string' ? data.error : undefined, `dm_list HTTP ${res.status}`)
-    );
-  }
-  const rows = Array.isArray(data.chats) ? data.chats : [];
-  return rows.map((row) => {
-    const r = row as Record<string, unknown>;
-    return {
-      chatId: String(r.chatId ?? ''),
-      peerUserId: String(r.peerUserId ?? ''),
-      peerDisplayName: String(r.peerDisplayName ?? 'Circle user'),
-      peerAvatarUrl: r.peerAvatarUrl != null ? String(r.peerAvatarUrl) : null,
-      peerGender: String(r.peerGender ?? 'other'),
-      peerCircleId:
-        r.peerCircleId != null && String(r.peerCircleId).trim()
-          ? String(r.peerCircleId).trim()
-          : r.peer_circle_id != null && String(r.peer_circle_id).trim()
-            ? String(r.peer_circle_id).trim()
-            : null,
-      lastActivityAt: Number(r.lastActivityAt ?? 0),
-      lastMessageText: String(r.lastMessageText ?? ''),
-      unreadCount: Math.max(0, Math.floor(Number(r.unreadCount ?? r.unread_count ?? 0))),
-      isSupportThread: Boolean(r.isSupportThread),
-      supportTargetUserId: r.supportTargetUserId != null ? String(r.supportTargetUserId) : undefined,
-    };
+    const rows = Array.isArray(data.chats) ? data.chats : [];
+    return rows.map((row) => {
+      const r = row as Record<string, unknown>;
+      return {
+        chatId: String(r.chatId ?? ''),
+        peerUserId: String(r.peerUserId ?? ''),
+        peerDisplayName: String(r.peerDisplayName ?? 'Circle user'),
+        peerAvatarUrl: r.peerAvatarUrl != null ? String(r.peerAvatarUrl) : null,
+        peerGender: String(r.peerGender ?? 'other'),
+        peerCircleId:
+          r.peerCircleId != null && String(r.peerCircleId).trim()
+            ? String(r.peerCircleId).trim()
+            : r.peer_circle_id != null && String(r.peer_circle_id).trim()
+              ? String(r.peer_circle_id).trim()
+              : null,
+        lastActivityAt: Number(r.lastActivityAt ?? 0),
+        lastMessageText: String(r.lastMessageText ?? ''),
+        unreadCount: Math.max(0, Math.floor(Number(r.unreadCount ?? r.unread_count ?? 0))),
+        isSupportThread: Boolean(r.isSupportThread),
+        supportTargetUserId: r.supportTargetUserId != null ? String(r.supportTargetUserId) : undefined,
+        isOfficialBroadcast: Boolean(r.isOfficialBroadcast),
+        readOnly: Boolean(r.readOnly),
+      };
+    }).filter((c) => c.isOfficialBroadcast || !isHiddenSystemDmPeer(c.peerUserId));
   });
 }
 
@@ -1913,34 +2310,37 @@ export type UserGroupMemberRow = {
 };
 
 export async function listUserGroupsApi(userId: string, opts?: { limit?: number }): Promise<UserGroupListItem[]> {
-  const api = circleApiBaseUrl();
   const params = new URLSearchParams();
   if (opts?.limit) params.set('limit', String(opts.limit));
   const qs = params.toString();
-  const res = await fetch(`${api}/api/user-groups${qs ? `?${qs}` : ''}`, {
-    headers: sessionHeaders(userId),
-  });
-  const data = await readJsonObjectSafe(res, 'user_groups_list');
-  if (!res.ok) {
-    if (res.status === 404 && String(data.error).trim() === 'not_found') {
-      return [];
+  const path = `/api/user-groups${qs ? `?${qs}` : ''}`;
+
+  return withCircleApiLocalFallback(async (api) => {
+    const res = await fetch(`${api}${path}`, {
+      headers: sessionHeaders(userId),
+    });
+    const data = await readJsonObjectSafe(res, 'user_groups_list');
+    if (!res.ok) {
+      if (res.status === 404 && String(data.error).trim() === 'not_found') {
+        return [];
+      }
+      throw new Error(
+        apiErrorOrHttpFallback(typeof data.error === 'string' ? data.error : undefined, `user_groups HTTP ${res.status}`)
+      );
     }
-    throw new Error(
-      apiErrorOrHttpFallback(typeof data.error === 'string' ? data.error : undefined, `user_groups HTTP ${res.status}`)
-    );
-  }
-  const rows = Array.isArray(data.groups) ? data.groups : [];
-  return rows.map((row) => {
-    const r = row as Record<string, unknown>;
-    return {
-      groupId: String(r.groupId ?? r.group_id ?? ''),
-      chatId: String(r.chatId ?? r.chat_id ?? ''),
-      title: String(r.title ?? 'Group'),
-      memberCount: Number(r.memberCount ?? r.member_count ?? 0),
-      lastActivityAt: Number(r.lastActivityAt ?? r.last_activity_at ?? 0),
-      lastMessageText: String(r.lastMessageText ?? r.last_message_text ?? ''),
-      unreadCount: Math.max(0, Math.floor(Number(r.unreadCount ?? r.unread_count ?? 0))),
-    };
+    const rows = Array.isArray(data.groups) ? data.groups : [];
+    return rows.map((row) => {
+      const r = row as Record<string, unknown>;
+      return {
+        groupId: String(r.groupId ?? r.group_id ?? ''),
+        chatId: String(r.chatId ?? r.chat_id ?? ''),
+        title: String(r.title ?? 'Group'),
+        memberCount: Number(r.memberCount ?? r.member_count ?? 0),
+        lastActivityAt: Number(r.lastActivityAt ?? r.last_activity_at ?? 0),
+        lastMessageText: String(r.lastMessageText ?? r.last_message_text ?? ''),
+        unreadCount: Math.max(0, Math.floor(Number(r.unreadCount ?? r.unread_count ?? 0))),
+      };
+    });
   });
 }
 
@@ -2002,6 +2402,38 @@ export async function listUserGroupMembersApi(
         return s || null;
       })(),
       gender: String(r.gender ?? 'other').trim().toLowerCase(),
+    };
+  });
+}
+
+export type ChatMemberRow = {
+  userId: string;
+  displayName: string;
+  avatarUrl?: string | null;
+};
+
+export async function listChatMembersApi(userId: string, chatId: string): Promise<ChatMemberRow[]> {
+  const api = circleApiBaseUrl();
+  const res = await fetch(`${api}/api/chats/${encodeURIComponent(chatId)}/members`, {
+    headers: sessionHeaders(userId),
+  });
+  const data = await readJsonObjectSafe(res, 'chat_members');
+  if (!res.ok) {
+    throw new Error(
+      apiErrorOrHttpFallback(typeof data.error === 'string' ? data.error : undefined, `members HTTP ${res.status}`)
+    );
+  }
+  const rows = Array.isArray(data.members) ? data.members : [];
+  return rows.map((row) => {
+    const r = row as Record<string, unknown>;
+    return {
+      userId: String(r.userId ?? r.user_id ?? ''),
+      displayName: String(r.displayName ?? r.display_name ?? 'Member'),
+      avatarUrl: (() => {
+        const u = r.avatarUrl ?? r.avatar_url;
+        const s = u != null ? String(u).trim() : '';
+        return s || null;
+      })(),
     };
   });
 }

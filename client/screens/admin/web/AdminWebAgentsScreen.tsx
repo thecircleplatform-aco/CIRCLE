@@ -77,7 +77,7 @@ export default function AdminWebAgentsScreen({ colors, sessionUserId, refreshTic
       <View style={[styles.quickActionBar, { backgroundColor: colors.card, borderColor: colors.border }]}>
         <Text style={[styles.panelLabel, { color: colors.muted }]}>Agents & AI Support knowledge</Text>
         <Text style={[styles.small, { color: colors.muted }]}>
-          Eddie/Ghost prompts override in-chat slash agents. AI Support knowledge (ai.md) is injected into Admin
+          Rivenn/Ghost prompts override in-chat slash agents. AI Support knowledge (ai.md) is injected into Admin
           Contact → AI Support (DeepSeek text + Gemini images). Super-admin required to save agent prompts and
           knowledge.
         </Text>
@@ -115,7 +115,7 @@ export default function AdminWebAgentsScreen({ colors, sessionUserId, refreshTic
       </View>
 
       <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
-        <Text style={[styles.sectionTitle, { color: colors.text }]}>Eddie (/eddie)</Text>
+        <Text style={[styles.sectionTitle, { color: colors.text }]}>Rivenn (/Rivenn)</Text>
         <TextInput
           placeholder="Custom system prompt prefix…"
           placeholderTextColor={colors.muted}

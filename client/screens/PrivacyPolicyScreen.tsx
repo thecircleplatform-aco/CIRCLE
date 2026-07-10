@@ -98,7 +98,7 @@ export default function PrivacyPolicyScreen({ onBack, theme }: Props) {
           <SectionTitle color={muted}>2. How we use information</SectionTitle>
           <Bullet color={body}>Authenticate you, deliver chats and Circles, sync your profile, and show read receipts when you allow them.</Bullet>
           <Bullet color={body}>
-            Operate optional features you turn on or invoke—such as live translation, Eddie in-chat assistance, and voice
+            Operate optional features you turn on or invoke—such as live translation, Rivenn in-chat assistance, and voice
             rooms—using infrastructure that stays within the ACO Network stack described in this policy.
           </Bullet>
           <Bullet color={body}>

@@ -3,10 +3,12 @@ const { one, many, q } = require('./db');
 const messageService = require('./messageService');
 const moderationService = require('./moderationService');
 const adminService = require('./adminService');
+const { fetchCrewRosterLinesForAgent, crewPromptBlock, CIRCLE_FOUNDER_AI_RULES } = require('./circleCrewDefaults');
 
 const EDDIE_USER_ID = 'eddie-agent';
 const GHOST_USER_ID = 'ghost-agent';
-const EDDIE_NAME = 'Eddie';
+const RIVENN_NAME = 'Rivenn';
+const EDDIE_NAME = RIVENN_NAME;
 const GHOST_NAME = 'Ghost';
 const MAX_QUERY_CHARS = 2000;
 const MAX_RECENT_MESSAGES = 8;
@@ -24,7 +26,9 @@ function wantsSmallChart(query) {
 }
 
 const DEFAULT_EDDIE_AGENT_SYSTEM =
-  'You are Eddie, a natural companion for Circle communities. Sound human and conversational. Do not repeatedly introduce yourself or repeat the user name every turn. Never invent data. When users ask about the Circle team or founders, use only the official Crew roster in context (Help → Crew in the app).';
+  'You are Rivenn, the in-app AI coach for Circle — a natural companion, not the founder. Sound human and conversational. Do not repeatedly introduce yourself or repeat the user name every turn. Never invent data. ' +
+  CIRCLE_FOUNDER_AI_RULES +
+  ' When users ask about the team, use only the official Crew roster in context.';
 const DEFAULT_GHOST_AGENT_SYSTEM =
   'You are Ghost, a security + moderation companion for Circle communities. Sound direct and human, not robotic. Avoid repeating your own name. Never invent data.';
 const CHART_SUFFIX_EDDIE =
@@ -61,7 +65,6 @@ function buildCircleChartBlock(snapshot, opts = {}) {
 }
 
 const { getServerEnv } = require('./envConfig');
-const { fetchCrewRosterLinesForAgent, crewPromptBlock } = require('./circleCrewDefaults');
 
 function sanitizeDeepSeekApiKey(raw) {
   if (raw == null) return '';
@@ -72,17 +75,27 @@ function sanitizeDeepSeekApiKey(raw) {
   return s;
 }
 
+function isRivennSlashCommand(command) {
+  const c = String(command || '').toLowerCase();
+  return c === '/rivenn' || c === '/eddie';
+}
+
 function parseAgentCommand(rawText) {
   const text = typeof rawText === 'string' ? rawText.trim() : '';
   if (!text) return null;
   if (!text.startsWith('/')) return null;
   const [head, ...restParts] = text.split(/\s+/);
   const command = head.toLowerCase();
-  if (command !== '/eddie' && command !== '/ghost' && command !== '/ghist') return null;
-  return {
-    command: command === '/ghist' ? '/ghost' : command,
-    query: restParts.join(' ').trim(),
-  };
+  if (command === '/ghist') {
+    return { command: '/ghost', query: restParts.join(' ').trim() };
+  }
+  if (isRivennSlashCommand(command)) {
+    return { command: '/rivenn', query: restParts.join(' ').trim() };
+  }
+  if (command === '/ghost') {
+    return { command: '/ghost', query: restParts.join(' ').trim() };
+  }
+  return null;
 }
 
 function isAgentCommand(rawText) {
@@ -91,7 +104,7 @@ function isAgentCommand(rawText) {
 
 function extractEddieNaturalQuery(rawText) {
   const text = String(rawText || '').trim();
-  let q = text.replace(/\beddie\b/gi, ' ').replace(/\s+/g, ' ').trim();
+  let q = text.replace(/\b(?:eddie|rivenn)\b/gi, ' ').replace(/\s+/g, ' ').trim();
   q = q.replace(/^(hey|hi|yo|sup|hello|okay|ok|hiya|howdy)[,!.\s]*/i, '').trim();
   if (!q) return text.slice(0, MAX_QUERY_CHARS) || 'Continue this thread naturally.';
   return q.slice(0, MAX_QUERY_CHARS);
@@ -107,7 +120,7 @@ function humanizeEddieThreadReply(raw) {
         /^(hey|hi|hello|yo|sup|hiya|howdy|okay|ok)[,!.\s]+(\w+[,!.\s]+)?/i,
         ''
       )
-      .replace(/^(eddie|friend|there)[,!.\s]+/i, '')
+      .replace(/^(?:eddie|rivenn|friend|there)[,!.\s]+/i, '')
       .trim();
     if (next === s) break;
     s = next;
@@ -124,36 +137,46 @@ function fallbackThreadResponse({ query, snapshot, transcriptLines }) {
   return `Still getting context in ${scope} — what part of "${String(query || 'this').slice(0, 60)}" do you want to dig into first?`;
 }
 
-/** Natural "hey Eddie" / "eddie what's up" — not slash commands. */
+/** Natural "hey Rivenn" / "rivenn what's up" — not slash commands. */
 function parseEddieNaturalMention(rawText) {
   const text = typeof rawText === 'string' ? rawText.trim() : '';
-  if (!text || !/\beddie\b/i.test(text)) return null;
-  if (/^\s*\/(ghost|ghist|eddie)\b/i.test(text)) return null;
-  return { command: '/eddie', query: extractEddieNaturalQuery(text) };
+  if (!text || !/\b(?:eddie|rivenn)\b/i.test(text)) return null;
+  if (/^\s*\/(?:ghost|ghist|eddie|rivenn)\b/i.test(text)) return null;
+  return { command: '/rivenn', query: extractEddieNaturalQuery(text) };
 }
 
 /**
  * When to invoke Eddie/Ghost after a text message.
- * @returns {{ command: '/eddie'|'/ghost', query: string, mode: 'slash'|'coach'|'agent' } | null}
+ * @returns {{ command: '/rivenn'|'/ghost', query: string, mode: 'slash'|'coach'|'agent' } | null}
  */
 function resolveAgentInvoke(rawText, opts = {}) {
   if (isDiscussionOpenCommand(rawText)) return null;
   const slash = parseAgentCommand(rawText);
   if (slash) {
-    if (slash.command === '/eddie' && /open(?:\s+a)?\s+discussion\b/i.test(slash.query)) {
+    if (isRivennSlashCommand(slash.command) && /open(?:\s+a)?\s+discussion\b/i.test(slash.query)) {
       return null;
     }
     const mode =
-      slash.command === '/ghost' ? 'agent' : opts.threadParentIsEddie ? 'thread' : 'agent';
+      slash.command === '/ghost'
+        ? opts.threadParentIsGhost
+          ? 'thread'
+          : 'agent'
+        : opts.threadParentIsEddie
+          ? 'thread'
+          : 'agent';
     return { ...slash, mode };
   }
-  const { threadParentIsEddie = false, allowNaturalMention = true } = opts;
+  const { threadParentIsEddie = false, threadParentIsGhost = false, allowNaturalMention = true } = opts;
   const text = typeof rawText === 'string' ? rawText.trim() : '';
   if (!text) return null;
-  /** Any reply in an Eddie comment thread gets a public Eddie follow-up (no /eddie needed). */
+  /** Any reply in a Ghost comment thread gets a private Ghost follow-up (no /ghost needed). */
+  if (threadParentIsGhost) {
+    return { command: '/ghost', query: text, mode: 'thread' };
+  }
+  /** Any reply in a Rivenn comment thread gets a public Rivenn follow-up (no /Rivenn needed). */
   if (threadParentIsEddie) {
     const natural = parseEddieNaturalMention(rawText);
-    return { command: '/eddie', query: natural ? natural.query : text, mode: 'thread' };
+    return { command: '/rivenn', query: natural ? natural.query : text, mode: 'thread' };
   }
   const natural = parseEddieNaturalMention(rawText);
   if (!natural) return null;
@@ -165,7 +188,14 @@ function isEddieSenderRow(row) {
   if (!row) return false;
   if (String(row.sender_id || '').trim() === EDDIE_USER_ID) return true;
   const name = String(row.display_name || row.sender_display_name || '').toLowerCase();
-  return /\beddie\b/.test(name) && !/\bghost\b/.test(name);
+  return (/\beddie\b/.test(name) || /\brivenn\b/.test(name)) && !/\bghost\b/.test(name);
+}
+
+function isGhostSenderRow(row) {
+  if (!row) return false;
+  if (String(row.sender_id || '').trim() === GHOST_USER_ID) return true;
+  const name = String(row.display_name || row.sender_display_name || '').toLowerCase();
+  return /\bghost\b/.test(name);
 }
 
 function isAgentInvoke(rawText, opts = {}) {
@@ -173,7 +203,7 @@ function isAgentInvoke(rawText, opts = {}) {
 }
 
 function isDiscussionOpenCommand(rawText) {
-  return /\/eddie\s+open(?:\s+a)?\s+discussion\b/i.test(String(rawText || '').trim());
+  return /\/(?:eddie|rivenn)\s+open(?:\s+a)?\s+discussion\b/i.test(String(rawText || '').trim());
 }
 
 async function ensureAgentIdentity(chatId, senderId, senderName) {
@@ -227,6 +257,64 @@ async function fetchCoachTranscriptLines(chatId, viewerUserId) {
     if (line) lines.push(line);
   }
   return lines;
+}
+
+/** How many of the user's most-recently-active chats to scan in global mode. */
+const MAX_GLOBAL_CHATS = 12;
+/** Per-chat message cap in global mode (keeps the prompt bounded). */
+const MAX_GLOBAL_MESSAGES_PER_CHAT = 24;
+
+/**
+ * Global-mode transcript: a labelled digest across the user's most active
+ * chats, so Rivenn can reason about the person's whole activity — not just the
+ * current conversation. Each block is prefixed with the chat's name.
+ */
+async function fetchGlobalCoachTranscriptLines(viewerUserId) {
+  let chats = [];
+  try {
+    chats = await many(
+      `SELECT cm.chat_id AS chat_id,
+              COALESCE(
+                (SELECT c.title FROM circles c WHERE c.chat_id = cm.chat_id LIMIT 1),
+                (SELECT g.title FROM user_groups g WHERE g.chat_id = cm.chat_id LIMIT 1),
+                'Chat'
+              ) AS title,
+              (SELECT MAX(m.created_at) FROM messages m
+                 WHERE m.chat_id = cm.chat_id AND m.deleted_at IS NULL) AS last_at
+         FROM chat_members cm
+        WHERE cm.user_id = ?
+        ORDER BY last_at DESC NULLS LAST
+        LIMIT ?`,
+      [viewerUserId, MAX_GLOBAL_CHATS]
+    );
+  } catch (e) {
+    console.warn('[rivenn global chats]', e instanceof Error ? e.message : e);
+    return [];
+  }
+
+  const blocks = [];
+  for (const row of chats) {
+    const cid = String(row.chat_id || '').trim();
+    if (!cid) continue;
+    let payloads = [];
+    try {
+      payloads = await messageService.listMessages(cid, {
+        limit: MAX_GLOBAL_MESSAGES_PER_CHAT,
+        viewerUserId,
+      });
+    } catch {
+      continue;
+    }
+    const lines = [];
+    for (const m of payloads) {
+      const line = coachLineFromPayload(m);
+      if (line) lines.push(line);
+    }
+    if (!lines.length) continue;
+    const title = String(row.title || 'Chat').trim() || 'Chat';
+    blocks.push(`=== ${title} ===\n${lines.join('\n')}`);
+  }
+  return blocks;
 }
 
 async function loadEddieCrewContext() {
@@ -388,31 +476,58 @@ function normalizeCoachModelText(raw) {
   return s.trim();
 }
 
-async function requestEddieCoachModel({ query, requesterName, snapshot, transcriptLines, crewContext }) {
+function sanitizePriorTurns(priorTurns) {
+  if (!Array.isArray(priorTurns)) return [];
+  const out = [];
+  for (const t of priorTurns.slice(-8)) {
+    const role = t && (t.role === 'assistant' ? 'assistant' : 'user');
+    const content = t && typeof t.text === 'string' ? t.text.trim().slice(0, 1200) : '';
+    if (!content) continue;
+    out.push({ role, content });
+  }
+  return out;
+}
+
+async function requestEddieCoachModel({
+  query,
+  requesterName,
+  snapshot,
+  transcriptLines,
+  crewContext,
+  mode = 'private',
+  priorTurns = [],
+}) {
   const ds = getServerEnv().deepseek;
   const key = sanitizeDeepSeekApiKey(ds.apiKey);
   if (!key) return null;
 
+  const isGlobal = mode === 'global';
   const model = ds.companionModel;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), ds.timeoutMs);
   const promptQuery = query.slice(0, MAX_COACH_QUERY_CHARS);
   const transcriptBlock = transcriptLines.length
     ? transcriptLines.join('\n')
-    : '(no recent messages in this excerpt)';
+    : isGlobal
+      ? '(no recent activity across your chats yet)'
+      : '(no recent messages in this excerpt)';
   try {
     const crew = crewContext || (await loadEddieCrewContext());
+    const memoryLine = isGlobal
+      ? 'You are in GLOBAL memory mode: you can see a digest across several of this person\'s chats (each block is labelled with the chat name). Use the fuller picture of who they talk to and how.'
+      : 'You are in PRIVATE memory mode: you only see THIS one conversation. Do not reference other chats or claim knowledge of them.';
     const systemPrompt =
-      'You are Eddie, a private writing and social coach for ONE person in a live chat. You only see a chronological transcript excerpt plus light metadata. Be direct and easy to scan.\n' +
-      'Rules: Use plain text only (no markdown **headings**, no # titles). You may use short numbered lists (1. 2. 3.) and line breaks. Start with one clear sentence that answers the user, then add detail if needed. ' +
-      'Never invent facts or names not in the transcript or the Circle Crew roster. If the transcript is empty or too thin, say so and suggest one simple opener. ' +
-      'Always finish complete sentences and list items — never stop mid-word or with an open "**". ' +
-      'If minors or safety are involved, prioritise age-appropriate, cautious advice. ' +
-      'Do not emit CHART_JSON. Keep total reply under about 220 words unless they explicitly ask for depth.';
+      'You are Rivenn — a sharp, easy-going companion who helps one person navigate their chats. ' +
+      'Talk like a real, well-built assistant: casual, natural, and human. Never announce yourself, never say "As Rivenn" or "I am an AI", and do not restate the user\'s name every reply. Just talk. ' +
+      memoryLine +
+      '\nStyle: plain text only (no markdown headings or #). Short paragraphs; you may use quick numbered lists. Lead with the actual answer, keep it tight, finish your sentences. ' +
+      'Never invent facts or names not in the transcript or the Circle Crew roster. ' +
+      CIRCLE_FOUNDER_AI_RULES +
+      ' If earlier chat history wrongly names other founders or wrongly calls the user the builder, ignore that. ' +
+      'If minors or safety are involved, be cautious and age-appropriate. Do not emit CHART_JSON. Keep it under ~220 words unless they ask for more.';
     const userPrompt = JSON.stringify(
       {
-        mode: 'coach',
-        requesterName,
+        mode: isGlobal ? 'coach_global' : 'coach_private',
         userQuestion: promptQuery,
         circleCrew: crew,
         circle: snapshot.circle
@@ -427,9 +542,11 @@ async function requestEddieCoachModel({ query, requesterName, snapshot, transcri
         activeVoiceRooms: snapshot.activeVoice,
         transcript: transcriptBlock,
         outputRules: [
-          'First line = clearest possible takeaway for the user',
-          'Then 2–6 short lines or a numbered list for options / steps',
-          'When suggesting wording, put exact reply text in double quotes on its own line',
+          'Lead with the direct answer in a natural voice',
+          'Then a couple of short lines or a numbered list if useful',
+          'When suggesting wording, put the exact text in double quotes on its own line',
+          'No greetings, no self-introductions, no "As Rivenn"',
+          'Never call the user the founder or "him" because their display name matches Nikil/Rivenn',
           'Refuse unsafe requests briefly and redirect to healthy communication',
         ],
       },
@@ -445,10 +562,11 @@ async function requestEddieCoachModel({ query, requesterName, snapshot, transcri
       signal: controller.signal,
       body: JSON.stringify({
         model,
-        temperature: 0.4,
+        temperature: 0.5,
         max_tokens: 900,
         messages: [
           { role: 'system', content: systemPrompt },
+          ...sanitizePriorTurns(priorTurns),
           { role: 'user', content: userPrompt },
         ],
       }),
@@ -491,7 +609,7 @@ async function requestAgentModel({ command, query, requesterName, snapshot, crew
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), ds.timeoutMs);
   const promptQuery = (
-    query || (command === '/eddie' ? 'Give me a useful live update and greeting.' : 'Give me security status.')
+    query || (isRivennSlashCommand(command) ? 'Give me a useful live update and greeting.' : 'Give me security status.')
   ).slice(0, MAX_QUERY_CHARS);
   try {
     const crew = crewContext || (await loadEddieCrewContext());
@@ -558,7 +676,7 @@ async function requestAgentModel({ command, query, requesterName, snapshot, crew
   }
 }
 
-async function coachEddieInChat({ chatId, requesterUserId, query }) {
+async function coachEddieInChat({ chatId, requesterUserId, query, mode = 'private', priorTurns = [] }) {
   const q = typeof query === 'string' ? query.trim() : '';
   if (!q) {
     return { text: '' };
@@ -566,11 +684,14 @@ async function coachEddieInChat({ chatId, requesterUserId, query }) {
   if (q.length > MAX_COACH_QUERY_CHARS) {
     return { text: 'Your question is too long. Please shorten it and try again.' };
   }
+  const coachMode = mode === 'global' ? 'global' : 'private';
   const requester = await one('SELECT display_name FROM users WHERE id = ? LIMIT 1', [requesterUserId]);
   const requesterName = String(requester?.display_name || 'friend').trim() || 'friend';
   const [snapshot, transcriptLines, crewContext] = await Promise.all([
     fetchCircleSnapshot(chatId),
-    fetchCoachTranscriptLines(chatId, requesterUserId),
+    coachMode === 'global'
+      ? fetchGlobalCoachTranscriptLines(requesterUserId)
+      : fetchCoachTranscriptLines(chatId, requesterUserId),
     loadEddieCrewContext(),
   ]);
   const aiText = await requestEddieCoachModel({
@@ -579,6 +700,8 @@ async function coachEddieInChat({ chatId, requesterUserId, query }) {
     snapshot,
     transcriptLines,
     crewContext,
+    mode: coachMode,
+    priorTurns,
   });
   const text =
     aiText ||
@@ -605,8 +728,9 @@ async function requestEddieThreadModel({ query, requesterName, snapshot, transcr
   try {
     const crew = crewContext || (await loadEddieCrewContext());
     const systemPrompt =
-      'You are Eddie in a public comment thread under one of your posts. Reply like a real person in chat: warm, direct, and specific. ' +
-      'Never open with "Hey", "Hi", "Hello", or the user\'s name. Do not introduce yourself. No markdown. 1-4 short sentences unless they asked for detail.';
+      'You are Rivenn in a public comment thread under one of your posts. Reply like a real person in chat: warm, direct, and specific. ' +
+      'Never open with "Hey", "Hi", "Hello", or the user\'s name. Do not introduce yourself. No markdown. 1-4 short sentences unless they asked for detail. ' +
+      CIRCLE_FOUNDER_AI_RULES;
     const userPrompt = JSON.stringify(
       {
         mode: 'thread_comment',
@@ -708,6 +832,49 @@ async function createEddieThreadReply({ chatId, requesterUserId, query, replyToM
   });
 }
 
+/** Private reply in a Ghost comment thread (visible only to the requester unless toggled public). */
+async function createGhostThreadReply({ chatId, requesterUserId, query, replyToMessageId }) {
+  const q = typeof query === 'string' ? query.trim() : '';
+  if (!q) return null;
+  await ensureAgentIdentity(chatId, GHOST_USER_ID, GHOST_NAME);
+  const requester = await one('SELECT display_name FROM users WHERE id = ? LIMIT 1', [requesterUserId]);
+  const requesterName = String(requester?.display_name || 'friend').trim() || 'friend';
+  const [snapshot, crewContext] = await Promise.all([
+    fetchCircleSnapshot(chatId),
+    loadEddieCrewContext(),
+  ]);
+  const aiText = await requestAgentModel({
+    command: '/ghost',
+    query: q,
+    requesterName,
+    snapshot,
+    crewContext,
+  });
+  let text =
+    aiText ||
+    fallbackGhostResponse({
+      query: q,
+      requesterName,
+      snapshot,
+      reportId: null,
+    });
+  text = String(text || '').trim();
+  if (!text) return null;
+  return messageService.createMessage({
+    chatId,
+    senderId: GHOST_USER_ID,
+    body: {
+      type: 'text',
+      text,
+      clientUploadId: `ghost-thread-${crypto.randomUUID()}`,
+      ghostRequesterId: requesterUserId,
+      ...(replyToMessageId
+        ? { threadAnchorMessageId: replyToMessageId, replyToMessageId }
+        : {}),
+    },
+  });
+}
+
 async function createEddieCoachReply({
   chatId,
   requesterUserId,
@@ -798,14 +965,15 @@ async function buildAndCreateReply({
           ? { threadAnchorMessageId: replyToMessageId, replyToMessageId }
           : { replyToMessageId }
         : {}),
-      ...(publicThreadReply ? {} : { ghostRequesterId: requesterUserId }),
+      /** Slash /Rivenn in circles is public (thread comments). /ghost stays private to requester. */
+      ...(isGhost && !publicThreadReply ? { ghostRequesterId: requesterUserId } : {}),
     },
   });
 }
 
 async function resolveDiscussionRootMessageId({ chatId, text, quoteMessageId, threadAnchorMessageId }) {
   const raw = String(text || '').trim();
-  if (!/\/eddie\s+open(?:\s+a)?\s+discussion\b/i.test(raw)) return null;
+  if (!/\/(?:eddie|rivenn)\s+open(?:\s+a)?\s+discussion\b/i.test(raw)) return null;
   const dm = await one('SELECT chat_id FROM private_chats WHERE chat_id = ? LIMIT 1', [chatId]);
   if (dm) return null;
   const rootId = String(quoteMessageId || threadAnchorMessageId || '').trim();
@@ -879,12 +1047,14 @@ module.exports = {
   isAgentInvoke,
   isDiscussionOpenCommand,
   isEddieSenderRow,
+  isGhostSenderRow,
   parseAgentCommand,
   parseEddieNaturalMention,
   resolveAgentInvoke,
   buildAndCreateReply,
   createEddieCoachReply,
   createEddieThreadReply,
+  createGhostThreadReply,
   coachEddieInChat,
   tryStartDiscussionPollFromUserCommand,
   seedDiscussionThreadWelcome,

@@ -6,6 +6,7 @@ import {
   MessageCircle,
   MoreHorizontal,
   Share2,
+  Shield,
   UserRoundPlus,
   Volume2,
   VolumeX,
@@ -38,6 +39,7 @@ import DropCommentsSheet from './DropCommentsSheet';
 import { parseInlineRichText } from '../../src/shared/composer/richText';
 import { MediaViewer } from '../mediaViewer/MediaViewer';
 import type { WebGalleryItem } from '../mediaViewer/types';
+import { registerExpoVideo, unregisterExpoVideo } from '../../lib/safeExpoAudio';
 
 type Props = {
   item: DropPost;
@@ -59,6 +61,8 @@ type Props = {
   onOpenCreator?: (authorUserId: string) => void;
   /** Profile text feed: no gap between cards — hairline divider only. */
   feedSpacing?: 'default' | 'flush';
+  /** Main Drops tab uses Instagram-style media-first layout. */
+  feedVariant?: 'instagram' | 'classic';
   /** Owner previewing their posts as a visitor would see them (no edit/delete, no self follow pill). */
   publicProfilePreview?: boolean;
   /** Profile library → open full feed preview focused on this post. */
@@ -130,6 +134,7 @@ export default function DropCard({
   onOpenReplies,
   onOpenCreator,
   feedSpacing = 'default',
+  feedVariant = 'classic',
   publicProfilePreview = false,
   onOpenFeedPreview,
 }: Props) {
@@ -193,6 +198,16 @@ export default function DropCard({
     void videoRef.current?.setIsMutedAsync(muted);
   }, [muted, item.videoUrl]);
 
+  useEffect(() => {
+    if (!item.videoUrl || Platform.OS === 'web') return;
+    const video = videoRef.current;
+    if (!video) return;
+    registerExpoVideo(video);
+    return () => {
+      unregisterExpoVideo(video);
+    };
+  }, [item.videoUrl]);
+
   const slides = useMemo(() => carouselUrls(item), [item]);
   const isCarousel = item.postType === 'carousel' && slides.length > 1;
   const imageGallery = useMemo<WebGalleryItem[]>(() => {
@@ -232,6 +247,14 @@ export default function DropCard({
   const captionShown =
     captionExpanded || !captionNeedsMore ? captionFull : `${captionFull.slice(0, captionShortLen)}…`;
   const captionTokens = useMemo(() => parseInlineRichText(captionShown), [captionShown]);
+
+  const isIg = feedVariant === 'instagram';
+  const feedMediaAspect = isIg ? 4 / 5 : 9 / 16;
+  const likesLabel =
+    item.likeCount === 1
+      ? t('drops.feed.likesOne').replace('{{count}}', fmtCount(item.likeCount))
+      : t('drops.feed.likes').replace('{{count}}', fmtCount(item.likeCount));
+  const viewCommentsLabel = t('drops.feed.viewComments').replace('{{count}}', fmtCount(item.replyCount));
 
   const maxMediaH = Math.min(Dimensions.get('window').height * 0.62, 640);
   const dropPermalink = useMemo(() => {
@@ -290,6 +313,10 @@ export default function DropCard({
 
   const isSelf =
     Boolean(viewerUserId && viewerUserId === item.authorUserId) && !publicProfilePreview;
+  const adminBadgeLabel =
+    item.payload?.adminShared === true
+      ? String(item.payload?.adminBadge || 'Admin').trim() || 'Admin'
+      : null;
   const creatorStatsParts = [
     item.authorTotalViews > 0 ? `${fmtCount(item.authorTotalViews)} total views` : null,
     item.authorTotalLikes > 0 ? `${fmtCount(item.authorTotalLikes)} total likes` : null,
@@ -367,7 +394,7 @@ export default function DropCard({
         <>
           <Video
             ref={videoRef}
-            style={[styles.video, { maxHeight: maxMediaH }]}
+            style={[styles.video, { maxHeight: maxMediaH, aspectRatio: feedMediaAspect }]}
             source={{ uri: item.videoUrl }}
             resizeMode={ResizeMode.COVER}
             isLooping
@@ -421,7 +448,7 @@ export default function DropCard({
               >
                 <DropFeedImage
                   uri={uri}
-                  style={[styles.carouselSlide, { width: carouselSlideW, maxHeight: maxMediaH }]}
+                  style={[styles.carouselSlide, { width: carouselSlideW, maxHeight: maxMediaH, aspectRatio: feedMediaAspect }]}
                 />
               </Pressable>
             )}
@@ -454,7 +481,7 @@ export default function DropCard({
           accessibilityRole="button"
           accessibilityLabel="Open image viewer"
         >
-          <DropFeedImage uri={uri} style={[styles.video, { maxHeight: maxMediaH }]} />
+          <DropFeedImage uri={uri} style={[styles.video, { maxHeight: maxMediaH, aspectRatio: feedMediaAspect }]} />
         </Pressable>
       );
     }
@@ -518,207 +545,367 @@ export default function DropCard({
     );
   };
 
+  const headerRow = (
+    <View style={[styles.topRow, isIg && styles.topRowIg]}>
+      <Pressable
+        onPress={() => item.authorUserId && onOpenCreator?.(item.authorUserId)}
+        style={styles.authorTap}
+        accessibilityRole="button"
+        accessibilityLabel={`Open ${item.authorName} profile`}
+      >
+        {item.authorAvatarUrl ? (
+          <DropFeedImage uri={item.authorAvatarUrl} style={[styles.avatar, isIg && styles.avatarIg]} />
+        ) : (
+          <View style={[styles.avatarPh, isIg && styles.avatarIg, { backgroundColor: theme.dropCardAvatarBg }]}>
+            <Text style={[styles.avatarLetter, { color: theme.dropCardAvatarText }]}>{initials(item.authorName)}</Text>
+          </View>
+        )}
+      </Pressable>
+      <Pressable
+        style={styles.topMeta}
+        onPress={() => item.authorUserId && onOpenCreator?.(item.authorUserId)}
+        accessibilityRole="button"
+        accessibilityLabel={`Open ${item.authorName} profile`}
+      >
+        {isIg ? (
+          <View style={styles.nameRow}>
+            <Text style={[styles.authorTitle, { color: theme.dropCardName }]} numberOfLines={1}>
+              {item.authorName}
+            </Text>
+            {adminBadgeLabel ? (
+              <View style={[styles.adminBadge, { backgroundColor: theme.accentSoft, borderColor: theme.accent }]}>
+                <Shield size={10} color={theme.accent} strokeWidth={2.4} />
+                <Text style={[styles.adminBadgeText, { color: theme.accent }]} numberOfLines={1}>
+                  {adminBadgeLabel}
+                </Text>
+              </View>
+            ) : null}
+          </View>
+        ) : (
+          <>
+            <View style={styles.nameRow}>
+              <Text style={[styles.authorTitle, { color: theme.dropCardName }]} numberOfLines={1}>
+                {item.authorName}
+              </Text>
+              {adminBadgeLabel ? (
+                <View style={[styles.adminBadge, { backgroundColor: theme.accentSoft, borderColor: theme.accent }]}>
+                  <Shield size={10} color={theme.accent} strokeWidth={2.4} />
+                  <Text style={[styles.adminBadgeText, { color: theme.accent }]} numberOfLines={1}>
+                    {adminBadgeLabel}
+                  </Text>
+                </View>
+              ) : null}
+              <Text style={[styles.metaDot, { color: theme.dropCardSub }]}> · </Text>
+              <Text style={[styles.timeShort, { color: theme.dropCardSub }]}>{timeAgoShort(item.createdAt)}</Text>
+            </View>
+            <Text style={[styles.circleLine, { color: theme.dropCardSub }]} numberOfLines={1}>
+              {item.circleTitle}
+              {item.viewCount > 0 ? ` · ${fmtCount(item.viewCount)} views` : ''}
+            </Text>
+            {creatorStatsParts.length ? (
+              <Text style={[styles.creatorLine, { color: theme.accent }]} numberOfLines={1}>
+                Creator stats · {creatorStatsParts.join(' · ')}
+              </Text>
+            ) : null}
+          </>
+        )}
+      </Pressable>
+      <Pressable
+        style={styles.menuHit}
+        hitSlop={10}
+        accessibilityRole="button"
+        accessibilityLabel="Drop menu"
+        onPress={(e) => {
+          uiImpactLight();
+          setAnchor({ x: e.nativeEvent.pageX, y: e.nativeEvent.pageY });
+          setMenuOpen(true);
+        }}
+      >
+        <MoreHorizontal size={22} color={theme.dropCardActionIcon} />
+      </Pressable>
+    </View>
+  );
+
+  const limitedBanner = item.reachState === 'limited' ? (
+    <Text style={[styles.limitedBanner, isIg && styles.limitedBannerIg, { color: theme.textMuted, backgroundColor: theme.accentSoft }]}>
+      Reach on this drop is limited while it is reviewed.
+    </Text>
+  ) : null;
+
+  const mediaBlock = hasRenderableMedia ? (
+    <View
+      style={[
+        styles.mediaBox,
+        { maxHeight: maxMediaH, backgroundColor: isDark ? '#0a0a0a' : theme.surface2 },
+      ]}
+    >
+      {renderMedia()}
+    </View>
+  ) : null;
+
+  const classicCaptionBlock = captionFull ? (
+    <View style={styles.captionBlock}>
+      {advancedTitle ? (
+        <Text style={[styles.advancedTitle, { color: theme.dropCardName }]} numberOfLines={2}>
+          {advancedTitle}
+        </Text>
+      ) : null}
+      <Text style={[styles.caption, { color: theme.dropCardBody }]}>
+        {captionTokens.map((tok, idx) => (
+          <Text
+            key={`${tok.text}-${idx}`}
+            style={[
+              tok.bold ? styles.captionBold : null,
+              tok.italic ? styles.captionItalic : null,
+              tok.strike ? styles.captionStrike : null,
+              tok.mono ? styles.captionMono : null,
+              tok.link ? [styles.captionLink, { color: theme.accent }] : null,
+            ]}
+          >
+            {tok.text}
+          </Text>
+        ))}
+        {captionNeedsMore && !captionExpanded ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Show full caption"
+            onPress={() => {
+              uiImpactLight();
+              setCaptionExpanded(true);
+            }}
+            hitSlop={8}
+          >
+            <Text style={[styles.more, { color: theme.accent }]}> more</Text>
+          </Pressable>
+        ) : null}
+      </Text>
+    </View>
+  ) : null;
+
+  const igCaptionBlock = captionFull ? (
+    <View style={styles.igCaptionBlock}>
+      <Text style={[styles.caption, { color: theme.dropCardBody }]}>
+        <Text style={[styles.igCaptionUser, { color: theme.dropCardName }]}>{item.authorName} </Text>
+        {captionTokens.map((tok, idx) => (
+          <Text
+            key={`ig-${tok.text}-${idx}`}
+            style={[
+              tok.bold ? styles.captionBold : null,
+              tok.italic ? styles.captionItalic : null,
+              tok.strike ? styles.captionStrike : null,
+              tok.mono ? styles.captionMono : null,
+              tok.link ? [styles.captionLink, { color: theme.accent }] : null,
+            ]}
+          >
+            {tok.text}
+          </Text>
+        ))}
+        {captionNeedsMore && !captionExpanded ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Show full caption"
+            onPress={() => {
+              uiImpactLight();
+              setCaptionExpanded(true);
+            }}
+            hitSlop={8}
+          >
+            <Text style={[styles.more, { color: theme.textMuted }]}> more</Text>
+          </Pressable>
+        ) : null}
+      </Text>
+    </View>
+  ) : null;
+
+  const classicEngageRow = (
+    <View style={styles.engageRow}>
+      <Pressable
+        style={styles.engageItem}
+        accessibilityRole="button"
+        accessibilityLabel={item.likedByMe ? 'Unlike' : 'Like'}
+        accessibilityHint={`${fmtCount(item.likeCount)} likes`}
+        onPress={() => {
+          uiImpactLight();
+          onLike(item.id);
+        }}
+        hitSlop={6}
+      >
+        <Heart
+          size={22}
+          color={item.likedByMe ? '#f43f5e' : theme.dropCardActionIcon}
+          fill={item.likedByMe ? '#f43f5e' : 'none'}
+        />
+        <Text style={[styles.engageNum, { color: theme.dropCardActionText }]}>{fmtCount(item.likeCount)}</Text>
+      </Pressable>
+      <Pressable
+        style={styles.engageItem}
+        accessibilityRole="button"
+        accessibilityLabel="Open replies"
+        accessibilityHint={`${fmtCount(item.replyCount)} replies`}
+        onPress={() => {
+          uiImpactLight();
+          if (onOpenReplies) onOpenReplies(item);
+          else setCommentsOpen(true);
+        }}
+        hitSlop={6}
+      >
+        <MessageCircle size={22} color={theme.dropCardActionIcon} />
+        <Text style={[styles.engageNum, { color: theme.dropCardActionText }]}>{fmtCount(item.replyCount)}</Text>
+      </Pressable>
+      {!isSelf && item.authorUserId ? (
+        <Pressable
+          style={[
+            styles.circlePill,
+            {
+              borderColor: following ? theme.accent : theme.border,
+              backgroundColor: following ? theme.accentSoft : theme.surface2,
+            },
+          ]}
+          disabled={followBusy}
+          accessibilityRole="button"
+          accessibilityLabel={following ? 'Uncircle creator' : 'Circle creator'}
+          accessibilityState={{ busy: followBusy, selected: following }}
+          onPress={() => void toggleCircle()}
+          hitSlop={6}
+        >
+          <UserRoundPlus size={18} color={following ? theme.accent : theme.dropCardActionIcon} />
+          <Text style={[styles.circlePillText, { color: following ? theme.accent : theme.dropCardActionText }]}>
+            {following ? 'Circled' : 'Circle'}
+          </Text>
+        </Pressable>
+      ) : (
+        <View style={styles.engageSpacer} />
+      )}
+      <View style={{ flex: 1 }} />
+      <Pressable
+        style={styles.engageItem}
+        accessibilityRole="button"
+        accessibilityLabel="Share drop"
+        onPress={() => {
+          uiImpactLight();
+          void onShare();
+        }}
+        hitSlop={6}
+      >
+        <Share2 size={21} color={theme.dropCardActionIcon} />
+      </Pressable>
+      <Pressable
+        style={styles.engageItem}
+        accessibilityRole="button"
+        accessibilityLabel={item.savedByMe ? 'Remove from saved' : 'Save drop'}
+        onPress={() => {
+          uiImpactLight();
+          onSave(item.id);
+        }}
+        hitSlop={6}
+      >
+        <Bookmark size={22} color={item.savedByMe ? theme.accent : theme.dropCardActionIcon} />
+      </Pressable>
+    </View>
+  );
+
+  const igEngageRow = (
+    <View style={styles.igEngageRow}>
+      <Pressable
+        style={styles.igEngageIcon}
+        accessibilityRole="button"
+        accessibilityLabel={item.likedByMe ? 'Unlike' : 'Like'}
+        onPress={() => {
+          uiImpactLight();
+          onLike(item.id);
+        }}
+        hitSlop={8}
+      >
+        <Heart
+          size={24}
+          color={item.likedByMe ? '#f43f5e' : theme.dropCardActionIcon}
+          fill={item.likedByMe ? '#f43f5e' : 'none'}
+        />
+      </Pressable>
+      <Pressable
+        style={styles.igEngageIcon}
+        accessibilityRole="button"
+        accessibilityLabel="Open replies"
+        onPress={() => {
+          uiImpactLight();
+          if (onOpenReplies) onOpenReplies(item);
+          else setCommentsOpen(true);
+        }}
+        hitSlop={8}
+      >
+        <MessageCircle size={24} color={theme.dropCardActionIcon} />
+      </Pressable>
+      <Pressable
+        style={styles.igEngageIcon}
+        accessibilityRole="button"
+        accessibilityLabel="Share drop"
+        onPress={() => {
+          uiImpactLight();
+          void onShare();
+        }}
+        hitSlop={8}
+      >
+        <Share2 size={23} color={theme.dropCardActionIcon} />
+      </Pressable>
+      <View style={{ flex: 1 }} />
+      <Pressable
+        style={styles.igEngageIcon}
+        accessibilityRole="button"
+        accessibilityLabel={item.savedByMe ? 'Remove from saved' : 'Save drop'}
+        onPress={() => {
+          uiImpactLight();
+          onSave(item.id);
+        }}
+        hitSlop={8}
+      >
+        <Bookmark size={24} color={item.savedByMe ? theme.accent : theme.dropCardActionIcon} />
+      </Pressable>
+    </View>
+  );
+
   return (
     <View
       style={[
         styles.card,
         feedSpacing === 'flush' && styles.cardFlush,
+        isIg && styles.cardIg,
         { backgroundColor: theme.dropCardBg, borderColor: theme.dropCardBorder },
       ]}
     >
-      <View style={styles.topRow}>
-        <Pressable
-          onPress={() => item.authorUserId && onOpenCreator?.(item.authorUserId)}
-          style={styles.authorTap}
-          accessibilityRole="button"
-          accessibilityLabel={`Open ${item.authorName} profile`}
-        >
-          {item.authorAvatarUrl ? (
-            <DropFeedImage uri={item.authorAvatarUrl} style={styles.avatar} />
-          ) : (
-            <View style={[styles.avatarPh, { backgroundColor: theme.dropCardAvatarBg }]}>
-              <Text style={[styles.avatarLetter, { color: theme.dropCardAvatarText }]}>{initials(item.authorName)}</Text>
-            </View>
-          )}
-        </Pressable>
-        <Pressable
-          style={styles.topMeta}
-          onPress={() => item.authorUserId && onOpenCreator?.(item.authorUserId)}
-          accessibilityRole="button"
-          accessibilityLabel={`Open ${item.authorName} profile`}
-        >
-          <View style={styles.nameRow}>
-            <Text style={[styles.authorTitle, { color: theme.dropCardName }]} numberOfLines={1}>
-              {item.authorName}
-            </Text>
-            <Text style={[styles.metaDot, { color: theme.dropCardSub }]}> · </Text>
-            <Text style={[styles.timeShort, { color: theme.dropCardSub }]}>{timeAgoShort(item.createdAt)}</Text>
-          </View>
-          <Text style={[styles.circleLine, { color: theme.dropCardSub }]} numberOfLines={1}>
-            {item.circleTitle}
-            {item.viewCount > 0 ? ` · ${fmtCount(item.viewCount)} views` : ''}
-          </Text>
-          {creatorStatsParts.length ? (
-            <Text style={[styles.creatorLine, { color: theme.accent }]} numberOfLines={1}>
-              Creator stats · {creatorStatsParts.join(' · ')}
-            </Text>
+      {isIg ? (
+        <>
+          {headerRow}
+          {limitedBanner}
+          {mediaBlock}
+          {igEngageRow}
+          {item.likeCount > 0 ? (
+            <Text style={[styles.igLikesLine, { color: theme.dropCardName }]}>{likesLabel}</Text>
           ) : null}
-        </Pressable>
-        <Pressable
-          style={styles.menuHit}
-          hitSlop={10}
-          accessibilityRole="button"
-          accessibilityLabel="Drop menu"
-          onPress={(e) => {
-            uiImpactLight();
-            setAnchor({ x: e.nativeEvent.pageX, y: e.nativeEvent.pageY });
-            setMenuOpen(true);
-          }}
-        >
-          <MoreHorizontal size={22} color={theme.dropCardActionIcon} />
-        </Pressable>
-      </View>
-
-      {item.reachState === 'limited' ? (
-        <Text style={[styles.limitedBanner, { color: theme.textMuted, backgroundColor: theme.accentSoft }]}>
-          Reach on this drop is limited while it is reviewed.
-        </Text>
-      ) : null}
-
-      {captionFull ? (
-        <View style={styles.captionBlock}>
-          {advancedTitle ? (
-            <Text style={[styles.advancedTitle, { color: theme.dropCardName }]} numberOfLines={2}>
-              {advancedTitle}
-            </Text>
+          {igCaptionBlock}
+          {item.replyCount > 0 ? (
+            <Pressable
+              onPress={() => {
+                uiImpactLight();
+                if (onOpenReplies) onOpenReplies(item);
+                else setCommentsOpen(true);
+              }}
+              style={styles.igCommentsLink}
+              accessibilityRole="button"
+            >
+              <Text style={[styles.igCommentsText, { color: theme.textMuted }]}>{viewCommentsLabel}</Text>
+            </Pressable>
           ) : null}
-          <Text style={[styles.caption, { color: theme.dropCardBody }]}>
-            {captionTokens.map((tok, idx) => (
-              <Text
-                key={`${tok.text}-${idx}`}
-                style={[
-                  tok.bold ? styles.captionBold : null,
-                  tok.italic ? styles.captionItalic : null,
-                  tok.strike ? styles.captionStrike : null,
-                  tok.mono ? styles.captionMono : null,
-                  tok.link ? [styles.captionLink, { color: theme.accent }] : null,
-                ]}
-              >
-                {tok.text}
-              </Text>
-            ))}
-            {captionNeedsMore && !captionExpanded ? (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="Show full caption"
-                onPress={() => {
-                  uiImpactLight();
-                  setCaptionExpanded(true);
-                }}
-                hitSlop={8}
-              >
-                <Text style={[styles.more, { color: theme.accent }]}> more</Text>
-              </Pressable>
-            ) : null}
-          </Text>
-        </View>
-      ) : null}
-
-      {hasRenderableMedia ? (
-        <View
-          style={[
-            styles.mediaBox,
-            { maxHeight: maxMediaH, backgroundColor: isDark ? '#0a0a0a' : theme.surface2 },
-          ]}
-        >
-          {renderMedia()}
-        </View>
-      ) : null}
-
-      <View style={styles.engageRow}>
-        <Pressable
-          style={styles.engageItem}
-          accessibilityRole="button"
-          accessibilityLabel={item.likedByMe ? 'Unlike' : 'Like'}
-          accessibilityHint={`${fmtCount(item.likeCount)} likes`}
-          onPress={() => {
-            uiImpactLight();
-            onLike(item.id);
-          }}
-          hitSlop={6}
-        >
-          <Heart
-            size={22}
-            color={item.likedByMe ? '#f43f5e' : theme.dropCardActionIcon}
-            fill={item.likedByMe ? '#f43f5e' : 'none'}
-          />
-          <Text style={[styles.engageNum, { color: theme.dropCardActionText }]}>{fmtCount(item.likeCount)}</Text>
-        </Pressable>
-        <Pressable
-          style={styles.engageItem}
-          accessibilityRole="button"
-          accessibilityLabel="Open replies"
-          accessibilityHint={`${fmtCount(item.replyCount)} replies`}
-          onPress={() => {
-            uiImpactLight();
-            if (onOpenReplies) onOpenReplies(item);
-            else setCommentsOpen(true);
-          }}
-          hitSlop={6}
-        >
-          <MessageCircle size={22} color={theme.dropCardActionIcon} />
-          <Text style={[styles.engageNum, { color: theme.dropCardActionText }]}>{fmtCount(item.replyCount)}</Text>
-        </Pressable>
-        {!isSelf && item.authorUserId ? (
-          <Pressable
-            style={[
-              styles.circlePill,
-              {
-                borderColor: following ? theme.accent : theme.border,
-                backgroundColor: following ? theme.accentSoft : theme.surface2,
-              },
-            ]}
-            disabled={followBusy}
-            accessibilityRole="button"
-            accessibilityLabel={following ? 'Uncircle creator' : 'Circle creator'}
-            accessibilityState={{ busy: followBusy, selected: following }}
-            onPress={() => void toggleCircle()}
-            hitSlop={6}
-          >
-            <UserRoundPlus size={18} color={following ? theme.accent : theme.dropCardActionIcon} />
-            <Text style={[styles.circlePillText, { color: following ? theme.accent : theme.dropCardActionText }]}>
-              {following ? 'Circled' : 'Circle'}
-            </Text>
-          </Pressable>
-        ) : (
-          <View style={styles.engageSpacer} />
-        )}
-        <View style={{ flex: 1 }} />
-        <Pressable
-          style={styles.engageItem}
-          accessibilityRole="button"
-          accessibilityLabel="Share drop"
-          onPress={() => {
-            uiImpactLight();
-            void onShare();
-          }}
-          hitSlop={6}
-        >
-          <Share2 size={21} color={theme.dropCardActionIcon} />
-        </Pressable>
-        <Pressable
-          style={styles.engageItem}
-          accessibilityRole="button"
-          accessibilityLabel={item.savedByMe ? 'Remove from saved' : 'Save drop'}
-          onPress={() => {
-            uiImpactLight();
-            onSave(item.id);
-          }}
-          hitSlop={6}
-        >
-          <Bookmark size={22} color={item.savedByMe ? theme.accent : theme.dropCardActionIcon} />
-        </Pressable>
-      </View>
+          <Text style={[styles.igTimeLine, { color: theme.textMuted }]}>{timeAgoShort(item.createdAt)}</Text>
+        </>
+      ) : (
+        <>
+          {headerRow}
+          {limitedBanner}
+          {classicCaptionBlock}
+          {mediaBlock}
+          {classicEngageRow}
+        </>
+      )}
 
       <MessageActionsMenu
         visible={menuOpen}
@@ -811,6 +998,20 @@ const styles = StyleSheet.create({
   cardFlush: {
     marginBottom: 0,
   },
+  cardIg: {
+    marginBottom: 0,
+    paddingBottom: 10,
+  },
+  topRowIg: {
+    paddingHorizontal: 12,
+    paddingTop: 10,
+    paddingBottom: 8,
+  },
+  avatarIg: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+  },
   topRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -830,7 +1031,18 @@ const styles = StyleSheet.create({
   },
   avatarLetter: { fontWeight: '800', fontSize: 16 },
   topMeta: { flex: 1, minWidth: 0 },
-  nameRow: { flexDirection: 'row', alignItems: 'center', flexWrap: 'nowrap' },
+  nameRow: { flexDirection: 'row', alignItems: 'center', flexWrap: 'nowrap', gap: 6 },
+  adminBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 6,
+    paddingHorizontal: 5,
+    paddingVertical: 1,
+    maxWidth: 120,
+  },
+  adminBadgeText: { fontSize: 10, fontWeight: '800' },
   authorTitle: { fontSize: 16, fontWeight: '700', flexShrink: 1 },
   metaDot: { fontSize: 14 },
   timeShort: { fontSize: 13, fontWeight: '600' },
@@ -845,6 +1057,9 @@ const styles = StyleSheet.create({
     borderRadius: 7,
     fontSize: 12,
     fontWeight: '600',
+  },
+  limitedBannerIg: {
+    marginHorizontal: 12,
   },
   captionBlock: { paddingHorizontal: 14, paddingBottom: 8 },
   caption: { fontSize: 15, lineHeight: 21, fontWeight: '400' },
@@ -954,4 +1169,46 @@ const styles = StyleSheet.create({
     marginLeft: 4,
   },
   circlePillText: { fontWeight: '800', fontSize: 12 },
+  igEngageRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 6,
+    paddingTop: 4,
+    paddingBottom: 2,
+  },
+  igEngageIcon: {
+    paddingHorizontal: 6,
+    paddingVertical: 6,
+  },
+  igLikesLine: {
+    paddingHorizontal: 14,
+    paddingTop: 2,
+    paddingBottom: 4,
+    fontSize: 14,
+    fontWeight: '700',
+  },
+  igCaptionBlock: {
+    paddingHorizontal: 14,
+    paddingBottom: 4,
+  },
+  igCaptionUser: {
+    fontWeight: '700',
+    fontSize: 14,
+  },
+  igCommentsLink: {
+    paddingHorizontal: 14,
+    paddingBottom: 4,
+  },
+  igCommentsText: {
+    fontSize: 14,
+    fontWeight: '400',
+  },
+  igTimeLine: {
+    paddingHorizontal: 14,
+    paddingBottom: 2,
+    fontSize: 11,
+    fontWeight: '500',
+    letterSpacing: 0.2,
+    textTransform: 'uppercase',
+  },
 });

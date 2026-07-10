@@ -1,8 +1,8 @@
 const crypto = require('crypto');
 const { one, many, q } = require('./db');
 
-const DEFAULT_FOUNDER = 'Nikil Nikesh';
-const DEFAULT_COFOUNDER = 'Zhang Jing-Ru';
+const DEFAULT_FOUNDER = 'ACO Network';
+const DEFAULT_COFOUNDER = 'Circle Platform';
 const DEFAULT_ISSUED_BY = 'ACO Network · Circle Platform';
 const SNAPSHOT_STALE_MS = 24 * 60 * 60 * 1000;
 
@@ -221,13 +221,39 @@ async function resolveOwner(circleId, registryRow) {
   };
 }
 
+function parseLetterBodyJson(raw) {
+  if (!raw) return null;
+  try {
+    const v = typeof raw === 'string' ? JSON.parse(raw) : raw;
+    if (!v || typeof v !== 'object' || Array.isArray(v)) return null;
+    const paragraphs = Array.isArray(v.paragraphs)
+      ? v.paragraphs.map((p) => String(p).trim()).filter(Boolean).slice(0, 6)
+      : [];
+    const tags = Array.isArray(v.tags)
+      ? v.tags.map((t) => String(t).trim()).filter(Boolean).slice(0, 8)
+      : [];
+    const headline = String(v.headline || '').trim().slice(0, 120);
+    const summary = String(v.summary || '').trim().slice(0, 500);
+    if (!headline && !summary && !paragraphs.length) return null;
+    return {
+      headline: headline || 'Certificate of Authorization',
+      summary,
+      paragraphs,
+      tags,
+      aiGenerated: Boolean(v.aiGenerated),
+    };
+  } catch {
+    return null;
+  }
+}
+
 function mapCertificateRow(row) {
   if (!row) return null;
-  const letterPreview = [
-    `${row.issuer_mother_network} Network certifies ${row.issuer_platform} circle.`,
-    `License ${row.license_number || 'pending'}.`,
-    `Liability: ${row.platform_liability_pct}% platform / ${row.admin_liability_pct}% admins.`,
-  ].join(' ');
+  const letterBody = parseLetterBodyJson(row.letter_body_json);
+  const letterPreview =
+    letterBody?.summary ||
+    (letterBody?.paragraphs?.length ? letterBody.paragraphs[0] : '') ||
+    `ACO Network · Circle Platform certifies ${row.issuer_platform || 'Circle'} public circle ${row.license_number || 'pending'}.`;
   return {
     id: String(row.id),
     status: String(row.status),
@@ -242,6 +268,7 @@ function mapCertificateRow(row) {
     signedByCofounder: String(row.signed_by_cofounder || DEFAULT_COFOUNDER),
     signatureHash: row.signature_hash ? String(row.signature_hash) : null,
     letterPreview,
+    letterBody,
     reviewNotes: row.review_notes ? String(row.review_notes) : null,
   };
 }
@@ -265,8 +292,8 @@ async function issueCertificate({
   status = 'approved',
   actorUserId = null,
   reviewNotes = null,
-  platformLiabilityPct = 50,
-  adminLiabilityPct = 50,
+  platformLiabilityPct = 0,
+  adminLiabilityPct = 0,
   issuedBy = DEFAULT_ISSUED_BY,
   issuerMotherNetwork = 'ACO',
   issuerPlatform = 'Circle',
@@ -284,8 +311,8 @@ async function issueCertificate({
   const safeStatus = CERT_STATUS.has(status) ? status : 'pending';
   const t = now();
   let row = await getLatestCertificate(circleId);
-  const plat = Math.min(100, Math.max(0, Number(platformLiabilityPct) || 50));
-  const admin = Math.min(100, Math.max(0, Number(adminLiabilityPct) || 50));
+  const plat = Math.min(100, Math.max(0, Number(platformLiabilityPct) || 0));
+  const admin = Math.min(100, Math.max(0, Number(adminLiabilityPct) || 0));
 
   if (!row) {
     const id = newId();

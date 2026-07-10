@@ -22,8 +22,37 @@ const PATTERN_ID = 'circleChatDoodleTile';
 /**
  * @param {object} [props]
  * @param {string} [props.baseColor]
- * @param {{ top: string, bottom: string }} [props.baseGradient] Vertical wash (Telegram-style); overrides flat fill.
+ * @param {{ top: string, bottom: string, diagonal?: boolean, stops?: { offset: string, color: string }[], radials?: { id: string, cx: string, cy: string, r: string, color: string, opacity: number }[] }} [props.baseGradient]
  */
+
+function buildWallpaperGradDefs(w, h, baseGradient) {
+  if (!baseGradient?.top && !baseGradient?.stops?.length) return { defs: '', hasBase: false };
+
+  const x2 = baseGradient.diagonal ? w : 0;
+  const y2 = h;
+  const stopLines =
+    baseGradient.stops?.length > 0
+      ? baseGradient.stops
+          .map((s) => `<stop offset="${s.offset}" stop-color="${s.color}" />`)
+          .join('\n    ')
+      : `<stop offset="0%" stop-color="${baseGradient.top}" />
+    <stop offset="100%" stop-color="${baseGradient.bottom}" />`;
+
+  const linear = `<linearGradient id="chatWallBase" x1="0" y1="0" x2="${x2}" y2="${y2}" gradientUnits="userSpaceOnUse">
+    ${stopLines}
+  </linearGradient>`;
+
+  const radials = (baseGradient.radials ?? [])
+    .map(
+      (r) => `<radialGradient id="${r.id}" cx="${r.cx}" cy="${r.cy}" r="${r.r}" gradientUnits="objectBoundingBox">
+    <stop offset="0%" stop-color="${r.color}" stop-opacity="${r.opacity}" />
+    <stop offset="100%" stop-color="${r.color}" stop-opacity="0" />
+  </radialGradient>`
+    )
+    .join('\n  ');
+
+  return { defs: `${linear}\n  ${radials}`.trim(), hasBase: true };
+}
 export function TiledChatPattern({
   baseColor = CHAT_TILE_BASE_COLOR,
   baseGradient,
@@ -62,27 +91,24 @@ export function TiledChatPattern({
     const p = doodleOpacity;
     const echo = INK_ECHO_OPACITY;
     const n = INK_ECHO_NUDGE;
-    const baseGrad =
-      baseGradient?.top && baseGradient?.bottom
-        ? `<linearGradient id="chatWallBase" x1="0" y1="0" x2="0" y2="${h}" gradientUnits="userSpaceOnUse">
-    <stop offset="0%" stop-color="${baseGradient.top}" />
-    <stop offset="100%" stop-color="${baseGradient.bottom}" />
-  </linearGradient>`
-        : '';
-    const baseFill =
-      baseGrad.length > 0 ? 'url(#chatWallBase)' : base;
+    const { defs: gradDefs, hasBase: hasGrad } = buildWallpaperGradDefs(w, h, baseGradient);
+    const baseFill = hasGrad ? 'url(#chatWallBase)' : base;
+    const radialLayers = (baseGradient?.radials ?? [])
+      .map((r) => `<rect x="0" y="0" width="${w}" height="${h}" fill="url(#${r.id})" />`)
+      .join('\n  ');
     const echoRect =
       echo > 0
         ? `<rect x="0" y="0" width="${w}" height="${h}" fill="url(#${PATTERN_ID})" opacity="${echo}" transform="translate(${n},${n})" shape-rendering="optimizeSpeed" />`
         : '';
     return `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">
   <defs>
-    ${baseGrad}
+    ${gradDefs}
     <pattern id="${PATTERN_ID}" patternUnits="userSpaceOnUse" width="${TILE_SIZE}" height="${TILE_SIZE}">
       ${tileInner}
     </pattern>
   </defs>
   <rect x="0" y="0" width="${w}" height="${h}" fill="${baseFill}" />
+  ${radialLayers}
   <rect x="0" y="0" width="${w}" height="${h}" fill="url(#${PATTERN_ID})" opacity="${p}" shape-rendering="optimizeSpeed" />
   ${echoRect}
 </svg>`;

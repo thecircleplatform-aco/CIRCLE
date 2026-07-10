@@ -71,6 +71,7 @@ export type AccountCenterSnapshot = {
     avatarUrl: string | null;
     bio: string;
     gender: UserGender;
+    age?: number | null;
     profileBannerUrl?: string | null;
     profileAccent?: string | null;
     profileLocation?: string;
@@ -166,6 +167,7 @@ export type UpdateAccountProfileBody = {
   bio: string;
   avatarUrl?: string | null;
   gender?: UserGender;
+  age?: number | null;
   profileBannerUrl?: string | null;
   profileAccent?: string | null;
   profileLocation?: string;
@@ -181,7 +183,7 @@ export type UpdateAccountProfileBody = {
 export async function updateAccountProfile(
   userId: string,
   body: UpdateAccountProfileBody
-): Promise<UpdateAccountProfileBody & { avatarUrl: string | null; gender: UserGender }> {
+): Promise<UpdateAccountProfileBody & { avatarUrl: string | null; gender: UserGender; age: number | null }> {
   const api = circleApiBaseUrl();
   const res = await fetch(`${api}/api/auth/account-center/profile`, {
     method: 'PUT',
@@ -198,6 +200,7 @@ export async function updateAccountProfile(
     bio: String(data.bio ?? body.bio ?? ''),
     avatarUrl: data.avatarUrl != null ? String(data.avatarUrl) : null,
     gender: normalizeUserGender(data.gender ?? body.gender),
+    age: data.age != null ? Number(data.age) : body.age ?? null,
     profileBannerUrl: data.profileBannerUrl != null ? String(data.profileBannerUrl) : body.profileBannerUrl ?? null,
     profileAccent: data.profileAccent != null ? String(data.profileAccent) : body.profileAccent ?? null,
     profileLocation: String(data.profileLocation ?? body.profileLocation ?? ''),

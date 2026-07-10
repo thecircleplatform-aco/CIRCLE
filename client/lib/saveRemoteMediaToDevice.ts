@@ -67,8 +67,11 @@ function sameOriginAsCircleApi(url: string): boolean {
  */
 export async function saveRemoteMediaItemsToDevice(
   items: Array<{ url: string; messageId: string; kind: SaveRemoteMediaKind }>,
-  authUserId?: string | null
+  authUserId?: string | null,
+  options?: { mirrorToGallery?: boolean }
 ): Promise<{ saved: number; failed: number }> {
+  /** When false, media is saved only to the app's `circle/` files folder (Downloads-style). */
+  const mirrorToGallery = options?.mirrorToGallery !== false;
   let saved = 0;
   let failed = 0;
 
@@ -125,10 +128,12 @@ export async function saveRemoteMediaItemsToDevice(
   }
 
   let MediaLibrary: typeof import('expo-media-library') | null = null;
-  try {
-    MediaLibrary = await import('expo-media-library');
-  } catch {
-    MediaLibrary = null;
+  if (mirrorToGallery) {
+    try {
+      MediaLibrary = await import('expo-media-library');
+    } catch {
+      MediaLibrary = null;
+    }
   }
 
   let galleryAllowed = false;

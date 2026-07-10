@@ -7,12 +7,24 @@ const DEFAULT_PUBLIC_API = 'https://cool-cherry-4806.fly.dev';
 /** Local API port when `client/.env` omits a port (this repo uses 3009 for mobile dev). */
 const DEFAULT_DEV_API_PORT = 3009;
 
+/** Common local Circle API ports (server default 3004; this repo often uses 3009). */
+const LOCAL_API_PORT_CANDIDATES = [3004, DEFAULT_DEV_API_PORT] as const;
+
+function isProductionApiHost(hostname: string): boolean {
+  const h = hostname.trim().toLowerCase();
+  if (!h) return false;
+  if (h === 'localhost' || h === '127.0.0.1') return false;
+  return /\.fly\.dev$/i.test(h) || /thecircleplatform\.org$/i.test(h);
+}
+
 function devCircleApiPort(): number {
   for (const raw of [process.env.EXPO_PUBLIC_CIRCLE_API_URL, process.env.EXPO_PUBLIC_SOCKET_URL]) {
     const v = raw?.trim();
     if (!v) continue;
     try {
       const u = new URL(v);
+      // Bundled desktop bakes in fly.dev — do not treat https default port as local API port.
+      if (isProductionApiHost(u.hostname)) continue;
       if (u.port) return Number(u.port);
       return u.protocol === 'https:' ? 443 : 80;
     } catch {
@@ -25,6 +37,31 @@ function devCircleApiPort(): number {
 function devLocalApiUrl(host: string): string {
   const h = host.trim() || '127.0.0.1';
   return `http://${h}:${devCircleApiPort()}`;
+}
+
+/** Native WebView2 virtual hosts — always use same-machine API, never baked Fly URL. */
+function isNativeDesktopVirtualHost(host: string): boolean {
+  const h = host.trim().toLowerCase();
+  return (
+    h === 'circle.local' ||
+    h === 'circle-admin.local' ||
+    h === 'circle-admin-secure.local'
+  );
+}
+
+function nativeDesktopLocalApiUrl(): string {
+  const explicitApiUrl = process.env.EXPO_PUBLIC_CIRCLE_API_URL?.trim();
+  if (explicitApiUrl) {
+    try {
+      const u = new URL(explicitApiUrl);
+      if (!isProductionApiHost(u.hostname)) {
+        return explicitApiUrl.replace(/\/+$/, '');
+      }
+    } catch {
+      /* fall through */
+    }
+  }
+  return devLocalApiUrl('127.0.0.1');
 }
 
 function isPrivateLanHost(host: string): boolean {
@@ -88,10 +125,21 @@ function devPackagerHostname(): string | null {
 export function circleApiBaseUrl() {
   if (Platform.OS === 'web' && typeof window !== 'undefined') {
     const host = String(window.location.hostname || '').toLowerCase();
+    if (isNativeDesktopVirtualHost(host)) {
+      return nativeDesktopLocalApiUrl();
+    }
     if (host === 'localhost' || host === '127.0.0.1') {
       const raw = process.env.EXPO_PUBLIC_FORCE_LOCAL_API?.trim().toLowerCase();
       // During localhost web dev, default to local API unless explicitly turned off.
       if (raw !== '0' && raw !== 'false' && raw !== 'no') {
+        const explicitApiUrl = process.env.EXPO_PUBLIC_CIRCLE_API_URL?.trim();
+        if (explicitApiUrl) {
+          return normalizeWebApiBase(explicitApiUrl, { fromExplicitUserEnv: true });
+        }
+        const explicitSocketUrl = process.env.EXPO_PUBLIC_SOCKET_URL?.trim();
+        if (explicitSocketUrl) {
+          return normalizeWebApiBase(explicitSocketUrl, { fromExplicitUserEnv: true });
+        }
         return devLocalApiUrl('localhost');
       }
     }
@@ -245,7 +293,34 @@ export function circleApiUrlLooksLocalDev(): boolean {
  * Release builds must never show that copy — LAN or custom API hosts are common outside `__DEV__`.
  */
 export function showCircleApiDevHintsInUi(): boolean {
+  if (Platform.OS === 'web' && typeof window !== 'undefined') {
+    const host = String(window.location.hostname || '').toLowerCase();
+    if (isNativeDesktopVirtualHost(host)) {
+      return circleApiUrlLooksLocalDev();
+    }
+  }
   return typeof __DEV__ !== 'undefined' && __DEV__ && circleApiUrlLooksLocalDev();
+}
+
+/** True when running inside the native desktop WebView2 shell. */
+export function isCircleDesktopWeb(): boolean {
+  return (
+    Platform.OS === 'web' &&
+    typeof window !== 'undefined' &&
+    String(window.location.hostname || '').toLowerCase() === 'circle.local'
+  );
+}
+
+/** Circle Admin desktop shells (CircleAdmin.exe / CircleAdminSecure.exe). */
+export function isAdminDesktopWeb(): boolean {
+  if (Platform.OS !== 'web' || typeof window === 'undefined') return false;
+  const h = String(window.location.hostname || '').toLowerCase();
+  return h === 'circle-admin.local' || h === 'circle-admin-secure.local';
+}
+
+/** Any native WebView2 virtual host (consumer or admin). */
+export function isNativeDesktopWeb(): boolean {
+  return isCircleDesktopWeb() || isAdminDesktopWeb();
 }
 
 /**
@@ -256,26 +331,30 @@ export function localCircleApiFallbackCandidates(currentBase?: string): string[]
   const out = new Set<string>();
   const current = String(currentBase || '').trim();
 
-  const port = devCircleApiPort();
+  const ports = new Set<number>(LOCAL_API_PORT_CANDIDATES);
+  ports.add(devCircleApiPort());
+
   if (typeof __DEV__ !== 'undefined' && __DEV__) {
     const host = devPackagerHostname();
     if (host && host !== 'localhost' && host !== '127.0.0.1') {
-      out.add(`http://${host}:${port}`);
+      for (const port of ports) out.add(`http://${host}:${port}`);
     }
   }
 
-  out.add(`http://localhost:${port}`);
-  out.add(`http://127.0.0.1:${port}`);
-  if (Platform.OS === 'android') {
-    out.add(`http://10.0.2.2:${port}`);
-    const androidHost = androidDevApiHost();
-    if (androidHost !== '10.0.2.2' && androidHost !== '127.0.0.1') {
-      out.add(`http://${androidHost}:${port}`);
+  for (const port of ports) {
+    out.add(`http://localhost:${port}`);
+    out.add(`http://127.0.0.1:${port}`);
+    if (Platform.OS === 'android') {
+      out.add(`http://10.0.2.2:${port}`);
+      const androidHost = androidDevApiHost();
+      if (androidHost !== '10.0.2.2' && androidHost !== '127.0.0.1') {
+        out.add(`http://${androidHost}:${port}`);
+      }
     }
-  }
-  if (Platform.OS === 'ios') {
-    const iosHost = iosDevApiHost();
-    if (iosHost !== 'localhost') out.add(`http://${iosHost}:${port}`);
+    if (Platform.OS === 'ios') {
+      const iosHost = iosDevApiHost();
+      if (iosHost !== 'localhost') out.add(`http://${iosHost}:${port}`);
+    }
   }
 
   if (current) out.delete(current);

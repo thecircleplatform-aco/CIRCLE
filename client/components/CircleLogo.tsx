@@ -12,7 +12,7 @@ type Props = {
 };
 
 /**
- * App logo from `logos and default stickers/logo.svg` (hollow ring, brand blue by default).
+ * App logo from repo `brand/logo.svg` (hollow ring, brand blue by default).
  */
 export default function CircleLogo({ size = 40, stroke = '#229ED9' }: Props) {
   const uid = useId();

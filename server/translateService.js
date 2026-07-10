@@ -84,7 +84,8 @@ function plainTextTranslationFallback(raw) {
   return s.trim();
 }
 
-async function translateText({ text, targetLang }) {
+/** DeepSeek-only path (fallback / force quality). */
+async function translateTextDeepSeekOnly({ text, targetLang }) {
   const ds = getServerEnv().deepseek;
   const key = sanitizeDeepSeekApiKey(ds.apiKey);
   const model = ds.translateModel;
@@ -149,6 +150,17 @@ async function translateText({ text, targetLang }) {
     throw err;
   }
   return { translatedText: translated, detectedSourceLanguage };
+}
+
+/** Local NLLB first (via aiRouter), then DeepSeek fallback. */
+async function translateText({ text, targetLang, forceDeepSeek = false, autoBulk = false }) {
+  const aiRouter = require('./aiRouter');
+  const out = await aiRouter.translate({ text, targetLang, forceDeepSeek, autoBulk });
+  return {
+    translatedText: out.translatedText,
+    detectedSourceLanguage: out.detectedSourceLanguage ?? null,
+    provider: out.provider,
+  };
 }
 
 /** Last resort: ask for raw translation only (no JSON). */
@@ -258,4 +270,4 @@ async function deepSeekCall({ key, model, systemPrompt, userPrompt, withJsonResp
   }
 }
 
-module.exports = { translateText };
+module.exports = { translateText, translateTextDeepSeekOnly };

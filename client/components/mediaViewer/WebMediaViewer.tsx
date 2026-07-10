@@ -34,7 +34,8 @@ import {
 } from 'lucide-react-native';
 
 import ImageCanvasEditor, { type ImageCanvasEdits } from '../drops/ImageCanvasEditor';
-import { CHAT_QUICK_REACTION_EMOJIS } from '../../lib/chatQuickReactionEmojis';
+import { AnimatedReactionEmoji } from '../chat/AnimatedReactionEmoji';
+import { CHAT_REACTION_PACK } from '../../lib/chatReactionPack';
 import { sanitizePublicMediaUrl } from '../../lib/sanitizeMediaUrl';
 import { formatWebViewerTopTime } from './formatViewerTime';
 import type { MediaViewerProps, WebGalleryItem } from './types';
@@ -731,13 +732,23 @@ export function WebMediaViewer(props: MediaViewerProps) {
             pointerEvents="box-none"
           >
             <Text style={styles.reactionTitle}>React</Text>
-            <View style={styles.reactionRow}>
-              {CHAT_QUICK_REACTION_EMOJIS.map((e) => (
-                <Pressable key={e} onPress={() => pickReaction(e)} style={styles.emojiHit}>
-                  <Text style={styles.emoji}>{e}</Text>
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={styles.reactionRow}
+            >
+              {CHAT_REACTION_PACK.map((reaction) => (
+                <Pressable
+                  key={reaction.id}
+                  onPress={() => pickReaction(reaction.emoji)}
+                  style={styles.emojiHit}
+                  accessibilityRole="button"
+                  accessibilityLabel={`React with ${reaction.label}`}
+                >
+                  <AnimatedReactionEmoji reaction={reaction} size={36} />
                 </Pressable>
               ))}
-            </View>
+            </ScrollView>
           </View>
         ) : null}
       </View>

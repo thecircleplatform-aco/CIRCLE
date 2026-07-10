@@ -19,3 +19,7 @@ export function parseQrChallengeId(raw: string): string | null {
   }
   return null;
 }
+
+export function buildQrLoginPayload(challengeId: string): string {
+  return `circle://qr-login?c=${encodeURIComponent(challengeId)}`;
+}

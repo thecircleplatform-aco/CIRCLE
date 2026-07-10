@@ -1,6 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Platform } from 'react-native';
 
+function isDesktopBundledShell(): boolean {
+  if (Platform.OS !== 'web' || typeof window === 'undefined') return false;
+  return String(window.location.hostname || '').toLowerCase() === 'circle.local';
+}
+
+function readBrowserOnline(): boolean {
+  if (Platform.OS !== 'web' || typeof navigator === 'undefined') return true;
+  if (isDesktopBundledShell()) return true;
+  return navigator.onLine;
+}
+
 import type { SplashState } from '../components/web/splash/SplashSystem';
 import { devFastWebBoot, fastWebBoot } from '../lib/devFastBoot';
 import {
@@ -20,9 +31,7 @@ type Options = {
  */
 export function useWebBootExperience({ isReady, isAuthenticated, initSplashState = 'cold' }: Options) {
   const [splashState, setSplashState] = useState<SplashState>(initSplashState);
-  const [online, setOnline] = useState(() =>
-    Platform.OS === 'web' && typeof navigator !== 'undefined' ? navigator.onLine : true
-  );
+  const [online, setOnline] = useState(readBrowserOnline);
   const [updateSnap, setUpdateSnap] = useState<UpdateSnapshot>(() =>
     Platform.OS === 'web' ? getWebUpdateSnapshot() : { phase: 'idle', message: '', progress: 0, canReload: false }
   );
@@ -39,6 +48,7 @@ export function useWebBootExperience({ isReady, isAuthenticated, initSplashState
       }, 1200);
     };
     const onOffline = () => {
+      if (isDesktopBundledShell()) return;
       setOnline(false);
       setSplashState('offline');
     };

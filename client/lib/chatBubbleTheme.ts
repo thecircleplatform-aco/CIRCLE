@@ -1,86 +1,102 @@
 import type { ShellTheme } from './shellTheme';
+import { getStudioPreviewOverlay, isStudioPreview } from './studioPreviewRuntime';
 
 /**
- * Chat bubble look: Telegram-like proportions; outgoing uses a light brand-blue tint.
- * Prefer `chatBubbleFromTheme(theme)` in UI; static `CHAT_BUBBLE` remains for legacy call sites.
+ * Chat bubble layout + fallback palette (colors come from shellTheme via chatBubbleFromTheme).
  */
 export const CHAT_BUBBLE = {
-  /** Cap width so short messages hug text; long messages still wrap comfortably. */
-  maxWidthRatio: 0.78,
-  maxWidthCap: 560,
-  /** Minimum space left for `maxWidth` vs full window (both sides combined in practice). */
-  minGutter: 16,
-  /** Mobile-first premium spacing */
-  padH: 14,
-  padV: 9,
-  radius: 23,
-  incomingBg: '#FAFBFC',
+  maxWidthRatio: 0.72,
+  maxWidthCap: 480,
+  minGutter: 12,
+  padH: 8,
+  padV: 6,
+  radius: 15,
+  incomingBg: '#ffffff',
   incomingBorder: 'transparent',
-  /** Vivid Circle blue — readable on soft wallpaper gradient */
-  outgoingBg: '#94D6F5',
-  outgoingBorder: 'rgba(34, 158, 217, 0.34)',
-  /** Default / incoming body text */
-  text: '#0F172A',
-  textIncoming: '#0F172A',
-  textOutgoing: '#0F172A',
-  metaIncoming: '#94A3B8',
-  metaOutgoing: '#0369A1',
-  /** Inline @mentions inside message body (link-like) */
-  mentionLinkIncoming: '#2563EB',
-  mentionLinkOutgoing: '#0369A1',
-  /** Read receipts on outgoing voice/meta — same family as `metaOutgoing`, not accent cyan */
-  readTickBlue: '#0284C7',
-  /** Media cap height before subtracting vertical padding */
+  outgoingBg: '#d4edfa',
+  outgoingBorder: 'transparent',
+  text: '#0f172a',
+  textIncoming: '#0f172a',
+  textOutgoing: '#0f172a',
+  metaIncoming: '#94a3b8',
+  metaOutgoing: '#0369a1',
+  mentionLinkIncoming: '#2563eb',
+  mentionLinkOutgoing: '#0369a1',
   mediaCapH: 320,
 } as const;
 
 export type ChatBubbleTokens = typeof CHAT_BUBBLE;
 
 /**
- * 100% opaque chat bubble fills (thread + main chat). Never use translucent rgba here.
+ * Opaque chat bubble fills for callers that only have a light/dark mode (no full ShellTheme).
  */
 export const CHAT_BUBBLE_OPAQUE = {
   light: {
-    incomingBg: '#FAFBFC',
-    outgoingBg: '#94D6F5',
-    incomingText: '#0F172A',
-    outgoingText: '#0F172A',
-    metaIn: '#94A3B8',
-    metaOut: '#0369A1',
+    incomingBg: CHAT_BUBBLE.incomingBg,
+    outgoingBg: CHAT_BUBBLE.outgoingBg,
+    incomingText: CHAT_BUBBLE.textIncoming,
+    outgoingText: CHAT_BUBBLE.textOutgoing,
+    metaIn: CHAT_BUBBLE.metaIncoming,
+    metaOut: CHAT_BUBBLE.metaOutgoing,
+    incomingBorder: CHAT_BUBBLE.incomingBorder,
+    outgoingBorder: CHAT_BUBBLE.outgoingBorder,
   },
   dark: {
-    incomingBg: '#1A2332',
-    outgoingBg: '#2A6289',
-    incomingText: '#F8FAFC',
-    outgoingText: '#F8FAFC',
-    metaIn: '#94A3B8',
-    metaOut: '#93D4F5',
+    incomingBg: '#1a2332',
+    outgoingBg: '#2a6289',
+    incomingText: '#f8fafc',
+    outgoingText: '#f8fafc',
+    metaIn: '#94969e',
+    metaOut: '#93d4f5',
+    incomingBorder: 'transparent',
+    outgoingBorder: 'transparent',
   },
 } as const;
 
-export type OpaqueBubblePalette = (typeof CHAT_BUBBLE_OPAQUE)['light'];
+export type OpaqueBubblePalette = (typeof CHAT_BUBBLE_OPAQUE)['light'] & {
+  incomingBorder?: string;
+  outgoingBorder?: string;
+};
 
 export function opaqueBubblePalette(mode: 'light' | 'dark'): OpaqueBubblePalette {
   return CHAT_BUBBLE_OPAQUE[mode];
 }
 
-/** Default app chat bubbles — same opaque palette as thread replies. */
+/** App chat bubbles — shell theme is the single source of truth for colors. */
 export function chatBubbleFromTheme(theme: ShellTheme): ChatBubbleTokens {
-  const palette = opaqueBubblePalette(theme.mode === 'dark' ? 'dark' : 'light');
+  let incomingBg = theme.chatIncomingBg;
+  let outgoingBg = theme.chatOutgoingBg;
+  let radius = CHAT_BUBBLE.radius;
+
+  if (isStudioPreview()) {
+    const chatBubble = getStudioPreviewOverlay()?.components?.['chats/ChatBubble'];
+    const styles = chatBubble?.styles;
+    if (typeof styles?.incomingBg === 'string' && styles.incomingBg) incomingBg = styles.incomingBg;
+    else if (typeof styles?.background === 'string' && styles.background) incomingBg = styles.background;
+    if (typeof styles?.outgoingBg === 'string' && styles.outgoingBg) outgoingBg = styles.outgoingBg;
+    else if (typeof styles?.background === 'string' && styles.background && !styles?.outgoingBg) {
+      outgoingBg = styles.background;
+    }
+    if (styles?.borderRadius != null) {
+      const n = Number(styles.borderRadius);
+      if (!Number.isNaN(n)) radius = n;
+    }
+  }
+
   return {
     ...CHAT_BUBBLE,
-    incomingBg: palette.incomingBg,
-    incomingBorder: 'transparent',
-    outgoingBg: palette.outgoingBg,
-    outgoingBorder: theme.mode === 'light' ? 'rgba(34, 158, 217, 0.34)' : 'transparent',
-    text: palette.incomingText,
-    textIncoming: palette.incomingText,
-    textOutgoing: palette.outgoingText,
-    metaIncoming: palette.metaIn,
-    metaOutgoing: palette.metaOut,
+    radius,
+    incomingBg,
+    incomingBorder: theme.chatIncomingBorder,
+    outgoingBg,
+    outgoingBorder: theme.chatOutgoingBorder,
+    text: theme.chatBubbleText,
+    textIncoming: theme.chatBubbleText,
+    textOutgoing: theme.chatBubbleTextOutgoing,
+    metaIncoming: theme.chatMetaIncoming,
+    metaOutgoing: theme.chatMetaOutgoing,
     mentionLinkIncoming: theme.chatMentionIncoming,
     mentionLinkOutgoing: theme.chatMentionOutgoing,
-    readTickBlue: palette.metaOut,
   };
 }
 
@@ -112,7 +128,7 @@ export function isOutgoingChatMessage(
 export function formatBubbleTime(d: Date): string {
   const h24 = d.getHours();
   const m = d.getMinutes().toString().padStart(2, '0');
-  const suf = h24 >= 12 ? 'pm' : 'am';
+  const suf = h24 >= 12 ? 'PM' : 'AM';
   const h12 = h24 % 12 || 12;
   return `${h12}:${m} ${suf}`;
 }

@@ -1,124 +1,258 @@
-export type MartDeptId = 'all' | 'flash' | 'gadgets' | 'fashion' | 'home' | 'spaces';
+export type MartListingType =
+  | 'apps'
+  | 'digital'
+  | 'physical'
+  | 'freelance'
+  | 'skills'
+  | 'services'
+  | 'games'
+  | 'tools'
+  | 'assets'
+  | 'templates'
+  | 'other';
 
-export type MartDeal = {
+export type MartDeptId = 'all' | MartListingType;
+
+export type MartListingStatus = 'pending' | 'approved' | 'rejected';
+
+/** Marketplace listing — apps, freelance, skills, digital & physical (no Circle shipping). */
+export type MartListing = {
   id: string;
-  category: Exclude<MartDeptId, 'all' | 'spaces'>;
+  type: MartListingType;
   title: string;
+  description: string;
   image: string;
-  price: number;
+  images?: string[];
+  price?: number;
   compareAt?: number;
-  rating: number;
-  reviewCount: number;
+  builderUserId: string;
+  builderName?: string;
+  builderAvatarUrl?: string | null;
+  circleId?: string;
+  circleTitle?: string;
+  tags?: string[];
+  externalLink?: string;
+  deliveryNote?: string;
+  status?: MartListingStatus;
+  isFeatured?: boolean;
+  viewCount?: number;
+  rating?: number;
+  reviewCount?: number;
   badge?: string;
 };
 
-/** Curated mock shelf — Daraz-like density; deals are demo-only (no checkout). */
-export const MART_MOCK_DEALS: MartDeal[] = [
+export type MartSellerQuota = {
+  used: number;
+  limit: number | null;
+  unlimited: boolean;
+  canCreateMore: boolean;
+  upgradeRequired: boolean;
+  upgradeFeatureId: string;
+  upgradePriceUsd: number;
+  upgradeLabel: string;
+};
+
+export type MartSellerAccount = {
+  userId: string;
+  connectStatus: string;
+  cardLast4?: string | null;
+  cardBrand?: string | null;
+  payoutsEnabled: boolean;
+  onboardingUrl?: string | null;
+};
+
+/** @deprecated */
+export type MartDeal = MartListing & { category: MartListingType; compareAt?: number };
+
+export const MART_FREE_LISTING_LIMIT = 5;
+
+export const MART_DEPT_ORDER: MartDeptId[] = [
+  'all',
+  'apps',
+  'digital',
+  'physical',
+  'freelance',
+  'skills',
+  'services',
+  'games',
+  'tools',
+  'assets',
+  'templates',
+  'other',
+];
+
+export const MART_CREATOR_LISTINGS: MartListing[] = [
   {
-    id: 'deal-flash-1',
-    category: 'flash',
-    title: 'Wireless earbuds ANC — midnight case',
-    image: 'https://picsum.photos/seed/cm-earbuds/720/720',
-    price: 42.9,
-    compareAt: 79.99,
-    rating: 4.8,
-    reviewCount: 9213,
-    badge: '-46%',
+    id: 'listing-app-1',
+    type: 'apps',
+    title: 'Habit Stack — daily goals mini-app',
+    description:
+      'Progressive web app for circle accountability. Install link + source included. Built for fitness circles.',
+    image: 'https://picsum.photos/seed/cm-app/720/720',
+    images: [
+      'https://picsum.photos/seed/cm-app/720/720',
+      'https://picsum.photos/seed/cm-app2/720/720',
+    ],
+    price: 14.99,
+    compareAt: 24.99,
+    builderUserId: 'demo-builder-1',
+    builderName: 'Nova',
+    circleTitle: 'Indie Builders',
+    tags: ['pwa', 'productivity'],
+    deliveryNote: 'Instant download link after purchase.',
+    status: 'approved',
+    badge: 'Best seller',
   },
   {
-    id: 'deal-gadget-1',
-    category: 'gadgets',
-    title: 'Ultra-slim power bank 20,000mAh PD',
-    image: 'https://picsum.photos/seed/cm-powerbank/720/720',
-    price: 36.5,
-    compareAt: 54.0,
-    rating: 4.6,
-    reviewCount: 4421,
-    badge: 'Hot',
+    id: 'listing-freelance-1',
+    type: 'freelance',
+    title: 'Logo + banner pack for your circle',
+    description: '3 concepts, 2 revision rounds, delivered in 48h. Portfolio in profile.',
+    image: 'https://picsum.photos/seed/cm-freelance/720/720',
+    price: 85,
+    builderUserId: 'demo-builder-2',
+    builderName: 'Harbor Design',
+    tags: ['design', 'branding'],
+    deliveryNote: 'Digital files via DM — no shipping.',
+    status: 'approved',
   },
   {
-    id: 'deal-fashion-1',
-    category: 'fashion',
-    title: 'Minimal canvas sneakers — unisex',
-    image: 'https://picsum.photos/seed/cm-sneaker/720/720',
-    price: 28.0,
-    compareAt: 41.0,
-    rating: 4.4,
-    reviewCount: 883,
+    id: 'listing-skills-1',
+    type: 'skills',
+    title: '1:1 React Native coaching (60 min)',
+    description: 'Screen share session — debugging, architecture, or Expo help for your side project.',
+    image: 'https://picsum.photos/seed/cm-coach/720/720',
+    price: 45,
+    builderUserId: 'demo-builder-3',
+    builderName: 'Lumen',
+    tags: ['mentoring', 'mobile'],
+    status: 'approved',
+    badge: 'Top rated',
   },
   {
-    id: 'deal-home-1',
-    category: 'home',
-    title: 'Smart LED desk lamp — warm & cool',
-    image: 'https://picsum.photos/seed/cm-lamp/720/720',
-    price: 59.0,
-    compareAt: 89.0,
-    rating: 4.7,
-    reviewCount: 1204,
-    badge: 'Sale',
+    id: 'listing-digital-1',
+    type: 'digital',
+    title: 'Synthwave sample pack — 120 loops',
+    description: 'Royalty-free WAV + stems for circle creators and streamers.',
+    image: 'https://picsum.photos/seed/cm-samples/720/720',
+    price: 19,
+    compareAt: 29,
+    builderUserId: 'demo-builder-4',
+    builderName: 'Echo',
+    circleTitle: 'Music Lab',
+    tags: ['audio', 'royalty-free'],
+    status: 'approved',
   },
   {
-    id: 'deal-flash-2',
-    category: 'flash',
-    title: 'Fitness band — AMOLED, 14-day battery',
-    image: 'https://picsum.photos/seed/cm-band/720/720',
-    price: 49.99,
-    compareAt: 119.0,
-    rating: 4.5,
-    reviewCount: 6677,
-    badge: '-58%',
+    id: 'listing-physical-1',
+    type: 'physical',
+    title: 'Handmade ceramic mug — circle edition',
+    description: 'Limited run for Local Makers circle. Pickup at meetups only — seller ships locally if arranged.',
+    image: 'https://picsum.photos/seed/cm-mug/720/720',
+    price: 32,
+    builderUserId: 'demo-builder-5',
+    builderName: 'Urban Clay',
+    tags: ['handmade', 'local'],
+    deliveryNote: 'Circle does not deliver — coordinate pickup or local shipping with seller.',
+    status: 'approved',
   },
   {
-    id: 'deal-gadget-2',
-    category: 'gadgets',
-    title: 'Mechanical keyboard — tactile, RGB',
-    image: 'https://picsum.photos/seed/cm-keyboard/720/720',
-    price: 74.0,
-    compareAt: 110.0,
-    rating: 4.9,
-    reviewCount: 356,
+    id: 'listing-services-1',
+    type: 'services',
+    title: 'Community moderation setup',
+    description: 'Rules doc, mod playbook, and 30-day escalation template for new circles.',
+    image: 'https://picsum.photos/seed/cm-mod/720/720',
+    price: 120,
+    builderUserId: 'demo-builder-6',
+    builderName: 'Signal Ops',
+    tags: ['moderation', 'consulting'],
+    status: 'approved',
   },
   {
-    id: 'deal-fashion-2',
-    category: 'fashion',
-    title: 'Merino crew sweater — winter core',
-    image: 'https://picsum.photos/seed/cm-sweater/720/720',
-    price: 45.0,
-    compareAt: 68.0,
-    rating: 4.3,
-    reviewCount: 2156,
-  },
-  {
-    id: 'deal-home-2',
-    category: 'home',
-    title: 'Ceramic cookware set — 8 pieces',
-    image: 'https://picsum.photos/seed/cm-cookware/720/720',
-    price: 129.0,
-    compareAt: 199.0,
-    rating: 4.6,
-    reviewCount: 501,
-    badge: '-35%',
+    id: 'listing-game-1',
+    type: 'games',
+    title: 'Pixel Quest — co-op dungeon crawler',
+    description: 'Browser mini-game built for the Music circle game jam.',
+    image: 'https://picsum.photos/seed/cm-game/720/720',
+    price: 0,
+    builderUserId: 'demo-builder-7',
+    builderName: 'Patch Games',
+    tags: ['web', 'multiplayer'],
+    badge: 'Free',
+    status: 'approved',
   },
 ];
 
-export function martDealMatchesSearch(deal: MartDeal, q: string): boolean {
+export const MART_MOCK_DEALS: MartDeal[] = MART_CREATOR_LISTINGS.map((l) => ({
+  ...l,
+  category: l.type,
+  rating: l.rating ?? 4.6,
+  reviewCount: l.reviewCount ?? 128,
+}));
+
+export function martListingMatchesSearch(listing: MartListing, q: string): boolean {
   if (!q.trim()) return true;
   const s = q.trim().toLowerCase();
-  return deal.title.toLowerCase().includes(s);
+  const hay = [
+    listing.title,
+    listing.description,
+    listing.builderName ?? '',
+    listing.circleTitle ?? '',
+    listing.type,
+    ...(listing.tags ?? []),
+  ]
+    .join(' ')
+    .toLowerCase();
+  return hay.includes(s);
 }
 
-export function bucksFromCircleId(circleId: string): { price: number; compareAt: number } {
-  let h = 0;
-  for (let i = 0; i < circleId.length; i++) h = (h * 31 + circleId.charCodeAt(i)) >>> 0;
-  const price = 18 + (h % 220) + ((h >> 3) % 90) / 100;
-  const bump = 12 + (h % 80);
-  return { price: Math.round(price * 100) / 100, compareAt: Math.round((price + bump) * 100) / 100 };
+export const martDealMatchesSearch = martListingMatchesSearch;
+
+export function listingToDealTile(listing: MartListing): MartDeal {
+  return {
+    ...listing,
+    category: listing.type,
+    rating: listing.rating ?? 4.5,
+    reviewCount: listing.reviewCount ?? 42,
+  };
 }
 
-export function ratingFromCircleId(circleId: string): { rating: number; reviews: number } {
-  let h = 0;
-  for (let i = 0; i < circleId.length; i++) h = (h * 37 + circleId.charCodeAt(i)) >>> 0;
-  const rating = Math.round((4.1 + (h % 80) / 100) * 10) / 10;
-  const reviews = 40 + (h % 9600);
-  return { rating, reviews };
+export function apiListingToMartListing(raw: Record<string, unknown>): MartListing {
+  const typeRaw = String(raw.type ?? 'other').toLowerCase();
+  const type = (MART_DEPT_ORDER.includes(typeRaw as MartDeptId) && typeRaw !== 'all'
+    ? typeRaw
+    : 'other') as MartListingType;
+  const priceRaw = raw.price;
+  const price = priceRaw == null || priceRaw === '' ? undefined : Number(priceRaw);
+  const compareRaw = raw.compareAt;
+  const compareAt = compareRaw == null || compareRaw === '' ? undefined : Number(compareRaw);
+  const imagesRaw = raw.images;
+  const images = Array.isArray(imagesRaw) ? imagesRaw.map((u) => String(u)) : [];
+  const primary = String(raw.mediaUrl ?? raw.image ?? images[0] ?? '');
+  return {
+    id: String(raw.id ?? ''),
+    type,
+    title: String(raw.title ?? 'Listing'),
+    description: String(raw.description ?? ''),
+    image: primary,
+    images: images.length ? images : primary ? [primary] : [],
+    price: Number.isFinite(price) ? price : undefined,
+    compareAt: Number.isFinite(compareAt) ? compareAt : undefined,
+    builderUserId: String(raw.builderUserId ?? ''),
+    builderName: raw.builderName != null ? String(raw.builderName) : undefined,
+    builderAvatarUrl: raw.builderAvatarUrl != null ? String(raw.builderAvatarUrl) : null,
+    circleId: raw.circleId != null ? String(raw.circleId) : undefined,
+    circleTitle: raw.circleTitle != null ? String(raw.circleTitle) : undefined,
+    tags: Array.isArray(raw.tags) ? raw.tags.map((t) => String(t)) : [],
+    externalLink: raw.externalLink != null ? String(raw.externalLink) : undefined,
+    deliveryNote: raw.deliveryNote != null ? String(raw.deliveryNote) : undefined,
+    status: raw.status != null ? (String(raw.status) as MartListingStatus) : undefined,
+    isFeatured: Boolean(raw.isFeatured),
+    viewCount: Number(raw.viewCount ?? 0),
+  };
+}
+
+export function formatMartPrice(price?: number): string {
+  if (price == null || price === 0) return 'Free';
+  return `$${price.toFixed(2)}`;
 }

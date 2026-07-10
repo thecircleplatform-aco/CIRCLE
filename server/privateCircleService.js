@@ -297,6 +297,7 @@ async function listPrivateCirclesForUser(userId, { limit = 40 } = {}) {
             )::bigint AS last_activity_at
        FROM private_circles pc
        JOIN private_circle_members pcm ON pcm.private_circle_id = pc.id AND pcm.user_id = ?
+      WHERE pc.id <> 'circle-official-channel'
       ORDER BY last_activity_at DESC
       LIMIT ?`,
     [uid, lim]

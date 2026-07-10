@@ -1,25 +1,25 @@
 import { StatusBar } from 'expo-status-bar';
-import { ArrowLeft, ChevronDown, ChevronUp } from 'lucide-react-native';
+import { ChevronDown, ChevronUp } from 'lucide-react-native';
 import React, { useCallback, useState } from 'react';
 import { Linking, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import SettingsScreenShell from '../../components/settings/SettingsScreenShell';
 import { useAppUiLocale } from '../../contexts/AppUiLocaleContext';
-import { SETTINGS_SCREEN_SAFE_EDGES } from '../../lib/shellLayout';
+import { useShellTheme } from '../../contexts/ShellThemeContext';
 import { CIRCLE_FAQ_ITEMS } from '../../lib/circleFaqContent';
-import { settingsPageBackground } from '../../components/profile/youPageColors';
-import type { ShellTheme } from '../../lib/shellTheme';
+import { SCREEN_PAD_H } from '../../lib/shellLayout';
 
 type Props = {
   onBack: () => void;
-  theme: ShellTheme;
 };
 
 const MORE_URL = 'https://circle.app';
 
-export default function FaqScreen({ onBack, theme }: Props) {
+export default function FaqScreen({ onBack }: Props) {
   const { t } = useAppUiLocale();
-  const dark = theme.mode === 'dark';
+  const { theme, mode } = useShellTheme();
+  const insets = useSafeAreaInsets();
   const [open, setOpen] = useState<Record<string, boolean>>({});
 
   const toggle = useCallback((id: string) => {
@@ -27,63 +27,65 @@ export default function FaqScreen({ onBack, theme }: Props) {
   }, []);
 
   return (
-    <View style={[styles.root, { backgroundColor: settingsPageBackground(theme.mode) }]}>
-      <StatusBar style={dark ? 'light' : 'dark'} />
-      <SafeAreaView style={styles.safe} edges={SETTINGS_SCREEN_SAFE_EDGES}>
-        <View style={[styles.topBar, { backgroundColor: theme.surface, borderBottomColor: theme.border }]}>
-          <Pressable
-            style={({ pressed }) => [styles.iconBtn, pressed && { opacity: 0.7 }]}
-            onPress={onBack}
-            accessibilityRole="button"
-            accessibilityLabel="Back"
-          >
-            <ArrowLeft size={22} color={theme.icon} />
-          </Pressable>
-          <Text style={[styles.title, { color: theme.text }]} numberOfLines={1}>
-            {t('pref.faq')}
-          </Text>
-          <View style={styles.spacer} />
-        </View>
-
-        <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
+    <View style={styles.flex}>
+      <StatusBar style={mode === 'dark' ? 'light' : 'dark'} />
+      <SettingsScreenShell title={t('pref.faq')} onBack={onBack}>
+        <ScrollView
+          contentContainerStyle={[styles.scroll, { paddingBottom: Math.max(insets.bottom, 24) }]}
+          keyboardShouldPersistTaps="handled"
+          showsVerticalScrollIndicator={false}
+        >
           <Text style={[styles.intro, { color: theme.textMuted }]}>{t('pref.faqSub')}</Text>
 
-          {CIRCLE_FAQ_ITEMS.map((item, index) => {
-            const expanded = !!open[item.id];
-            const isLast = index === CIRCLE_FAQ_ITEMS.length - 1;
-            return (
-              <View
-                key={item.id}
-                style={[
-                  styles.block,
-                  {
-                    borderColor: theme.border,
-                    backgroundColor: theme.surface2,
-                    marginBottom: isLast ? 0 : 10,
-                  },
-                ]}
-              >
-                <Pressable
-                  onPress={() => toggle(item.id)}
-                  style={({ pressed }) => [styles.qRow, pressed && { opacity: 0.92 }]}
-                  accessibilityRole="button"
-                  accessibilityState={{ expanded }}
+          <View
+            style={[
+              styles.card,
+              {
+                backgroundColor: theme.settingsCardBg,
+                borderColor: theme.settingsCardBorder,
+              },
+            ]}
+          >
+            {CIRCLE_FAQ_ITEMS.map((item, index) => {
+              const expanded = !!open[item.id];
+              const isLast = index === CIRCLE_FAQ_ITEMS.length - 1;
+              return (
+                <View
+                  key={item.id}
+                  style={[
+                    !isLast && {
+                      borderBottomWidth: StyleSheet.hairlineWidth,
+                      borderBottomColor: theme.borderSubtle,
+                    },
+                  ]}
                 >
-                  <Text style={[styles.question, { color: theme.text }]}>{item.question}</Text>
+                  <Pressable
+                    onPress={() => toggle(item.id)}
+                    style={({ pressed }) => [styles.qRow, pressed && { opacity: 0.92 }]}
+                    accessibilityRole="button"
+                    accessibilityState={{ expanded }}
+                  >
+                    <Text style={[styles.question, { color: theme.text }]}>{item.question}</Text>
+                    {expanded ? (
+                      <ChevronUp size={20} color={theme.textMuted} strokeWidth={2.2} />
+                    ) : (
+                      <ChevronDown size={20} color={theme.textMuted} strokeWidth={2.2} />
+                    )}
+                  </Pressable>
                   {expanded ? (
-                    <ChevronUp size={20} color={theme.textMuted} strokeWidth={2.2} />
-                  ) : (
-                    <ChevronDown size={20} color={theme.textMuted} strokeWidth={2.2} />
-                  )}
-                </Pressable>
-                {expanded ? (
-                  <Text style={[styles.answer, { color: theme.textSecondary, borderTopColor: theme.borderSubtle }]}>
-                    {item.answer}
-                  </Text>
-                ) : null}
-              </View>
-            );
-          })}
+                    <Text
+                      style={[
+                        styles.answer,
+                        { color: theme.textSecondary, borderTopColor: theme.borderSubtle },
+                      ]}
+                    >
+                      {item.answer}
+                    </Text>
+                  ) : null}
+                </View>
+              );
+            })}
+          </View>
 
           <Pressable
             style={({ pressed }) => [styles.linkRow, pressed && { opacity: 0.85 }]}
@@ -94,28 +96,20 @@ export default function FaqScreen({ onBack, theme }: Props) {
             <Text style={[styles.linkText, { color: theme.accent }]}>circle.app</Text>
           </Pressable>
         </ScrollView>
-      </SafeAreaView>
+      </SettingsScreenShell>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  root: { flex: 1 },
-  safe: { flex: 1 },
-  topBar: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    paddingVertical: 8,
-    paddingHorizontal: 8,
+  flex: { flex: 1 },
+  scroll: {
+    paddingTop: 12,
+    paddingHorizontal: SCREEN_PAD_H,
   },
-  iconBtn: { padding: 10, borderRadius: 8 },
-  title: { flex: 1, textAlign: 'center', fontWeight: '800', fontSize: 17 },
-  spacer: { width: 42 },
-  scroll: { padding: 16, paddingBottom: 36 },
-  intro: { fontSize: 14, fontWeight: '600', lineHeight: 20, marginBottom: 16 },
-  block: {
-    borderRadius: 10,
+  intro: { fontSize: 14, fontWeight: '500', lineHeight: 20, marginBottom: 14 },
+  card: {
+    borderRadius: 16,
     borderWidth: StyleSheet.hairlineWidth,
     overflow: 'hidden',
   },
@@ -124,11 +118,11 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 12,
     paddingVertical: 14,
-    paddingHorizontal: 14,
+    paddingHorizontal: 16,
   },
-  question: { flex: 1, fontSize: 15, fontWeight: '700', lineHeight: 21 },
+  question: { flex: 1, fontSize: 15, fontWeight: '600', lineHeight: 21 },
   answer: {
-    paddingHorizontal: 14,
+    paddingHorizontal: 16,
     paddingBottom: 14,
     paddingTop: 10,
     fontSize: 14,
@@ -137,5 +131,5 @@ const styles = StyleSheet.create({
     borderTopWidth: StyleSheet.hairlineWidth,
   },
   linkRow: { marginTop: 20, paddingVertical: 8 },
-  linkText: { fontSize: 14, fontWeight: '800' },
+  linkText: { fontSize: 14, fontWeight: '700' },
 });

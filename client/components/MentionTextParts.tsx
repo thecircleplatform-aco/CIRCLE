@@ -15,7 +15,7 @@ type Props = {
   plainStyle?: StyleProp<TextStyle>;
   /** Fires with the full mention including `@`, e.g. `@Kalana_test`. */
   onMentionPress?: (mentionWithAt: string) => void;
-  /** Fires with `/eddie`, `/ghost`, or `/ghist` — use to prefill the composer. */
+  /** Fires with `/Rivenn`, `/ghost`, `/ghist`, or `#studio` commands — use to run or prefill. */
   onAgentCommandPress?: (command: string) => void;
   /** In-chat search: case-insensitive substring highlights inside segments. */
   highlightQuery?: string;

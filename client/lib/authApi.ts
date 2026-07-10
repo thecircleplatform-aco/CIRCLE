@@ -1,4 +1,5 @@
 import { apiErrorOrHttpFallback } from './apiUserFacingError';
+import { sessionHeaders } from './circleSession';
 import { circleApiBaseUrl, localCircleApiFallbackCandidates } from './circleApiEnv';
 
 async function readJsonObject(res: Response): Promise<Record<string, unknown>> {
@@ -27,23 +28,34 @@ function shouldRetryAcrossBases(msg: string): boolean {
   return msg === 'network_unreachable' || msg === 'invalid_server_response';
 }
 
+/** Production Fly may lag behind dev routes (QR login, etc.) — try local API next. */
+function shouldRetryHttpStatus(status: number): boolean {
+  return status === 404 || status === 501 || status === 502 || status === 503;
+}
+
 async function authFetchWithBaseFallback(path: string, init: RequestInit): Promise<Response> {
-  const primary = circleApiBaseUrl();
-  try {
-    return await authFetch(`${primary}${path}`, init);
-  } catch (e) {
-    const msg = e instanceof Error ? e.message : String(e);
-    if (!shouldRetryAcrossBases(msg)) throw e;
-    const fallbackBases = localCircleApiFallbackCandidates(primary);
-    for (const base of fallbackBases) {
-      try {
-        return await authFetch(`${base}${path}`, init);
-      } catch {
-        /* try next fallback */
-      }
+  const primary = circleApiBaseUrl().replace(/\/+$/, '');
+  const bases = [primary, ...localCircleApiFallbackCandidates(primary)];
+  const seen = new Set<string>();
+  let last: Response | null = null;
+
+  for (const base of bases) {
+    const normalized = base.replace(/\/+$/, '');
+    if (seen.has(normalized)) continue;
+    seen.add(normalized);
+    try {
+      const res = await authFetch(`${normalized}${path}`, init);
+      if (res.ok) return res;
+      last = res;
+      if (!shouldRetryHttpStatus(res.status)) return res;
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      if (!shouldRetryAcrossBases(msg)) throw e;
     }
-    throw e;
   }
+
+  if (last) return last;
+  throw new Error('network_unreachable');
 }
 
 export type RegisterBody = {
@@ -52,6 +64,7 @@ export type RegisterBody = {
   password: string;
   gender?: 'male' | 'female' | 'other';
   country?: string;
+  age?: number;
   mobileFingerprint?: string;
 };
 
@@ -136,19 +149,7 @@ export async function registerAccount(body: RegisterBody): Promise<AuthSuccess> 
   };
 }
 
-export async function redeemQrLogin(challengeId: string): Promise<AuthSuccess> {
-  const api = circleApiBaseUrl();
-  const res = await authFetch(`${api}/api/auth/qr-login/redeem`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ challengeId }),
-  });
-  const data = await readJsonObject(res);
-  if (!res.ok) {
-    throw new Error(
-      apiErrorOrHttpFallback(typeof data.error === 'string' ? data.error : undefined, `qr-redeem HTTP ${res.status}`)
-    );
-  }
+function authSuccessFromData(data: Record<string, unknown>): AuthSuccess {
   if (!data.accessToken || !data.refreshToken || !data.userId || !data.chatId) {
     throw new Error('Bad qr login response');
   }
@@ -177,12 +178,88 @@ export async function redeemQrLogin(challengeId: string): Promise<AuthSuccess> {
   };
 }
 
+export async function requestDesktopQrLoginPairing(): Promise<{ challengeId: string; expiresAt: number }> {
+  const res = await authFetchWithBaseFallback('/api/auth/qr-login/desktop/request', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: '{}',
+  });
+  const data = await readJsonObject(res);
+  if (!res.ok) {
+    if (res.status === 404) throw new Error('not_found');
+    throw new Error(
+      apiErrorOrHttpFallback(typeof data.error === 'string' ? data.error : undefined, `qr-desktop-request HTTP ${res.status}`)
+    );
+  }
+  return {
+    challengeId: String(data.challengeId ?? ''),
+    expiresAt: Number(data.expiresAt ?? 0),
+  };
+}
+
+export type DesktopQrPollResult =
+  | { pending: true; expiresAt: number }
+  | ({ pending: false } & AuthSuccess);
+
+export async function pollDesktopQrLoginPairing(challengeId: string): Promise<DesktopQrPollResult> {
+  const res = await authFetchWithBaseFallback('/api/auth/qr-login/desktop/poll', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ challengeId }),
+  });
+  const data = await readJsonObject(res);
+  if (!res.ok) {
+    throw new Error(
+      apiErrorOrHttpFallback(typeof data.error === 'string' ? data.error : undefined, `qr-desktop-poll HTTP ${res.status}`)
+    );
+  }
+  if (data.pending === true) {
+    return { pending: true, expiresAt: Number(data.expiresAt ?? 0) };
+  }
+  return { pending: false, ...authSuccessFromData(data) };
+}
+
+export async function approveDesktopQrLoginPairing(
+  userId: string,
+  challengeId: string
+): Promise<{ challengeId: string; expiresAt: number }> {
+  const res = await authFetchWithBaseFallback('/api/auth/qr-login/desktop/approve', {
+    method: 'POST',
+    headers: sessionHeaders(userId),
+    body: JSON.stringify({ challengeId }),
+  });
+  const data = await readJsonObject(res);
+  if (!res.ok) {
+    throw new Error(
+      apiErrorOrHttpFallback(typeof data.error === 'string' ? data.error : undefined, `qr-desktop-approve HTTP ${res.status}`)
+    );
+  }
+  return {
+    challengeId: String(data.challengeId ?? challengeId),
+    expiresAt: Number(data.expiresAt ?? 0),
+  };
+}
+
+export async function redeemQrLogin(challengeId: string): Promise<AuthSuccess> {
+  const res = await authFetchWithBaseFallback('/api/auth/qr-login/redeem', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ challengeId }),
+  });
+  const data = await readJsonObject(res);
+  if (!res.ok) {
+    throw new Error(
+      apiErrorOrHttpFallback(typeof data.error === 'string' ? data.error : undefined, `qr-redeem HTTP ${res.status}`)
+    );
+  }
+  return authSuccessFromData(data);
+}
+
 export async function loginAccount(body: {
   emailOrCircleId: string;
   password: string;
 }): Promise<LoginResult> {
-  const api = circleApiBaseUrl();
-  const res = await authFetch(`${api}/api/auth/login`, {
+  const res = await authFetchWithBaseFallback('/api/auth/login', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
@@ -236,8 +313,7 @@ export async function restoreDeletedAccount(body: {
   emailOrCircleId: string;
   password: string;
 }): Promise<AuthSuccess> {
-  const api = circleApiBaseUrl();
-  const res = await authFetch(`${api}/api/auth/restore-account`, {
+  const res = await authFetchWithBaseFallback('/api/auth/restore-account', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
@@ -277,8 +353,7 @@ export async function restoreDeletedAccount(body: {
 }
 
 export async function refreshSession(refreshToken: string): Promise<AuthSuccess> {
-  const api = circleApiBaseUrl();
-  const res = await authFetch(`${api}/api/auth/refresh`, {
+  const res = await authFetchWithBaseFallback('/api/auth/refresh', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ refreshToken }),
@@ -321,8 +396,7 @@ export async function completeLegacyAccount(
   accessToken: string,
   body: { displayName: string; email: string; password: string }
 ): Promise<void> {
-  const api = circleApiBaseUrl();
-  const res = await authFetch(`${api}/api/auth/complete-legacy`, {
+  const res = await authFetchWithBaseFallback('/api/auth/complete-legacy', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -342,8 +416,7 @@ export async function completeLegacyAccount(
 }
 
 export async function completeOnboarding(accessToken: string): Promise<void> {
-  const api = circleApiBaseUrl();
-  const res = await authFetch(`${api}/api/auth/complete-onboarding`, {
+  const res = await authFetchWithBaseFallback('/api/auth/complete-onboarding', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -363,8 +436,7 @@ export async function completeOnboarding(accessToken: string): Promise<void> {
 }
 
 export async function resendVerificationEmail(accessToken: string): Promise<void> {
-  const api = circleApiBaseUrl();
-  const res = await authFetch(`${api}/api/auth/resend-verification`, {
+  const res = await authFetchWithBaseFallback('/api/auth/resend-verification', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -381,8 +453,7 @@ export async function updateProfile(
   accessToken: string,
   body: { displayName?: string; avatarUrl?: string | null }
 ): Promise<{ displayName: string; avatarUrl: string | null }> {
-  const api = circleApiBaseUrl();
-  const res = await authFetch(`${api}/api/auth/profile`, {
+  const res = await authFetchWithBaseFallback('/api/auth/profile', {
     method: 'PUT',
     headers: {
       'Content-Type': 'application/json',
@@ -403,8 +474,7 @@ export async function updateProfile(
 }
 
 export async function requestPasswordReset(email: string): Promise<{ ok: true; sent: boolean }> {
-  const api = circleApiBaseUrl();
-  const res = await authFetch(`${api}/api/auth/forgot-password`, {
+  const res = await authFetchWithBaseFallback('/api/auth/forgot-password', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ email }),
@@ -419,8 +489,7 @@ export async function requestPasswordReset(email: string): Promise<{ ok: true; s
 }
 
 export async function resetPassword(token: string, password: string): Promise<void> {
-  const api = circleApiBaseUrl();
-  const res = await authFetch(`${api}/api/auth/reset-password`, {
+  const res = await authFetchWithBaseFallback('/api/auth/reset-password', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ token, password }),

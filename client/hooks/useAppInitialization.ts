@@ -1,6 +1,7 @@
 import { useEffect, useState, useCallback } from 'react';
-import { InteractionManager, Platform, useColorScheme } from 'react-native';
+import { InteractionManager, Platform } from 'react-native';
 import { useAuthStore, setAuthSession } from './useAuthStore';
+import { useSystemColorScheme } from './useSystemColorScheme';
 import type { SplashState } from '../components/web/splash/SplashSystem';
 import { setWebLoadingShellStatus } from '../lib/web/loadingShell';
 import { loadStoredAuth, setMemoryAccessToken, getMemoryAccessToken, clearAuthBundle, subscribeAuthInvalid } from '../lib/circleSession';
@@ -8,6 +9,7 @@ import { loadThemePref, saveThemePref } from '../lib/themePref';
 import { readWebThemePrefSync, resolveBootColorMode, syncWebBootTheme } from '../lib/web/bootTheme';
 import { resolveAbsoluteCircleMediaUrl } from '../lib/circleApiEnv';
 import { prefetchRealtimeVoiceWorkerUrl } from '../lib/realtimeVoiceApi';
+import { warmCircleDataCache } from '../lib/circleDataCacheWarm';
 import { ensureNativeCircleMediaLayout } from '../lib/circleMediaFolders';
 import { devFastBoot, fastNativeBoot } from '../lib/devFastBoot';
 import { clearRegisteredPushFromServer } from '../lib/circlePush';
@@ -16,13 +18,18 @@ import {
   parseReportUserRoute, 
   parseProfileUserRoute, 
   parseCircleHubRoute, 
-  isAiSupportShellPath, 
+  isAiSupportShellPath,
   isAdminWebPath,
   parseShellTabFromAnyPath,
   parseChatRoute,
   parseMessageThreadRoute,
+  normalizeWebLocationPath,
 } from '../lib/chatRoute';
+import { shouldUseDesktopChatsSplit } from '../lib/desktopChatsLayout';
 import { setActiveTab } from './useNavigationStore';
+import { isStudioPreview } from '../lib/studioPreviewRuntime';
+import { ensureStudioPreviewAuth } from '../lib/studioPreviewAuth';
+import { prepareShellNavForBoot } from '../lib/appShellNavigationStorage';
 
 export type AppPhase =
   | 'auth'
@@ -36,6 +43,7 @@ export type AppPhase =
   | 'report'
   | 'circlePage'
   | 'privateCircleHub'
+  | 'miniCircle'
   | 'editContact'
   | 'noteComposer';
 
@@ -46,10 +54,9 @@ export function useAppInitialization() {
   const [themeMode, setThemeMode] = useState<'system' | 'light' | 'dark'>(() =>
     Platform.OS === 'web' ? readWebThemePrefSync() : 'system'
   );
-  const systemColorScheme = useColorScheme();
+  const systemColorScheme = useSystemColorScheme();
 
-  const resolvedThemeMode =
-    themeMode === 'system' ? (systemColorScheme === 'dark' ? 'dark' : 'light') : themeMode;
+  const resolvedThemeMode = themeMode === 'system' ? systemColorScheme : themeMode;
 
   useEffect(() => {
     if (Platform.OS === 'web') syncWebBootTheme(resolvedThemeMode);
@@ -84,7 +91,16 @@ export function useAppInitialization() {
     (async () => {
       try {
         if (!skipBootSplash) {
-          if (Platform.OS === 'web' && typeof navigator !== 'undefined' && !navigator.onLine) {
+          const desktopShell =
+            Platform.OS === 'web' &&
+            typeof window !== 'undefined' &&
+            String(window.location.hostname || '').toLowerCase() === 'circle.local';
+          if (
+            Platform.OS === 'web' &&
+            typeof navigator !== 'undefined' &&
+            !navigator.onLine &&
+            !desktopShell
+          ) {
             setBootSplash('offline', 'You are offline');
           } else {
             setBootSplash('cold', 'Connecting your Circle...');
@@ -100,6 +116,9 @@ export function useAppInitialization() {
         InteractionManager.runAfterInteractions(deferHeavyBoot);
 
         if (!skipBootSplash) setBootSplash('syncing', 'Preparing conversations...');
+        if (isStudioPreview()) {
+          await ensureStudioPreviewAuth();
+        }
         const [t, a] = await Promise.all([loadThemePref(), loadStoredAuth()]);
         if (alive) {
           setThemeMode(t as 'system' | 'light' | 'dark');
@@ -123,13 +142,12 @@ export function useAppInitialization() {
             gender: a.gender,
             country: a.country,
           });
+          warmCircleDataCache(a.userId);
 
           // Route handling on boot
           if (Platform.OS === 'web' && typeof window !== 'undefined') {
-            const path = window.location.pathname;
-            if (isAdminWebPath(path)) {
-              setPhase('admin');
-            } else if (parseProfileShareRoute(path)) {
+            const path = normalizeWebLocationPath(window.location.pathname);
+            if (parseProfileShareRoute(path)) {
               setPhase('profileShare');
             } else if (parseReportUserRoute(path)) {
               setPhase('report');
@@ -144,12 +162,23 @@ export function useAppInitialization() {
             } else if (parseMessageThreadRoute(path)) {
               setPhase('chatThread');
             } else if (parseChatRoute(path)) {
-              setPhase('chat');
+              if (shouldUseDesktopChatsSplit()) {
+                setActiveTab('chats');
+                setPhase('home');
+              } else {
+                setPhase('chat');
+              }
             } else {
               setPhase('home');
             }
           } else {
-            setPhase('home');
+            const shellNav = await prepareShellNavForBoot(a.userId);
+            if (shellNav) {
+              setActiveTab(shellNav.activeTab);
+              setPhase(shellNav.phase);
+            } else {
+              setPhase('home');
+            }
           }
         } else {
           setBootSplash('auth', 'Securing your account...');

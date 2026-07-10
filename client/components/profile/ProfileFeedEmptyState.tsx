@@ -3,7 +3,9 @@ import { Image, StyleSheet, Text, View } from 'react-native';
 import { useShellTheme } from '../../contexts/ShellThemeContext';
 import FadeOvalShadow, { fadeOvalGroundColor } from '../ui/FadeOvalShadow';
 
-const MASCOT_PROCESSING = require('../../assets/mascot/mascot-processing.gif');
+import { BRAND_MASCOT_PROCESSING } from '../../lib/brandAssets';
+
+const MASCOT_PROCESSING = BRAND_MASCOT_PROCESSING;
 
 const MASCOT_SIZE = 120;
 const SHADOW_W = 96;

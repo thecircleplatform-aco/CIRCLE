@@ -51,7 +51,9 @@ import type {
   PrivateCircleNote,
   PrivateCircleRoleKey,
 } from '../../lib/community/types';
+import { addPrivateCircleEventToDeviceCalendar } from '../../lib/circleCalendar';
 import { radius, spacing } from '../../src/shared/theme/tokens';
+import { CircleLiveRoomPanel, useCircleLiveRoomContext } from '../../src/rooms';
 
 type Props = {
   privateCircleId: string;
@@ -98,6 +100,7 @@ export default function PrivateCircleHubScreen({
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState<string | null>(null);
   const [voiceBusy, setVoiceBusy] = useState(false);
+  const { enterVoiceRoomById } = useCircleLiveRoomContext();
   const [upgradeBusy, setUpgradeBusy] = useState(false);
   const [eventModal, setEventModal] = useState(false);
   const [noteModal, setNoteModal] = useState(false);
@@ -153,13 +156,18 @@ export default function PrivateCircleHubScreen({
         kind: 'voice',
         title: ctx.title,
       });
+      await enterVoiceRoomById(roomId, {
+        circleId: ctx.communityCircleId || privateCircleId,
+        title: ctx.title,
+        kind: 'voice',
+      });
       onOpenVoiceRoom?.(roomId);
     } catch (e) {
       Alert.alert('Voice room', e instanceof Error ? e.message : 'Could not start room');
     } finally {
       setVoiceBusy(false);
     }
-  }, [userId, ctx, privateCircleId, onOpenVoiceRoom]);
+  }, [userId, ctx, privateCircleId, enterVoiceRoomById, onOpenVoiceRoom]);
 
   const onUpgrade = useCallback(async () => {
     if (!userId || !ctx?.canUpgrade) return;
@@ -378,6 +386,15 @@ export default function PrivateCircleHubScreen({
             <Text style={[styles.placeholderSub, { color: theme.textMuted }]}>
               Speaker roles, listener mode, raise hand, and live captions-ready architecture.
             </Text>
+            {ctx?.communityCircleId ? (
+              <View style={{ width: '100%', maxWidth: 420, marginBottom: 12 }}>
+                <CircleLiveRoomPanel
+                  circleId={ctx.communityCircleId}
+                  circleTitle={ctx.title}
+                  isMember
+                />
+              </View>
+            ) : null}
             {ctx.voiceRoomsEnabled ? (
               <Pressable
                 onPress={() => void onStartVoice()}
@@ -421,6 +438,14 @@ export default function PrivateCircleHubScreen({
                       {new Date(item.startsAt).toLocaleString()}
                     </Text>
                   </View>
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="Add to calendar"
+                    onPress={() => void addPrivateCircleEventToDeviceCalendar(item)}
+                    style={[styles.eventAddCal, { borderColor: theme.border }]}
+                  >
+                    <Text style={{ color: theme.accent, fontSize: 12, fontWeight: '600' }}>Add</Text>
+                  </Pressable>
                 </View>
               )}
             />
@@ -650,6 +675,13 @@ const styles = StyleSheet.create({
   },
   eventTitle: { fontSize: 16, fontWeight: '600' },
   eventSub: { fontSize: 12, marginTop: 2 },
+  eventAddCal: {
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: radius.full,
+    borderWidth: 1,
+    alignSelf: 'center',
+  },
   noteCard: { padding: spacing.lg, borderRadius: radius.lg, borderWidth: 1, marginBottom: spacing.sm },
   noteTitle: { fontSize: 16, fontWeight: '700' },
   noteBody: { fontSize: 14, lineHeight: 20, marginTop: 4 },

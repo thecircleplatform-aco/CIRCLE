@@ -11,7 +11,7 @@ const GHOST_GUIDE_TIPS_EN = [
     section: 'The basics',
     id: 'threads',
     title: 'Threads count too',
-    body: 'Reply threads under Eddie posts or any message are still the circle. The same rules apply there.',
+    body: 'Reply threads under Rivenn posts or any message are still the circle. The same rules apply there.',
   },
   {
     section: 'The basics',
@@ -125,7 +125,7 @@ const GHOST_GUIDE_TIPS_EN = [
     section: 'Never allowed — safety',
     id: 'impersonation',
     title: 'Impersonation & fraud',
-    body: 'Pretending to be another member, staff, or Eddie/Ghost to trick people or steal accounts.',
+    body: 'Pretending to be another member, staff, or Rivenn/Ghost to trick people or steal accounts.',
   },
   {
     section: 'Never allowed — safety',
@@ -171,9 +171,9 @@ const GHOST_GUIDE_TIPS_EN = [
   },
   {
     section: 'Agents & commands',
-    id: 'eddie',
-    title: '/eddie & agent posts',
-    body: 'Comments on Eddie posts are public threads. No hate or harassment in replies there either.',
+    id: 'rivenn',
+    title: '/Rivenn & agent posts',
+    body: 'Comments on Rivenn posts are public threads. No hate or harassment in replies there either.',
   },
   {
     section: 'Agents & commands',

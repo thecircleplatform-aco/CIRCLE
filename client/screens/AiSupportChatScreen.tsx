@@ -20,6 +20,7 @@ import { StatusBar } from 'expo-status-bar';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ComposerBar } from '../components/chat/ComposerBar';
 import { TextBubble } from '../components/chat/TextBubble';
+import { ChatBubbleWithTail } from '../src/chat-kit/bubbles/ChatBubbleWithTail';
 import { useShellTheme } from '../contexts/ShellThemeContext';
 import { useVoiceRecorder } from '../hooks/useVoiceRecorder';
 import { aiCompanionGeminiStreamRequest, type AiGeminiHistoryTurn } from '../lib/aiCompanionApi';
@@ -31,7 +32,7 @@ import {
   upsertAiSessionSummary,
   type AiStoredMessage,
 } from '../lib/aiCompanionStorage';
-import { bubbleMaxLayoutWidth, CHAT_BUBBLE, formatBubbleTime } from '../lib/chatBubbleTheme';
+import { bubbleMaxLayoutWidth, chatBubbleFromTheme, CHAT_BUBBLE, formatBubbleTime } from '../lib/chatBubbleTheme';
 import { ensureSession } from '../lib/circleSession';
 import { pickImageAsset } from '../lib/imageSend';
 import { resolveShadow } from '../lib/platformShadow';
@@ -134,6 +135,7 @@ export default function AiSupportChatScreen({ sessionId, onBack }: AiSupportChat
   const darkMode = mode === 'dark';
   const { width: windowWidth } = useWindowDimensions();
   const bubbleMax = useMemo(() => bubbleMaxLayoutWidth(windowWidth), [windowWidth]);
+  const bubbleTokens = useMemo(() => chatBubbleFromTheme(theme), [theme]);
   /** Space for floating composer + disclaimer so messages clear the dock. */
   const listBottomReserve = useMemo(() => Math.max(128, 112 + insets.bottom), [insets.bottom]);
   const listRef = useRef<FlatList<AiStoredMessage>>(null);
@@ -314,47 +316,40 @@ export default function AiSupportChatScreen({ sessionId, onBack }: AiSupportChat
     ({ item }: { item: AiStoredMessage }) => {
       const t = formatBubbleTime(new Date(item.createdAt));
       const outgoing = item.role === 'user';
-      const bubbleSkin = outgoing ? styles.bubbleOutgoing : styles.bubbleIncoming;
 
       if (outgoing && item.kind === 'image') {
         return (
           <View style={styles.outgoingRow}>
-            <View style={[styles.bubbleShell, styles.bubbleShellOutgoing]}>
-              <View
-                style={[
-                  styles.bubble,
-                  bubbleSkin,
-                  bubbleMax ? { maxWidth: bubbleMax } : null,
-                  styles.bubbleFlat,
-                ]}
-              >
-                <Image
-                  source={{ uri: item.localUri }}
-                  style={{
-                    width: Math.min(220, bubbleMax - CHAT_BUBBLE.padH * 2),
-                    height: 180,
-                    borderRadius: 12,
-                    backgroundColor: theme.surface,
-                  }}
-                  resizeMode="cover"
+            <ChatBubbleWithTail
+              side="outgoing"
+              backgroundColor={bubbleTokens.outgoingBg}
+              borderColor={bubbleTokens.outgoingBorder}
+              maxWidth={bubbleMax}
+              flush
+            >
+              <Image
+                source={{ uri: item.localUri }}
+                style={{
+                  width: Math.min(220, bubbleMax - CHAT_BUBBLE.padH * 2),
+                  height: 180,
+                  borderRadius: 12,
+                  backgroundColor: theme.surface,
+                }}
+                resizeMode="cover"
+              />
+              {item.caption ? (
+                <TextBubble
+                  text={item.caption}
+                  time={t}
+                  isOutgoing
+                  edited={false}
+                  showInlineMeta={false}
+                  textStyle={[styles.bubbleText, styles.bubbleTextOutgoing]}
+                  metaIncomingColor={bubbleTokens.metaIncoming}
+                  metaOutgoingColor={bubbleTokens.metaOutgoing}
                 />
-                {item.caption ? (
-                  <TextBubble
-                    text={item.caption}
-                    time={t}
-                    isOutgoing
-                    edited={false}
-                    showInlineMeta={false}
-                    textStyle={[styles.bubbleText, styles.bubbleTextOutgoing]}
-                    metaIncomingColor={CHAT_BUBBLE.metaIncoming}
-                    metaOutgoingColor={CHAT_BUBBLE.metaOutgoing}
-                  />
-                ) : null}
-              </View>
-              <View style={[styles.metaRow, styles.metaRowFootOutgoing]}>
-                <Text style={[styles.meta, styles.metaOutgoing]}>{t}</Text>
-              </View>
-            </View>
+              ) : null}
+            </ChatBubbleWithTail>
           </View>
         );
       }
@@ -364,30 +359,23 @@ export default function AiSupportChatScreen({ sessionId, onBack }: AiSupportChat
       if (outgoing) {
         return (
           <View style={styles.outgoingRow}>
-            <View style={[styles.bubbleShell, styles.bubbleShellOutgoing]}>
-              <View
-                style={[
-                  styles.bubble,
-                  bubbleSkin,
-                  bubbleMax ? { maxWidth: bubbleMax } : null,
-                  styles.bubbleFlat,
-                ]}
-              >
-                <TextBubble
-                  text={body}
-                  time={t}
-                  isOutgoing
-                  edited={false}
-                  showInlineMeta={false}
-                  textStyle={[styles.bubbleText, styles.bubbleTextOutgoing]}
-                  metaIncomingColor={CHAT_BUBBLE.metaIncoming}
-                  metaOutgoingColor={CHAT_BUBBLE.metaOutgoing}
-                />
-              </View>
-              <View style={[styles.metaRow, styles.metaRowFootOutgoing]}>
-                <Text style={[styles.meta, styles.metaOutgoing]}>{t}</Text>
-              </View>
-            </View>
+            <ChatBubbleWithTail
+              side="outgoing"
+              backgroundColor={bubbleTokens.outgoingBg}
+              borderColor={bubbleTokens.outgoingBorder}
+              maxWidth={bubbleMax}
+            >
+              <TextBubble
+                text={body}
+                time={t}
+                isOutgoing
+                edited={false}
+                showInlineMeta
+                textStyle={[styles.bubbleText, styles.bubbleTextOutgoing]}
+                metaIncomingColor={bubbleTokens.metaIncoming}
+                metaOutgoingColor={bubbleTokens.metaOutgoing}
+              />
+            </ChatBubbleWithTail>
           </View>
         );
       }
@@ -421,7 +409,7 @@ export default function AiSupportChatScreen({ sessionId, onBack }: AiSupportChat
         </View>
       );
     },
-    [bubbleMax, darkMode, theme.accent, theme.accentFg, theme.text, theme.textSecondary]
+    [bubbleMax, bubbleTokens, darkMode, theme.accent, theme.accentFg, theme.surface, theme.text, theme.textSecondary]
   );
 
   return (

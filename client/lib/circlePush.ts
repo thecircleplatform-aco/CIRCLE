@@ -5,6 +5,7 @@ import { Platform } from 'react-native';
 import { isExpoGo } from './webVisualSafe';
 import { registerExpoPushToken, unregisterExpoPushToken } from './pushApi';
 import { emitChatOpenFromPush } from './pushNavigationBus';
+import { emitPushReply } from './pushReplyBus';
 import type { ParsedChatRoute } from './chatRoute';
 
 let lastRegisteredExpoToken: string | null = null;
@@ -55,8 +56,34 @@ export function startCirclePushListeners(): () => void {
     }),
   });
 
+  void Notifications.setNotificationCategoryAsync('CHAT_REPLY', [
+    {
+      identifier: 'reply',
+      buttonTitle: 'Reply',
+      textInput: { submitButtonTitle: 'Send', placeholder: 'Message…' },
+      options: { opensAppToForeground: true },
+    },
+  ]).catch(() => {});
+
   const sub = Notifications.addNotificationResponseReceivedListener((response) => {
     const data = response.notification.request.content.data;
+    const actionId = response.actionIdentifier;
+    const userText =
+      response.userText?.trim() ||
+      (response as { notification?: { request?: { content?: { userText?: string } } } }).notification?.request
+        ?.content?.userText?.trim() ||
+      '';
+
+    if (actionId === 'reply' && userText) {
+      const chatId = data && typeof data === 'object' && typeof (data as { chatId?: string }).chatId === 'string'
+        ? String((data as { chatId: string }).chatId)
+        : '';
+      if (chatId) {
+        emitPushReply({ chatId, text: userText.slice(0, 4000) });
+        return;
+      }
+    }
+
     const route = parseChatRouteFromPushData(data);
     if (route) emitChatOpenFromPush(route);
   });

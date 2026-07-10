@@ -62,6 +62,7 @@ type EditProps = {
   displayName: string;
   bio: string;
   avatarUrl: string | null;
+  age?: number | null;
   profileBannerUrl?: string;
   profileAccent?: string;
   profileLocation?: string;
@@ -407,6 +408,7 @@ function ProfileYouBody({
           displayName={edit.displayName}
           bio={edit.bio}
           avatarUrl={edit.avatarUrl}
+          age={edit.age ?? null}
           profileBannerUrl={edit.profileBannerUrl}
           profileAccent={edit.profileAccent}
           profileLocation={edit.profileLocation}

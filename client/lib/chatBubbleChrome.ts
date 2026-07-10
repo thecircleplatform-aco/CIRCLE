@@ -1,34 +1,57 @@
-import { StyleSheet, type ViewStyle } from 'react-native';
+import { Platform, StyleSheet, type ViewStyle } from 'react-native';
 
 import { CHAT_BUBBLE, type ChatBubbleTokens } from './chatBubbleTheme';
 
-/** Telegram-style tail corner (one sharper corner per side). */
-export const BUBBLE_TAIL_RADIUS = 5;
+export const BUBBLE_BODY_RADIUS = CHAT_BUBBLE.radius;
+
+/** @deprecated Tail is a separate wedge — kept for callers that read corner helpers. */
+export const BUBBLE_TAIL_RADIUS = 4;
+
+export const BUBBLE_MAIN_RADIUS_MIN = 4;
+export const BUBBLE_MAIN_RADIUS_MAX = 16;
 
 export type BubbleSide = 'incoming' | 'outgoing';
 
-export function bubbleCornerRadii(side: BubbleSide, radius: number): ViewStyle {
-  const r = Math.max(18, Math.min(24, radius));
-  if (side === 'incoming') {
-    return {
-      borderTopLeftRadius: BUBBLE_TAIL_RADIUS,
-      borderTopRightRadius: r,
-      borderBottomRightRadius: r,
-      borderBottomLeftRadius: r,
-    };
-  }
+export function bubbleCornerRadii(side: BubbleSide, radius: number = BUBBLE_BODY_RADIUS): ViewStyle {
+  const r = Math.max(BUBBLE_MAIN_RADIUS_MIN, Math.min(BUBBLE_MAIN_RADIUS_MAX, radius));
   return {
     borderTopLeftRadius: r,
     borderTopRightRadius: r,
     borderBottomLeftRadius: r,
-    borderBottomRightRadius: BUBBLE_TAIL_RADIUS,
+    borderBottomRightRadius: r,
+  };
+}
+
+export const chatBubbleFlatExtras: ViewStyle = {
+  elevation: 0,
+  boxShadow: 'none',
+  shadowOpacity: 0,
+  shadowRadius: 0,
+  shadowOffset: { width: 0, height: 0 },
+  shadowColor: 'transparent',
+};
+
+/** Subtle lift on native when bubbles are borderless (web stays flat). */
+export function chatBubbleSurfaceExtras(options?: {
+  darkMode?: boolean;
+  bordered?: boolean;
+}): ViewStyle {
+  if (options?.bordered || Platform.OS === 'web') return chatBubbleFlatExtras;
+  const dark = options?.darkMode ?? false;
+  return {
+    shadowColor: '#000000',
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: dark ? 0.3 : 0.07,
+    shadowRadius: dark ? 2.5 : 4,
+    elevation: dark ? 2 : 1,
   };
 }
 
 export function buildChatBubbleSkin(
   side: BubbleSide,
   tokens: ChatBubbleTokens,
-  radius: number
+  radius: number = BUBBLE_BODY_RADIUS,
+  options?: { darkMode?: boolean }
 ): ViewStyle[] {
   const corners = bubbleCornerRadii(side, radius);
   const bg = side === 'incoming' ? tokens.incomingBg : tokens.outgoingBg;
@@ -49,16 +72,9 @@ export function buildChatBubbleSkin(
       borderColor: showBorder ? borderColor : 'transparent',
       minWidth: 0,
       ...corners,
-      ...chatBubbleFlatExtras,
+      ...chatBubbleSurfaceExtras({ darkMode: options?.darkMode, bordered: showBorder }),
     },
   ];
 }
 
-export const chatBubbleFlatExtras: ViewStyle = {
-  elevation: 0,
-  boxShadow: 'none',
-  shadowOpacity: 0,
-  shadowRadius: 0,
-  shadowOffset: { width: 0, height: 0 },
-  shadowColor: 'transparent',
-};
+export const chatBubbleKitExtras = chatBubbleFlatExtras;

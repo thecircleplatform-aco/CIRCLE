@@ -15,6 +15,8 @@ function Write-Step([string]$Message) {
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $clientRoot = Split-Path -Parent $scriptDir
 $repoRoot = Split-Path -Parent $clientRoot
+. (Join-Path $scriptDir 'lib\Resolve-Adb.ps1')
+Initialize-AdbEnvironment -ClientRoot $clientRoot | Out-Null
 $releasesDir = Join-Path $clientRoot 'releases'
 $apkRelease = Join-Path $clientRoot 'android\app\build\outputs\apk\release\app-release.apk'
 $envFly = Join-Path $clientRoot '.env.fly'

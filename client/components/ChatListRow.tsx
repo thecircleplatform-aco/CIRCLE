@@ -1,10 +1,13 @@
 import React, { memo, useMemo, useRef, useState } from 'react';
 import { Image, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
-import { BellOff, Lock, Pin } from 'lucide-react-native';
+import { BellOff, Bookmark, Lock, Pin } from 'lucide-react-native';
 import { BlurView } from 'expo-blur';
 import { useShellTheme } from '../contexts/ShellThemeContext';
 import { useNotificationStore, type NotificationState } from '../hooks/useNotificationStore';
 import { avatarStyleForGender } from '../lib/userGender';
+import { ChannelVerifiedBadge } from './circle/ChannelVerifiedBadge';
+import type { CircleCatalogKind } from '../lib/circleCatalogApi';
+import { MiniCircleRowAvatar } from './mart/MiniCircleRowAvatar';
 import { UnreadBadge } from './UnreadBadge';
 
 export type ChatListAvatarAnchorRect = {
@@ -20,6 +23,12 @@ type Props = {
   subtitle: string;
   avatarUrl?: string | null;
   avatarGender?: string;
+  /** System mini-circle rows (Saved Messages, Mart installs, etc.). */
+  miniCircleKind?: CircleCatalogKind;
+  /** @deprecated Use miniCircleKind */
+  avatarIconKind?: 'bookmark';
+  /** Official Circle system channel — show verified badge beside title. */
+  showOfficialBadge?: boolean;
   timestampLabel?: string;
   onPress: (id: string) => void;
   onAvatarPress?: (id: string, anchor: ChatListAvatarAnchorRect) => void;
@@ -27,6 +36,8 @@ type Props = {
   isMuted?: boolean;
   isSecureLocked?: boolean;
   isSecureBlurred?: boolean;
+  /** Green dot when circle has an active voice/video room. */
+  isLiveNow?: boolean;
   /** Long-press / web context menu — stable callback preferred (pass `id`). */
   onRequestRowActions?: (id: string) => void;
 };
@@ -37,6 +48,9 @@ function ChatListRowInner({
   subtitle,
   avatarUrl,
   avatarGender,
+  avatarIconKind,
+  miniCircleKind,
+  showOfficialBadge = false,
   timestampLabel,
   onPress,
   onAvatarPress,
@@ -44,6 +58,7 @@ function ChatListRowInner({
   isMuted = false,
   isSecureLocked = false,
   isSecureBlurred = false,
+  isLiveNow = false,
   onRequestRowActions,
 }: Props) {
   const { theme } = useShellTheme();
@@ -87,7 +102,22 @@ function ChatListRowInner({
         style={({ pressed }) => [pressed && onAvatarPress ? { opacity: 0.86 } : null]}
       >
         <View ref={avatarMeasureRef} collapsable={false}>
-          {avatarUrl && !imgFailed ? (
+          {miniCircleKind ? (
+            <MiniCircleRowAvatar
+              kind={miniCircleKind}
+              size={48}
+              borderColor={theme.listAvatarBorder}
+            />
+          ) : avatarIconKind === 'bookmark' ? (
+            <View
+              style={[
+                styles.avatarFallback,
+                { backgroundColor: theme.accentSoft, borderColor: theme.border },
+              ]}
+            >
+              <Bookmark color={theme.accent} size={22} strokeWidth={2.2} />
+            </View>
+          ) : avatarUrl && !imgFailed ? (
             <Image
               source={{ uri: avatarUrl }}
               style={[
@@ -110,6 +140,12 @@ function ChatListRowInner({
               <Text style={[styles.avatarText, { color: fallbackAvatar.fg }]}>{fallbackAvatar.glyph}</Text>
             </View>
           )}
+          {isLiveNow ? (
+            <View
+              style={[styles.liveDot, { backgroundColor: theme.securityPositive, borderColor: theme.listRowBg }]}
+              accessibilityLabel="Live now"
+            />
+          ) : null}
         </View>
       </Pressable>
       <View style={styles.mid}>
@@ -118,9 +154,12 @@ function ChatListRowInner({
           {isSecureLocked ? (
             <Lock size={12} color={theme.securityPositive} strokeWidth={2.4} style={styles.pinIcon} />
           ) : null}
-          <Text style={[styles.title, { color: theme.text }]} numberOfLines={1}>
-            {title}
-          </Text>
+          <View style={styles.titleBadgeCluster}>
+            <Text style={[styles.title, { color: theme.text }]} numberOfLines={1}>
+              {title}
+            </Text>
+            {showOfficialBadge ? <ChannelVerifiedBadge size={18} variant="company" /> : null}
+          </View>
         </View>
         <View style={styles.subtitleWrap}>
           {isSecureBlurred && Platform.OS === 'ios' ? (
@@ -193,10 +232,26 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
   },
   avatarText: { fontSize: 15, fontWeight: '800' },
+  liveDot: {
+    position: 'absolute',
+    right: -1,
+    bottom: -1,
+    width: 12,
+    height: 12,
+    borderRadius: 6,
+    borderWidth: 2,
+  },
   mid: { flex: 1, minWidth: 0 },
   titleRow: { flexDirection: 'row', alignItems: 'center', gap: 5, minWidth: 0 },
+  titleBadgeCluster: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 2,
+    minWidth: 0,
+  },
   pinIcon: { marginTop: 0 },
-  title: { flex: 1, fontSize: 15, fontWeight: '700', minWidth: 0, lineHeight: 19 },
+  title: { flexShrink: 1, fontSize: 15, fontWeight: '700', minWidth: 0, lineHeight: 19 },
   subtitleWrap: { marginTop: 1, position: 'relative', overflow: 'hidden', borderRadius: 4 },
   subtitleBlur: { ...StyleSheet.absoluteFillObject },
   subtitle: { fontSize: 12, fontWeight: '500', lineHeight: 15 },

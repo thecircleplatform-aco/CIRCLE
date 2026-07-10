@@ -18,6 +18,8 @@ import type { VoiceTranscriptMeta } from '../lib/voiceTranscriptionTypes';
 import { useVoiceTranscription } from '../hooks/useVoiceTranscription';
 import { WaveformVisualizer } from './WaveformVisualizer';
 import { VoiceTranscriptPanel } from './voice/VoiceTranscriptPanel';
+import { MessageReceiptTicksWrap } from '@/src/chat-kit/bubbles/MessageReceiptTicks';
+import type { OutgoingReceiptStatus } from '@/src/chats/utils/chatMessageMerge';
 
 type Props = {
   messageId: string;
@@ -29,10 +31,9 @@ type Props = {
   /** @deprecated Kept for callers; avatar uses photo or mic icon instead of a letter. */
   senderInitial?: string;
   senderAvatarUrl?: string;
-  /** Wall-clock send time (bottom-right) + optional DM read-receipt dot when outgoing */
+  /** Wall-clock send time (bottom-right) + optional read-receipt ticks when outgoing */
   sentTimeLabel?: string;
-  /** 1:1 DMs: red / blue / green read receipt in front of the time */
-  receiptDotColor?: string;
+  receiptStatus?: OutgoingReceiptStatus;
   tone?: 'incoming' | 'outgoing';
   /** Stretch waveform to bubble width (e.g. under a reply strip) */
   fillWidth?: boolean;
@@ -234,12 +235,6 @@ function VoiceMessageBubbleInner(props: Props) {
               <View style={styles.metaRow}>
                 <View style={styles.metaLeft}>
                   <Text style={[styles.durChip, { color: chrome.meta }]}>{formatClipDur(durationMs)}</Text>
-                  {outgoing && props.receiptDotColor ? (
-                    <View
-                      style={[styles.receiptDot, { backgroundColor: props.receiptDotColor }]}
-                      accessibilityLabel="Delivery status"
-                    />
-                  ) : null}
                 </View>
                 <View style={styles.metaRight}>
                   {props.sentTimeLabel ? (
@@ -247,13 +242,12 @@ function VoiceMessageBubbleInner(props: Props) {
                       {props.sentTimeLabel}
                     </Text>
                   ) : null}
-                  {outgoing ? (
-                    <Text
-                      style={[styles.readTicks, { color: chrome.readTick }]}
-                      accessibilityLabel="Read"
-                    >
-                      {' ✓✓'}
-                    </Text>
+                  {outgoing && props.receiptStatus ? (
+                    <MessageReceiptTicksWrap
+                      status={props.receiptStatus}
+                      darkMode={theme.mode === 'dark'}
+                      size={12}
+                    />
                   ) : null}
                 </View>
               </View>

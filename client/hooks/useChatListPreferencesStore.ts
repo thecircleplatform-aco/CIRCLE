@@ -4,7 +4,7 @@ import { createJSONStorage, persist } from 'zustand/middleware.js';
 
 const STORAGE_KEY = 'circle_chat_list_prefs_v2';
 
-export type ChatRowKind = 'circle' | 'private' | 'group' | 'privateCircle';
+export type ChatRowKind = 'circle' | 'private' | 'group' | 'privateCircle' | 'miniCircle';
 
 export function keyFor(kind: ChatRowKind, listRowId: string): string {
   if (kind === 'group') {

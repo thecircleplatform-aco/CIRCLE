@@ -4,6 +4,21 @@ import type { ChatListMessage } from './circleMessagesApi';
 import { chatMessageAuthorLabel } from './replyPreviewFromMessage';
 import { sanitizePublicMediaUrl } from './sanitizeMediaUrl';
 
+const THREAD_OPEN_MENTION_RE = /(?:^|\s)@thread(?=\s|$)/gi;
+
+/** Strip `@thread` from composer text; when present the client opens the thread after send. */
+export function extractThreadOpenFlag(raw: string): { cleanText: string; wantsThread: boolean } {
+  const text = String(raw || '');
+  if (!/(?:^|\s)@thread(?=\s|$)/i.test(text)) {
+    return { cleanText: text.trim(), wantsThread: false };
+  }
+  const cleanText = text
+    .replace(THREAD_OPEN_MENTION_RE, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return { cleanText, wantsThread: true };
+}
+
 /** True when message belongs to a comment thread (not the circle main timeline). */
 export function isThreadChildMessage(msg: ChatListMessage): boolean {
   const m = msg as { threadParentMessageId?: string };

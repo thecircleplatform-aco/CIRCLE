@@ -4,7 +4,6 @@ import { Image } from 'expo-image';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
-  Alert,
   Image as RNImage,
   Keyboard,
   KeyboardAvoidingView,
@@ -24,29 +23,39 @@ import * as Crypto from 'expo-crypto';
 import type { FlashList } from '@shopify/flash-list';
 import { MessageList } from '../components/chat/MessageList';
 import { TiledChatPattern } from '../components/TiledChatPattern';
-import { premiumEnter, premiumExit } from '../lib/premium/motionPresets';
-import { ChatAttachSheet } from '../components/chat/ChatAttachSheet';
 import { ComposerBar } from '../components/chat/ComposerBar';
+import { ChatSubKeyboardPanel } from '../src/chat-kit/keyboard/ChatSubKeyboardPanel';
+import { RivennCoachExpanded } from '../components/chat/RivennCoachExpanded';
+import { resolveMediaClipBatch } from '../src/chat-kit/keyboard/resolveMediaClip';
+import type { MediaClipRef } from '../src/chat-kit/keyboard/mediaClipTypes';
 import { ChatScrollToLatestFab } from '../components/chat/ChatScrollToLatestFab';
 import type { ChatComposerRef } from '../components/ChatComposer';
-import {
-  ChatComposerAccessoryPanel,
-  type AccessoryTabId,
-  type FavouriteStickerTile,
-} from '../components/ChatComposerAccessoryPanel';
-import { ChatMediaAttachModal } from '../components/chats/ChatMediaAttachModal';
 import { useAppUiLocale } from '../contexts/AppUiLocaleContext';
 import { useShellTheme } from '../contexts/ShellThemeContext';
-import { chatKeyboardAvoidingBehavior, useChatFooterLift } from '../lib/chatComposerLayout';
+import { BRAND_CHAT_COMPOSER_COMPACT_DENSITY } from '../lib/brandComposerKit';
+import { chatKeyboardAvoidingBehavior } from '../lib/chatComposerLayout';
+import {
+  KeyboardAccessorySlot,
+  useChatComposerPanels,
+  useChatFooterLift,
+  chatComposerBottomInset,
+} from '../lib/chatKit';
 import type { ChatMode } from '../lib/chatRoute';
 import {
+  CHAT_DOODLE_DARK_ASSET,
   CHAT_TILE_BASE_COLOR,
+  CHAT_TILE_DARK_BASE_COLOR,
   CHAT_WALLPAPER_GRADIENT,
+  CHAT_WALLPAPER_GRADIENT_DARK,
 } from '../assets/screen-backgrounds/loadTileInner';
 import { doodleOpacityFromStrength, useChatAppearancePrefs } from '../lib/chatAppearancePrefs';
-import { buildChatBubbleSkin, chatBubbleFlatExtras } from '../lib/chatBubbleChrome';
-import { CHAT_BUBBLE_WEB_FLAT } from '../lib/chatBubbleWebFlat';
-import { chatBubbleFromTheme } from '../lib/chatBubbleTheme';
+import { CHAT_BUBBLE_WEB_FLAT, CHAT_BUBBLE_WEB_OVERFLOW } from '../lib/chatBubbleWebFlat';
+import {
+  chatBubbleFromTheme,
+  formatBubbleTime,
+  isOutgoingChatMessage,
+} from '../lib/chatBubbleTheme';
+import { RIVENN_NATURAL_MENTION_RE } from '../lib/eddieBrand';
 import {
   coerceDeletedTombstone,
   closeDiscussionSessionApi,
@@ -60,8 +69,9 @@ import {
   type DiscussionSessionInfo,
   type ServerMessage,
 } from '../lib/circleMessagesApi';
+import { showCircleAlert } from '../lib/circleAlert';
 import { formatDiscussionTimeLeft } from '../lib/discussionTime';
-import { getFaceStickerById, normalizeFaceStickerKey, type FaceStickerId } from '../lib/faceStickers';
+import { getFaceStickerById, type FaceStickerId } from '../lib/faceStickers';
 import { compressAndUploadPickedImage, uploadBundledGifFromModule } from '../lib/imageSend';
 import { loadCustomStickerPacks, type CustomStickerPack } from '../lib/customStickerPacksStorage';
 import type { PickedVideo } from '../lib/videoSend';
@@ -78,6 +88,10 @@ import { nativeAndroidGpuSafe } from '../lib/webVisualSafe';
 import { getShellTheme } from '../lib/shellTheme';
 import { MessageInlineReply } from '../components/quickReply/MessageInlineReply';
 import { SwipeableMessageBubble } from '../components/quickReply/SwipeableMessageBubble';
+import { TextBubble } from '../components/chat/TextBubble';
+import { ChatBubbleWithTail } from '../src/chat-kit/bubbles/ChatBubbleWithTail';
+import { bubbleGroupContextForMessage } from '../src/chats/utils/bubbleGroupContext';
+import { outgoingReceiptStatus } from '../src/chats/utils/chatMessageMerge';
 import { GhostAgentChatCard } from '../components/chat/GhostAgentChatCard';
 import { deletedMessageTombstoneText } from '../lib/ghostModerationUi';
 import { notifyAccountTrustRefresh } from '../lib/accountTrustEvents';
@@ -98,23 +112,12 @@ import type { ReplyTarget } from '../lib/replyTypes';
 
 const EDDIE_AGENT_ID = 'eddie-agent';
 const GHOST_AGENT_ID = 'ghost-agent';
-const ACCESSORY_LIST_PAD = 352;
-const ATTACH_SHEET_LIST_PAD = 72;
 const LIST_TAIL_PADDING = 16;
-const FLOATING_COMPOSER_SPACE = 72;
 const EDDIE_POLL_MS = [900, 2200];
 /** Hysteresis avoids flicker when the header strip toggles (no layout shift). */
 const PARENT_ANCHOR_SHOW_AT = 80;
 const PARENT_ANCHOR_HIDE_AT = 36;
 const THREAD_HEADER_ROW_H = 52;
-
-function formatTime(ts: number): string {
-  try {
-    return new Date(ts).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
-  } catch {
-    return '';
-  }
-}
 
 function mergeThreadMessage(
   prev: ChatListMessage[],
@@ -184,29 +187,12 @@ export default function MessageThreadScreen({
   const shell = useMemo(() => getShellTheme(darkMode ? 'dark' : 'light'), [darkMode]);
   const bubbleTokens = useMemo(() => chatBubbleFromTheme(shell), [shell]);
   const { prefs: chatAppearance } = useChatAppearancePrefs();
-  const chatBubbleRadius = chatAppearance.bubbleRadius;
   /** Match main chat wallpaper strength — thread was hardcoded far too strong (0.35–0.5). */
   const threadDoodleOpacity = useMemo(
-    () => doodleOpacityFromStrength(chatAppearance.wallpaperStrength),
-    [chatAppearance.wallpaperStrength]
-  );
-  const bubbleSkinIncomingArr = useMemo(
-    () => buildChatBubbleSkin('incoming', bubbleTokens, chatBubbleRadius),
-    [bubbleTokens, chatBubbleRadius]
-  );
-  const bubbleSkinOutgoingArr = useMemo(
-    () => buildChatBubbleSkin('outgoing', bubbleTokens, chatBubbleRadius),
-    [bubbleTokens, chatBubbleRadius]
+    () => doodleOpacityFromStrength(chatAppearance.wallpaperStrength, darkMode),
+    [chatAppearance.wallpaperStrength, darkMode]
   );
   const bubbleMaxW = useMemo(() => Math.min(Math.floor(windowWidth * 0.82), 420), [windowWidth]);
-  const footerLiftStyle = useChatFooterLift(insets.bottom);
-  const composerBottomInset = useMemo(
-    () =>
-      typeof footerLiftStyle.paddingBottom === 'number'
-        ? footerLiftStyle.paddingBottom
-        : Math.max(insets.bottom, 6) + 8,
-    [footerLiftStyle.paddingBottom, insets.bottom]
-  );
   const listRef = useRef<FlashList<ChatListMessage>>(null);
   const itemsRef = useRef<ChatListMessage[]>([]);
   const nearBottomRef = useRef(true);
@@ -237,19 +223,43 @@ export default function MessageThreadScreen({
   const [error, setError] = useState<string | null>(null);
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
-  const [composerAccessory, setComposerAccessory] = useState<null | { tab: AccessoryTabId }>(null);
-  const [attachSheetOpen, setAttachSheetOpen] = useState(false);
-  const [mediaAttachOpen, setMediaAttachOpen] = useState(false);
   const [customStickerPacks, setCustomStickerPacks] = useState<CustomStickerPack[]>([]);
+  const [rivennExpanded, setRivennExpanded] = useState(false);
   const [replyTarget, setReplyTarget] = useState<ReplyTarget | null>(null);
   const composerRef = useRef<ChatComposerRef>(null);
+  const {
+    composerAccessory,
+    setComposerAccessory,
+    accessoryOpen,
+    accessoryClosing,
+    showAccessoryPanel,
+    completeAccessoryClose,
+    accessoryHeight,
+    onAccessoryLayout,
+    openSmileyPanel,
+    openSubKeyboard,
+    collapseComposerAccessory,
+    onAccessoryCloseOnly,
+    onAccessoryViewChange,
+    onComposerInputFocus,
+  } = useChatComposerPanels(composerRef);
+  const footerLiftStyle = useChatFooterLift(insets.bottom, {
+    accessoryOpen,
+    floatingOverlay: !accessoryOpen,
+  });
+  const composerBottomInset = useMemo(
+    () =>
+      typeof footerLiftStyle.paddingBottom === 'number'
+        ? footerLiftStyle.paddingBottom
+        : chatComposerBottomInset(insets.bottom),
+    [footerLiftStyle.paddingBottom, insets.bottom]
+  );
   const sendLockRef = useRef(false);
   const eddiePollTimers = useRef<ReturnType<typeof setTimeout>[]>([]);
   const [discussionSession, setDiscussionSession] = useState<DiscussionSessionInfo | null>(null);
   const rootId = messageId;
   const parentAgent = isAgentMessage(rootMessage);
-  const accessoryOpen = composerAccessory != null;
-  const attachOrAccessoryOpen = accessoryOpen || attachSheetOpen;
+  const attachOrAccessoryOpen = accessoryOpen;
   const connected = Boolean(userId && chatId);
 
   useEffect(() => {
@@ -310,7 +320,11 @@ export default function MessageThreadScreen({
 
   const syncLocal = useCallback(() => {
     const local = seedMessages
-      .filter((m) => m.replyTo?.messageId === rootId)
+      .filter((m) => {
+        const threadParent = (m as { threadParentMessageId?: string }).threadParentMessageId?.trim();
+        if (threadParent === rootId) return true;
+        return m.replyTo?.messageId === rootId;
+      })
       .sort((a, b) => a.sentAt - b.sentAt);
     setItems(local);
     return local;
@@ -385,15 +399,6 @@ export default function MessageThreadScreen({
       eddiePollTimers.current = [];
     };
   }, []);
-
-  useEffect(() => {
-    if (composerAccessory) setAttachSheetOpen(false);
-  }, [composerAccessory]);
-
-  useEffect(() => {
-    if (!attachSheetOpen) return;
-    Keyboard.dismiss();
-  }, [attachSheetOpen]);
 
   const scheduleEddieReplyPoll = useCallback(() => {
     for (const t of eddiePollTimers.current) clearTimeout(t);
@@ -475,7 +480,7 @@ export default function MessageThreadScreen({
       const s = await fetchDiscussionSession(userId, chatId, rootId);
       setDiscussionSession(s);
     } catch (e) {
-      Alert.alert('Could not end discussion', e instanceof Error ? e.message : String(e));
+      showCircleAlert('Could not end discussion', e instanceof Error ? e.message : String(e));
     }
   }, [userId, chatId, rootId]);
 
@@ -573,18 +578,25 @@ export default function MessageThreadScreen({
   );
 
   const sendChatImage = useCallback(
-    async (localUri: string, width: number, height: number, sticker = false) => {
+    async (
+      localUri: string,
+      width: number,
+      height: number,
+      sticker = false,
+      keepPanelsOpen = false
+    ) => {
       if (!userId || !chatId || !rootId) return;
       if (threadFrozen) {
-        Alert.alert(
+        showCircleAlert(
           'Discussion closed',
           'This timed discussion has ended. You cannot post new replies here.'
         );
         return;
       }
-      setMediaAttachOpen(false);
-      setComposerAccessory(null);
-      Keyboard.dismiss();
+      if (!keepPanelsOpen) {
+        setComposerAccessory(null);
+        Keyboard.dismiss();
+      }
       const clientUploadId = Crypto.randomUUID();
       setSending(true);
       setError(null);
@@ -605,7 +617,7 @@ export default function MessageThreadScreen({
         );
         appendThreadMessage(msg);
       } catch (e) {
-        Alert.alert(sticker ? 'Sticker' : 'Photo', e instanceof Error ? e.message : String(e));
+        showCircleAlert(sticker ? 'Sticker' : 'Photo', e instanceof Error ? e.message : String(e));
       } finally {
         setSending(false);
       }
@@ -614,18 +626,19 @@ export default function MessageThreadScreen({
   );
 
   const sendChatVideo = useCallback(
-    async (picked: PickedVideo) => {
+    async (picked: PickedVideo, keepPanelsOpen = false) => {
       if (!userId || !chatId || !rootId) return;
       if (threadFrozen) {
-        Alert.alert(
+        showCircleAlert(
           'Discussion closed',
           'This timed discussion has ended. You cannot post new replies here.'
         );
         return;
       }
-      setMediaAttachOpen(false);
-      setComposerAccessory(null);
-      Keyboard.dismiss();
+      if (!keepPanelsOpen) {
+        setComposerAccessory(null);
+        Keyboard.dismiss();
+      }
       const clientUploadId = Crypto.randomUUID();
       setSending(true);
       setError(null);
@@ -646,7 +659,7 @@ export default function MessageThreadScreen({
         );
         appendThreadMessage(msg);
       } catch (e) {
-        Alert.alert('Video', e instanceof Error ? e.message : String(e));
+        showCircleAlert('Video', e instanceof Error ? e.message : String(e));
       } finally {
         setSending(false);
       }
@@ -654,11 +667,30 @@ export default function MessageThreadScreen({
     [userId, chatId, rootId, threadPostBody, appendThreadMessage, threadFrozen]
   );
 
+  const onSendMediaBatch = useCallback(
+    async (items: MediaClipRef[]) => {
+      if (!items.length) return;
+      const resolved = await resolveMediaClipBatch(items);
+      for (let i = 0; i < resolved.length; i += 1) {
+        const keepOpen = i < resolved.length - 1;
+        const r = resolved[i]!;
+        if (r.kind === 'image') {
+          await sendChatImage(r.uri, r.width, r.height, false, keepOpen);
+        } else {
+          await sendChatVideo(r.picked, keepOpen);
+        }
+      }
+      setComposerAccessory(null);
+      Keyboard.dismiss();
+    },
+    [sendChatImage, sendChatVideo]
+  );
+
   const sendChatFaceSticker = useCallback(
     async (stickerId: FaceStickerId) => {
       if (!userId || !chatId || !rootId) return;
       if (threadFrozen) {
-        Alert.alert(
+        showCircleAlert(
           'Discussion closed',
           'This timed discussion has ended. You cannot post new replies here.'
         );
@@ -672,7 +704,7 @@ export default function MessageThreadScreen({
       await ex.downloadAsync();
       const localUri = ex.localUri ?? ex.uri;
       if (!localUri) {
-        Alert.alert('Sticker', 'Could not load sticker asset.');
+        showCircleAlert('Sticker', 'Could not load sticker asset.');
         return;
       }
       let width = 200;
@@ -709,7 +741,7 @@ export default function MessageThreadScreen({
         );
         appendThreadMessage(msg);
       } catch (e) {
-        Alert.alert('Sticker', e instanceof Error ? e.message : String(e));
+        showCircleAlert('Sticker', e instanceof Error ? e.message : String(e));
       } finally {
         setSending(false);
       }
@@ -728,7 +760,7 @@ export default function MessageThreadScreen({
     async (tile: FavouriteStickerTile) => {
       if (!userId || !chatId || !rootId) return;
       if (threadFrozen) {
-        Alert.alert(
+        showCircleAlert(
           'Discussion closed',
           'This timed discussion has ended. You cannot post new replies here.'
         );
@@ -753,7 +785,7 @@ export default function MessageThreadScreen({
         );
         appendThreadMessage(msg);
       } catch (e) {
-        Alert.alert('Sticker', e instanceof Error ? e.message : String(e));
+        showCircleAlert('Sticker', e instanceof Error ? e.message : String(e));
       } finally {
         setSending(false);
       }
@@ -765,20 +797,14 @@ export default function MessageThreadScreen({
     const text = draft.trim();
     if (!text || !userId || !chatId || !rootId || sendLockRef.current) return;
     if (threadFrozen) {
-      Alert.alert(
+      showCircleAlert(
         'Discussion closed',
         'This timed discussion has ended. You cannot post new replies here.'
       );
       return;
     }
-    const loneSticker = normalizeFaceStickerKey(text);
-    if (loneSticker) {
-      setDraft('');
-      void sendChatFaceSticker(loneSticker);
-      return;
-    }
     setComposerAccessory(null);
-    const mentionsEddie = /\beddie\b/i.test(text);
+    const mentionsRivenn = RIVENN_NATURAL_MENTION_RE.test(text);
     const pendingReply = replyTarget ? replySnapshotFromTarget(replyTarget) : undefined;
     const clientUploadId = Crypto.randomUUID();
     const optimisticId = `pending-text-${clientUploadId}`;
@@ -822,7 +848,7 @@ export default function MessageThreadScreen({
       if (agentReply) {
         appendThreadMessage(agentReply);
         scrollThreadToEnd();
-      } else if (parentAgent === 'eddie' || mentionsEddie) {
+      } else if (parentAgent === 'eddie' || parentAgent === 'ghost' || mentionsRivenn) {
         scheduleEddieReplyPoll();
       }
     } catch (e) {
@@ -830,9 +856,9 @@ export default function MessageThreadScreen({
       const msg = e instanceof Error ? e.message : String(e);
       setError(msg);
       if (msg.toLowerCase().includes('discussion_closed') || msg.includes('409')) {
-        Alert.alert('Discussion closed', 'This thread is no longer accepting messages.');
+        showCircleAlert('Discussion closed', 'This thread is no longer accepting messages.');
       } else {
-        Alert.alert('Send failed', msg);
+        showCircleAlert('Send failed', msg);
       }
     } finally {
       sendLockRef.current = false;
@@ -855,40 +881,65 @@ export default function MessageThreadScreen({
     threadFrozen,
   ]);
 
-  const openSmileyPanel = useCallback(() => {
-    setComposerAccessory({ tab: 'emoji' });
-    requestAnimationFrame(() => composerRef.current?.focusInput());
-  }, []);
-
-  const onAccessoryCloseOnly = useCallback(() => {
-    setComposerAccessory(null);
-  }, []);
-
-  const openSmileyFromAttachSheet = useCallback(() => {
-    setAttachSheetOpen(false);
-    openSmileyPanel();
-  }, [openSmileyPanel]);
-
-  const openMediaFromAttachSheet = useCallback(() => {
-    if (!connected) return;
-    setAttachSheetOpen(false);
-    setComposerAccessory(null);
-    Keyboard.dismiss();
-    setMediaAttachOpen(true);
-  }, [connected]);
-
-  const onAccessoryTabChange = useCallback((tab: AccessoryTabId) => {
-    setComposerAccessory((prev) => (prev ? { tab } : { tab }));
-  }, []);
+  const sendEmojiMessage = useCallback(
+    (emoji: string) => {
+      const text = emoji.trim();
+      if (!text || !userId || !chatId || !rootId || threadFrozen) return;
+      setComposerAccessory(null);
+      const pendingReply = replyTarget ? replySnapshotFromTarget(replyTarget) : undefined;
+      const clientUploadId = Crypto.randomUUID();
+      const optimisticId = `pending-text-${clientUploadId}`;
+      setItems((prev) => [
+        ...prev,
+        {
+          id: optimisticId,
+          sentAt: Date.now(),
+          kind: 'text',
+          text,
+          senderId: userId,
+          senderDisplayName: 'You',
+          status: 'sending',
+          clientUploadId,
+          ...(pendingReply ? { replyTo: pendingReply } : {}),
+        },
+      ]);
+      scrollThreadToEnd();
+      const postBody = threadPostBody({ type: 'text', text, clientUploadId });
+      clearReplyTarget();
+      void (async () => {
+        try {
+          const msg = await postMessage(userId, chatId, postBody);
+          setItems((prev) => mergeThreadMessage(prev, msg, optimisticId));
+          onMessagePosted?.(msg);
+          notifyThreadNewMessage(userId);
+        } catch (e) {
+          setItems((prev) => prev.filter((m) => m.id !== optimisticId));
+          showCircleAlert('Send failed', e instanceof Error ? e.message : String(e));
+        }
+      })();
+    },
+    [
+      userId,
+      chatId,
+      rootId,
+      threadFrozen,
+      threadPostBody,
+      replyTarget,
+      clearReplyTarget,
+      scrollThreadToEnd,
+      notifyThreadNewMessage,
+      onMessagePosted,
+    ]
+  );
 
   const appendDraftChar = useCallback((ch: string) => {
     setDraft((d) => `${d}${ch}`);
   }, []);
 
   const askEddieCoach = useCallback(
-    async (query: string) => {
+    async (query: string, opts?: { mode?: 'private' | 'global'; priorTurns?: { role: 'user' | 'assistant'; text: string }[] }) => {
       if (!userId || !chatId) throw new Error('Thread is not ready yet.');
-      const { text } = await postEddieCoach(userId, chatId, query);
+      const { text } = await postEddieCoach(userId, chatId, query, opts);
       return text;
     },
     [userId, chatId]
@@ -908,162 +959,211 @@ export default function MessageThreadScreen({
   const listBottomPad = useMemo(
     () =>
       LIST_TAIL_PADDING +
-      FLOATING_COMPOSER_SPACE +
-      composerBottomInset +
-      (composerAccessory ? ACCESSORY_LIST_PAD : 0) +
-      (attachSheetOpen ? ATTACH_SHEET_LIST_PAD : 0) +
-      (replyTarget ? 48 : 0),
-    [composerBottomInset, composerAccessory, attachSheetOpen, replyTarget]
+      footerTypingReserve +
+      (composerAccessory ? Math.max(0, accessoryHeight - footerColumnHeight) : 0),
+    [footerTypingReserve, composerAccessory, accessoryHeight, footerColumnHeight]
   );
 
-  const renderRow = ({ item }: { item: ChatListMessage }) => {
-    const isThreadRoot = item.id === rootId;
-    const author = chatMessageAuthorLabel(item, userId);
-    const outgoing =
-      userId && 'senderId' in item && typeof item.senderId === 'string' && item.senderId === userId;
-    const body = rowBody(item);
-    const time = formatTime(item.sentAt);
-    const isSticker = item.kind === 'image' && messageUsesStickerImageLayout(item);
-    const imageUri =
-      item.kind === 'image' && typeof item.mediaUrl === 'string'
-        ? sanitizePublicMediaUrl(item.mediaUrl)
+  const renderRow = useCallback(
+    ({ item, index }: { item: ChatListMessage; index: number }) => {
+      const isThreadRoot = item.id === rootId;
+      const outgoing = isOutgoingChatMessage(item, userId);
+      const body = rowBody(item);
+      const time = formatBubbleTime(new Date(item.sentAt));
+      const isSticker = item.kind === 'image' && messageUsesStickerImageLayout(item);
+      const imageUri =
+        item.kind === 'image' && typeof item.mediaUrl === 'string'
+          ? sanitizePublicMediaUrl(item.mediaUrl)
+          : null;
+      const nameColor = chatAuthorColorForMessage(item, userId, darkMode);
+      const showQuote =
+        item.replyTo &&
+        typeof item.replyTo.messageId === 'string' &&
+        item.replyTo.messageId !== rootId;
+      const isPlainText = item.kind === 'text' || item.kind == null;
+      const isRichMedia =
+        item.kind === 'image' ||
+        item.kind === 'image_pending' ||
+        item.kind === 'video' ||
+        item.kind === 'video_pending';
+      const group = bubbleGroupContextForMessage(listData, index, userId, {
+        skipTail: isSticker,
+      });
+      const receiptStatus = outgoing
+        ? outgoingReceiptStatus(item, userId, mode, null)
         : null;
-    const nameColor = chatAuthorColorForMessage(item, userId, darkMode);
-    const showQuote =
-      item.replyTo &&
-      typeof item.replyTo.messageId === 'string' &&
-      item.replyTo.messageId !== rootId;
+      const showInlineTextMeta =
+        isPlainText && item.kind !== 'deleted' && !isSticker;
+      const isEdited = Boolean((item as { editedAt?: number }).editedAt);
+      const bubbleOverflow =
+        isRichMedia || isSticker ? ('hidden' as const) : CHAT_BUBBLE_WEB_OVERFLOW;
 
-    const textRaw = item.kind === 'text' || item.kind == null ? item.text || '' : '';
-    const agentKind = isAgentMessage(item);
-    const isGhostNotice =
-      messageHasGhostGuideMarker(textRaw) ||
-      agentKind === 'ghost' ||
-      ('senderId' in item && item.senderId === GHOST_AGENT_ID);
-    if (isGhostNotice && textRaw.trim()) {
-      const ghostGuidePayload = parseGhostGuidePayload(textRaw);
-      const guide = ghostGuidePayload.guide ?? fallbackGhostGuide(lang);
-      return (
-        <View style={[styles.msgRow, styles.msgRowIn, isThreadRoot && styles.msgRowThreadRoot]}>
-          <GhostAgentChatCard
-            guide={guide}
-            darkMode={darkMode}
-            lang={guide.lang || lang}
-            trustSessionUserId={userId}
-            maxWidth={bubbleMaxW}
-            warnedUserName={chatMessageAuthorLabel(item, userId)}
-            linkedAfterTombstone
-          />
-        </View>
-      );
-    }
-
-    const bubbleSide = outgoing ? 'outgoing' : 'incoming';
-    const bubbleChrome = [
-      ...(outgoing ? bubbleSkinOutgoingArr : bubbleSkinIncomingArr),
-      styles.bubbleFlat,
-      CHAT_BUBBLE_WEB_FLAT,
-      chatBubbleFlatExtras,
-      { maxWidth: bubbleMaxW, position: 'relative' as const },
-    ];
-    const bubble = (
-      <View
-        {...(Platform.OS === 'web' ? { dataSet: { chatBubble: 'true' } } : {})}
-        style={[...(isSticker ? [styles.bubbleSticker] : bubbleChrome)]}
-      >
-        {showQuote && item.replyTo ? (
-          <MessageInlineReply
-            reply={item.replyTo}
-            currentUserId={userId}
-            bubbleVariant={outgoing ? 'outgoing' : 'incoming'}
-            dense
-            onPressOrig={() => {
-              const target = listData.find((m) => m.id === item.replyTo?.messageId);
-              if (target) startReplyToMessage(target);
-            }}
-          />
-        ) : null}
-        {item.kind === 'image' && imageUri ? (
-          <Image
-            source={{ uri: imageUri }}
+      const textRaw = item.kind === 'text' || item.kind == null ? item.text || '' : '';
+      const agentKind = isAgentMessage(item);
+      const isGhostNotice =
+        messageHasGhostGuideMarker(textRaw) ||
+        agentKind === 'ghost' ||
+        ('senderId' in item && item.senderId === GHOST_AGENT_ID);
+      if (isGhostNotice && textRaw.trim()) {
+        const ghostGuidePayload = parseGhostGuidePayload(textRaw);
+        const guide = ghostGuidePayload.guide ?? fallbackGhostGuide(lang);
+        return (
+          <View
             style={[
-              isSticker ? styles.threadStickerImg : styles.threadPhotoImg,
-              item.width && item.height
-                ? { aspectRatio: Math.max(0.4, item.width / Math.max(1, item.height)) }
-                : null,
-            ]}
-            contentFit="contain"
-          />
-        ) : item.kind === 'deleted' ? (
-          <Text
-            style={[
-              styles.bubbleBody,
-              styles.threadDeletedBody,
-              { color: outgoing ? bubbleTokens.metaOutgoing : bubbleTokens.metaIncoming },
+              styles.msgRow,
+              styles.msgRowIn,
+              isThreadRoot && styles.msgRowThreadRoot,
+              group.spacingTop ? { marginTop: group.spacingTop } : null,
             ]}
           >
-            {deletedMessageTombstoneText(item, lang)}
-          </Text>
-        ) : (
-          <Text
-            style={[
-              styles.bubbleBody,
-              { color: outgoing ? bubbleTokens.textOutgoing : bubbleTokens.textIncoming },
-            ]}
-          >
-            {body}
-          </Text>
-        )}
-        {item.kind !== 'deleted' ? (
-          <View style={styles.bubbleMetaRow}>
-            <Text
+            <GhostAgentChatCard
+              guide={guide}
+              darkMode={darkMode}
+              lang={guide.lang || lang}
+              trustSessionUserId={userId}
+              maxWidth={bubbleMaxW}
+              warnedUserName={chatMessageAuthorLabel(item, userId)}
+              linkedAfterTombstone
+            />
+          </View>
+        );
+      }
+
+      const author = chatMessageAuthorLabel(item, userId);
+      const imageFlush = isRichMedia && !isSticker && !showQuote;
+
+      const bubbleInner = (
+        <>
+          {showQuote && item.replyTo ? (
+            <MessageInlineReply
+              reply={item.replyTo}
+              currentUserId={userId}
+              bubbleVariant={outgoing ? 'outgoing' : 'incoming'}
+              dense
+              onPressOrig={() => {
+                const target = listData.find((m) => m.id === item.replyTo?.messageId);
+                if (target) startReplyToMessage(target);
+              }}
+            />
+          ) : null}
+          {item.kind === 'image' && imageUri ? (
+            <Image
+              source={{ uri: imageUri }}
               style={[
-                styles.bubbleTime,
-                { color: outgoing ? bubbleTokens.metaOutgoing : bubbleTokens.metaIncoming },
+                isSticker ? styles.threadStickerImg : styles.threadPhotoImg,
+                item.width && item.height
+                  ? { aspectRatio: Math.max(0.4, item.width / Math.max(1, item.height)) }
+                  : null,
+              ]}
+              contentFit="contain"
+            />
+          ) : item.kind === 'deleted' ? (
+            <TextBubble
+              text={deletedMessageTombstoneText(item, lang)}
+              time={time}
+              isOutgoing={outgoing}
+              showInlineMeta={showInlineTextMeta}
+              receiptStatus={receiptStatus ?? undefined}
+              darkMode={darkMode}
+              textStyle={[
+                styles.bubbleBody,
+                styles.threadDeletedBody,
+                {
+                  color: outgoing ? bubbleTokens.metaOutgoing : bubbleTokens.metaIncoming,
+                },
+              ]}
+              metaIncomingColor={bubbleTokens.metaIncoming}
+              metaOutgoingColor={bubbleTokens.metaOutgoing}
+            />
+          ) : (
+            <TextBubble
+              text={isPlainText ? item.text : body}
+              time={time}
+              isOutgoing={outgoing}
+              edited={isEdited}
+              showInlineMeta={showInlineTextMeta}
+              receiptStatus={receiptStatus ?? undefined}
+              darkMode={darkMode}
+              textStyle={[
+                styles.bubbleBody,
+                {
+                  color: outgoing ? bubbleTokens.textOutgoing : bubbleTokens.textIncoming,
+                },
+              ]}
+              metaIncomingColor={bubbleTokens.metaIncoming}
+              metaOutgoingColor={bubbleTokens.metaOutgoing}
+            />
+          )}
+        </>
+      );
+
+      return (
+        <View
+          style={[
+            styles.msgRow,
+            outgoing ? styles.msgRowOut : styles.msgRowIn,
+            isThreadRoot && styles.msgRowThreadRoot,
+            group.spacingTop ? { marginTop: group.spacingTop } : null,
+          ]}
+        >
+          {group.showSenderName ? (
+            <Text style={[styles.senderLabel, { color: nameColor }]} numberOfLines={1}>
+              {author}
+            </Text>
+          ) : null}
+          <SwipeableMessageBubble
+            onQuickReply={() => startReplyToMessage(item)}
+            isOutgoing={outgoing}
+            doubleTapEnabled
+            swipeEnabled
+          >
+            <ChatBubbleWithTail
+              side={outgoing ? 'outgoing' : 'incoming'}
+              backgroundColor={outgoing ? bubbleTokens.outgoingBg : bubbleTokens.incomingBg}
+              borderColor={outgoing ? bubbleTokens.outgoingBorder : bubbleTokens.incomingBorder}
+              darkMode={darkMode}
+              maxWidth={bubbleMaxW}
+              cornerRadii={group.bubbleCornerStyle}
+              showTail={group.bubbleShowTail && !isSticker}
+              flush={imageFlush}
+              sticker={isSticker}
+              style={[
+                styles.bubbleFlat,
+                CHAT_BUBBLE_WEB_FLAT,
+                { overflow: bubbleOverflow },
               ]}
             >
-              {time}
-            </Text>
-          </View>
-        ) : null}
-      </View>
-    );
-
-    return (
-      <View
-        style={[
-          styles.msgRow,
-          outgoing ? styles.msgRowOut : styles.msgRowIn,
-          isThreadRoot && styles.msgRowThreadRoot,
-        ]}
-      >
-        {!outgoing ? (
-          <Text style={[styles.senderLabel, { color: nameColor }]} numberOfLines={1}>
-            {author}
-          </Text>
-        ) : null}
-        <SwipeableMessageBubble
-          onQuickReply={() => startReplyToMessage(item)}
-          doubleTapEnabled
-          swipeEnabled={Platform.OS !== 'web'}
-        >
-          {bubble}
-        </SwipeableMessageBubble>
-      </View>
-    );
-  };
+              {bubbleInner}
+            </ChatBubbleWithTail>
+          </SwipeableMessageBubble>
+        </View>
+      );
+    },
+    [
+      rootId,
+      userId,
+      darkMode,
+      listData,
+      lang,
+      bubbleMaxW,
+      bubbleTokens,
+      mode,
+      startReplyToMessage,
+    ]
+  );
 
   return (
     <SafeAreaView
       style={[
         styles.safe,
-        { backgroundColor: darkMode ? '#000000' : CHAT_TILE_BASE_COLOR },
+        { backgroundColor: darkMode ? CHAT_TILE_DARK_BASE_COLOR : shell.surface },
       ]}
       edges={['top', 'left', 'right']}
     >
       <TiledChatPattern
-        baseColor={darkMode ? '#000000' : CHAT_TILE_BASE_COLOR}
-        baseGradient={darkMode ? undefined : CHAT_WALLPAPER_GRADIENT}
+        baseColor={darkMode ? CHAT_TILE_DARK_BASE_COLOR : CHAT_TILE_BASE_COLOR}
+        baseGradient={darkMode ? CHAT_WALLPAPER_GRADIENT_DARK : CHAT_WALLPAPER_GRADIENT}
+        tileAssetModule={darkMode ? CHAT_DOODLE_DARK_ASSET : undefined}
         doodleOpacity={threadDoodleOpacity}
       />
       <KeyboardAvoidingView
@@ -1144,13 +1244,16 @@ export default function MessageThreadScreen({
               <View
                 style={[
                   styles.discussionBanner,
-                  { backgroundColor: darkMode ? '#1e3a5f' : '#e0f2fe', borderColor: darkMode ? '#334155' : '#bae6fd' },
+                  {
+                    backgroundColor: darkMode ? theme.surface2 : theme.chatTranslationBg,
+                    borderColor: theme.border,
+                  },
                 ]}
               >
                 {discussionSession.active ? (
                   <>
                     <Text
-                      style={[styles.discussionBannerText, { color: darkMode ? '#e0f2fe' : '#0c4a6e' }]}
+                      style={[styles.discussionBannerText, { color: theme.textSecondary }]}
                       numberOfLines={2}
                     >
                       {discussionEndsLabel
@@ -1162,6 +1265,7 @@ export default function MessageThreadScreen({
                         onPress={() => void endDiscussionEarly()}
                         style={({ pressed }) => [
                           styles.discussionEndBtn,
+                          { backgroundColor: theme.accent },
                           pressed && { opacity: 0.85 },
                         ]}
                         accessibilityRole="button"
@@ -1173,7 +1277,7 @@ export default function MessageThreadScreen({
                   </>
                 ) : (
                   <Text
-                    style={[styles.discussionBannerText, { color: darkMode ? '#fecaca' : '#991b1b' }]}
+                    style={[styles.discussionBannerText, { color: theme.settingsDestructive }]}
                     numberOfLines={2}
                   >
                     This discussion window has ended — you cannot post new replies here.
@@ -1212,21 +1316,16 @@ export default function MessageThreadScreen({
             )}
 
             {attachOrAccessoryOpen ? (
-              <Animated.View
-                entering={premiumEnter.fade}
-                exiting={premiumExit.fade}
-                style={[styles.accessoryBackdrop, { bottom: footerTypingReserve }]}
-              >
+              <View style={styles.accessoryBackdrop}>
                 <Pressable
                   accessibilityRole="button"
                   accessibilityLabel="Dismiss panels"
                   onPress={() => {
                     onAccessoryCloseOnly();
-                    setAttachSheetOpen(false);
                   }}
                   style={StyleSheet.absoluteFillObject}
                 />
-              </Animated.View>
+              </View>
             ) : null}
 
             <ChatScrollToLatestFab
@@ -1238,78 +1337,86 @@ export default function MessageThreadScreen({
             />
 
             <View
+              pointerEvents={attachOrAccessoryOpen ? 'auto' : 'box-none'}
               onLayout={(e) => setFooterColumnHeight(e.nativeEvent.layout.height)}
-              pointerEvents="box-none"
-              style={[styles.footerColumn, footerLiftStyle]}
+              style={[
+                styles.footerColumn,
+                !attachOrAccessoryOpen && styles.footerColumnFloat,
+                attachOrAccessoryOpen && styles.footerColumnDocked,
+                attachOrAccessoryOpen && {
+                  backgroundColor: theme.surface2,
+                  borderColor: theme.border,
+                },
+                footerLiftStyle,
+              ]}
             >
-              {attachSheetOpen ? (
-                <Animated.View
-                  entering={SlideInDown.springify().damping(17).stiffness(220)}
-                  exiting={SlideOutDown.duration(200)}
-                  style={styles.accessoryPanelWrap}
+              <View style={styles.composerInset} pointerEvents="box-none">
+                <ComposerBar
+                  ref={composerRef}
+                  value={draft}
+                  onChangeText={setDraft}
+                  onSend={() => void send()}
+                  connected={connected}
+                  darkMode={darkMode}
+                  floatingFooter
+                  compactDensity={BRAND_CHAT_COMPOSER_COMPACT_DENSITY}
+                  replyTarget={replyTarget}
+                  onClearReply={clearReplyTarget}
+                  accessoryOpen={accessoryOpen}
+                  onOpenSubKeyboard={() => openSubKeyboard('emoji')}
+                  onOpenSmileyPanel={openSmileyPanel}
+                  onOpenMediaPicker={() => {
+                    if (!connected) return;
+                    openSubKeyboard('media');
+                  }}
+                  onCollapseAccessory={collapseComposerAccessory}
+                  onInputFocus={onComposerInputFocus}
+                  voiceCaptureEnabled={false}
+                  inputPlaceholder={composerPlaceholder}
+                  mentionSessionUserId={null}
+                />
+              </View>
+              {showAccessoryPanel ? (
+                <KeyboardAccessorySlot
+                  visible={!accessoryClosing}
+                  onExitComplete={completeAccessoryClose}
+                  onLayout={onAccessoryLayout}
                 >
-                  <ChatAttachSheet
-                    darkMode={darkMode}
-                    onOpenSmiley={openSmileyFromAttachSheet}
-                    onOpenMedia={openMediaFromAttachSheet}
-                  />
-                </Animated.View>
-              ) : null}
-              <ComposerBar
-                ref={composerRef}
-                value={draft}
-                onChangeText={setDraft}
-                onSend={() => void send()}
-                connected={connected}
-                darkMode={darkMode}
-                floatingFooter
-                replyTarget={replyTarget}
-                onClearReply={clearReplyTarget}
-                accessoryOpen={accessoryOpen}
-                attachSheetOpen={attachSheetOpen}
-                onAttachSheetOpenChange={setAttachSheetOpen}
-                onOpenSmileyPanel={openSmileyPanel}
-                onOpenMediaPicker={() => {
-                  if (!connected) return;
-                  setComposerAccessory(null);
-                  Keyboard.dismiss();
-                  setMediaAttachOpen(true);
-                }}
-                onCollapseAccessory={() => {
-                  setComposerAccessory(null);
-                  requestAnimationFrame(() => composerRef.current?.focusInput());
-                }}
-                voiceCaptureEnabled={false}
-                inputPlaceholder={composerPlaceholder}
-                mentionSessionUserId={null}
-              />
-              {composerAccessory ? (
-                <Animated.View
-                  entering={SlideInDown.springify().damping(17).stiffness(220)}
-                  exiting={SlideOutDown.duration(200)}
-                  style={styles.accessoryPanelWrap}
-                >
-                  <ChatComposerAccessoryPanel
-                    darkMode={darkMode}
-                    connected={connected}
-                    activeTab={composerAccessory.tab}
-                    onTabChange={onAccessoryTabChange}
-                    onPickChar={appendDraftChar}
-                    onClose={onAccessoryCloseOnly}
-                    onSendFaceSticker={(id) => {
-                      void sendChatFaceSticker(id);
-                    }}
-                    onEddieCoachAsk={parentAgent === 'eddie' ? askEddieCoach : undefined}
-                    customStickerPacks={customStickerPacks}
-                    onSendCustomSticker={(_packId, _stickerId, uri, w, h) => {
-                      void sendChatCustomSticker(uri, w, h);
-                    }}
-                    favouriteStickerTiles={[]}
-                    onSendFavouriteSticker={(t) => {
-                      void sendFavouriteStickerResend(t);
-                    }}
-                  />
-                </Animated.View>
+                  <View style={styles.accessoryPanelWrap}>
+                    <ChatSubKeyboardPanel
+                      darkMode={darkMode}
+                      connected={connected}
+                      view={composerAccessory.view}
+                      onViewChange={onAccessoryViewChange}
+                      onClose={onAccessoryCloseOnly}
+                      onPickChar={appendDraftChar}
+                      onPickImage={(uri, w, h) => {
+                        void sendChatImage(uri, w, h, false);
+                      }}
+                      onPickVideo={(picked) => {
+                        void sendChatVideo(picked);
+                      }}
+                      onSendMediaBatch={onSendMediaBatch}
+                      onAfterMediaPick={onAccessoryCloseOnly}
+                      onSendFaceSticker={(id) => {
+                        void sendChatFaceSticker(id);
+                      }}
+                      onEddieCoachAsk={parentAgent === 'eddie' ? askEddieCoach : undefined}
+                      userId={userId}
+                      chatId={chatId}
+                      onExpandRivenn={() => setRivennExpanded(true)}
+                      customStickerPacks={customStickerPacks}
+                      onSendCustomSticker={(_packId, _stickerId, uri, w, h) => {
+                        void sendChatCustomSticker(uri, w, h);
+                      }}
+                      favouriteStickerTiles={[]}
+                      onSendFavouriteSticker={(t) => {
+                        void sendFavouriteStickerResend(t);
+                      }}
+                      onSendEmojiSticker={(emoji) => sendEmojiMessage(emoji)}
+                    />
+                  </View>
+                </KeyboardAccessorySlot>
               ) : null}
             </View>
           </>
@@ -1317,17 +1424,17 @@ export default function MessageThreadScreen({
         </View>
       </KeyboardAvoidingView>
 
-      <ChatMediaAttachModal
-        visible={mediaAttachOpen}
-        onClose={() => setMediaAttachOpen(false)}
+      <RivennCoachExpanded
+        visible={rivennExpanded}
         darkMode={darkMode}
-        onPickImage={(uri, w, h) => {
-          void sendChatImage(uri, w, h, false);
-        }}
-        onPickVideo={(picked) => {
-          void sendChatVideo(picked);
-        }}
+        connected={connected}
+        userId={userId}
+        chatId={chatId}
+        onAsk={parentAgent === 'eddie' ? askEddieCoach : undefined}
+        onInsert={appendDraftChar}
+        onClose={() => setRivennExpanded(false)}
       />
+
     </SafeAreaView>
   );
 }
@@ -1438,17 +1545,38 @@ const styles = StyleSheet.create({
     borderBottomColor: 'rgba(148, 163, 184, 0.35)',
   },
   senderLabel: {
-    fontSize: 13,
-    fontWeight: '800',
+    fontSize: 12,
+    fontWeight: '600',
+    marginLeft: 0,
+    marginBottom: 0,
+    letterSpacing: 0.1,
+  },
+  threadBubbleMetaFooter: {
+    marginTop: 3,
+    marginBottom: 1,
+    maxWidth: '100%',
+  },
+  threadBubbleMetaFooterIn: {
+    alignSelf: 'flex-start',
     marginLeft: 4,
-    marginBottom: 4,
-    letterSpacing: 0.15,
   },
-  bubbleFlat: {
-    elevation: 0,
-    boxShadow: 'none',
-    opacity: 1,
+  threadBubbleMetaFooterOut: {
+    alignSelf: 'flex-end',
+    marginRight: 4,
   },
+  threadBubbleMetaTime: {
+    fontSize: 11,
+    fontWeight: '500',
+    fontVariant: ['tabular-nums'],
+    opacity: 0.88,
+  },
+  bubbleFlat: Platform.OS === 'web'
+    ? {
+        elevation: 0,
+        boxShadow: 'none',
+        opacity: 1,
+      }
+    : { opacity: 1 },
   bubbleBody: {
     fontSize: 15,
     lineHeight: 20,
@@ -1520,6 +1648,7 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     fontSize: 13,
   },
+  /** Dim layer runs to the screen bottom; the docked footer sheet covers it. */
   accessoryBackdrop: {
     ...StyleSheet.absoluteFillObject,
     zIndex: 4,
@@ -1530,12 +1659,33 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
   },
   footerColumn: {
-    flexShrink: 0,
     width: '100%',
     zIndex: 8,
-    paddingHorizontal: 10,
     backgroundColor: 'transparent',
     borderTopWidth: 0,
+  },
+  footerColumnFloat: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    bottom: 0,
+  },
+  /**
+   * Accessory panel open → footer becomes one continuous docked sheet: shared
+   * surface behind composer + panel, full-bleed sides, rounded top edge.
+   * Surface color is set inline (dark-mode aware).
+   */
+  footerColumnDocked: {
+    paddingTop: 6,
+    borderTopLeftRadius: 18,
+    borderTopRightRadius: 18,
+    borderTopWidth: StyleSheet.hairlineWidth,
+  },
+  /** Side insets for the input pill (the panel below stays full-bleed). */
+  composerInset: {
+    width: '100%',
+    paddingHorizontal: 6,
+    paddingBottom: 0,
   },
   bubbleSticker: {
     borderWidth: 0,

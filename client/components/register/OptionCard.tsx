@@ -63,6 +63,8 @@ export function OptionCard({
   );
 }
 
+const isWeb = Platform.OS === 'web';
+
 function makeStyles(theme: any) {
   return StyleSheet.create({
     card: {
@@ -71,7 +73,7 @@ function makeStyles(theme: any) {
       borderWidth: 1,
       borderColor: theme.inputBorder,
       overflow: 'hidden',
-      marginBottom: spacing.lg,
+      marginBottom: isWeb ? spacing.sm : spacing.lg,
       ...Platform.select({
         ios: {
           shadowColor: '#000',
@@ -109,16 +111,16 @@ function makeStyles(theme: any) {
     cardHeader: {
       flexDirection: 'row',
       alignItems: 'center',
-      padding: spacing.xl,
-      gap: spacing.lg,
+      padding: isWeb ? spacing.md : spacing.xl,
+      gap: isWeb ? spacing.md : spacing.lg,
     },
     cardHeaderPressable: {
       width: '100%',
     },
     iconContainer: {
-      width: 56,
-      height: 56,
-      borderRadius: 28,
+      width: isWeb ? 40 : 56,
+      height: isWeb ? 40 : 56,
+      borderRadius: isWeb ? 20 : 28,
       backgroundColor: theme.surface,
       alignItems: 'center',
       justifyContent: 'center',
@@ -129,7 +131,7 @@ function makeStyles(theme: any) {
       flex: 1,
     },
     title: {
-      fontSize: 18,
+      fontSize: isWeb ? 15 : 18,
       fontWeight: '700',
       color: theme.text,
       marginBottom: 4,
@@ -138,13 +140,13 @@ function makeStyles(theme: any) {
       color: theme.accent,
     },
     description: {
-      fontSize: 14,
+      fontSize: isWeb ? 12 : 14,
       color: theme.textMuted,
-      lineHeight: 20,
+      lineHeight: isWeb ? 17 : 20,
     },
     cardContent: {
-      paddingHorizontal: 20,
-      paddingBottom: 16,
+      paddingHorizontal: isWeb ? 14 : 20,
+      paddingBottom: isWeb ? 12 : 16,
     },
   });
 }

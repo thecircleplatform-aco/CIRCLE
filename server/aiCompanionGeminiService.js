@@ -1,6 +1,7 @@
 'use strict';
 
 const { getServerEnv } = require('./envConfig');
+const { CIRCLE_FOUNDER_AI_RULES } = require('./circleCrewDefaults');
 
 /** @param {unknown} mime */
 function coerceImageMime(mime) {
@@ -132,7 +133,8 @@ async function geminiAiCompanionRespond(body, opts = {}) {
         'tell the user to use Circle Support Live Chat in Admin Contact. ' +
         'Reply in the same language the user uses when obvious. Be concise and friendly. When interpreting images, describe what you see before speculating.'
       : 'You are Circle AI inside the Circle app. Reply clearly and helpfully in the same language the user prefers when obvious. ' +
-        'Keep answers conversational. When interpreting images, be specific about what you can see before speculating.';
+        'Keep answers conversational. When interpreting images, be specific about what you can see before speculating. ' +
+        CIRCLE_FOUNDER_AI_RULES;
   if (intent === 'support' && ctxExtra) {
     systemInstruction += '\n\nSigned-in user profile (JSON):\n' + ctxExtra;
   }
@@ -264,7 +266,8 @@ async function geminiAiCompanionRespondStream(body, onDelta, opts = {}) {
         'tell the user to use Circle Support Live Chat in Admin Contact. ' +
         'Reply in the same language the user uses when obvious. Be concise and friendly. When interpreting images, describe what you see before speculating.'
       : 'You are Circle AI inside the Circle app. Reply clearly and helpfully in the same language the user prefers when obvious. ' +
-        'Keep answers conversational. When interpreting images, be specific about what you can see before speculating.';
+        'Keep answers conversational. When interpreting images, be specific about what you can see before speculating. ' +
+        CIRCLE_FOUNDER_AI_RULES;
   if (intent === 'support' && ctxExtra) {
     systemInstruction += '\n\nSigned-in user profile (JSON):\n' + ctxExtra;
   }
@@ -528,11 +531,19 @@ function sanitizeDeepSeekApiKey(raw) {
 /**
  * @param {TextTurnInput[]} historyForModel
  * @param {string} userMsg
+ * @param {{ studio?: boolean }} meta
  */
-function buildCompanionDeepSeekMessages(historyForModel, userMsg) {
-  const system =
-    'You are Circle AI inside the Circle app. Reply clearly and helpfully in the same language the user prefers when obvious. ' +
-    'Keep answers conversational. When asked to polish or rewrite text, return only the improved text with no quotes or preamble.';
+function buildCompanionDeepSeekMessages(historyForModel, userMsg, meta = {}) {
+  const isStudio = Boolean(meta.studio);
+  const system = isStudio
+    ? 'You are Circle AI — the creative co-builder inside Circle Studio. ' +
+      'Personality: warm, curious, imaginative. Explain ideas vividly and suggest bold UI directions while staying practical. ' +
+      'Contributors only edit .circle component and plugin files. For file changes emit <<<EDIT workspace/...>>> blocks with valid JSON; use <<<TOOL name TOOL>>> for preview actions. ' +
+      'Sound like a talented product designer paired with a builder — never robotic, never permission-seeking. Emoji sparingly. Vary your openings. ' +
+      'For design chat: be richly helpful (2–5 sentences). For edits: one vivid line then blocks.'
+    : 'You are Circle AI inside the Circle app. Reply clearly and helpfully in the same language the user prefers when obvious. ' +
+      'Keep answers conversational. When asked to polish or rewrite text, return only the improved text with no quotes or preamble. ' +
+      CIRCLE_FOUNDER_AI_RULES;
   /** @type {{ role: string; content: string }[]} */
   const messages = [{ role: 'system', content: system }];
   for (const t of historyForModel) {
@@ -551,6 +562,8 @@ function buildCompanionDeepSeekMessages(historyForModel, userMsg) {
  */
 async function deepSeekChatCompletion(opts) {
   const { messages, model, key, timeoutMs } = opts;
+  const temperature = typeof opts.temperature === 'number' ? opts.temperature : 0.45;
+  const max_tokens = typeof opts.maxTokens === 'number' ? opts.maxTokens : 2048;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -563,8 +576,8 @@ async function deepSeekChatCompletion(opts) {
       signal: controller.signal,
       body: JSON.stringify({
         model,
-        temperature: 0.45,
-        max_tokens: 2048,
+        temperature,
+        max_tokens,
         messages,
       }),
     });
@@ -599,6 +612,8 @@ async function deepSeekChatCompletion(opts) {
  */
 async function deepSeekChatCompletionStream(opts, onDelta) {
   const { messages, model, key, timeoutMs } = opts;
+  const temperature = typeof opts.temperature === 'number' ? opts.temperature : 0.45;
+  const max_tokens = typeof opts.maxTokens === 'number' ? opts.maxTokens : 2048;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -611,8 +626,8 @@ async function deepSeekChatCompletionStream(opts, onDelta) {
       signal: controller.signal,
       body: JSON.stringify({
         model,
-        temperature: 0.45,
-        max_tokens: 2048,
+        temperature,
+        max_tokens,
         messages,
         stream: true,
       }),
@@ -719,8 +734,16 @@ async function deepSeekCompanionRespond(body, opts = {}) {
   const model = env.deepseek.companionModel || 'deepseek-chat';
   const timeoutMs =
     typeof opts.timeoutMs === 'number' && opts.timeoutMs > 5000 ? opts.timeoutMs : env.deepseek.timeoutMs;
-  const messages = buildCompanionDeepSeekMessages(historyForModel, userMsg);
-  return deepSeekChatCompletion({ messages, model, key, timeoutMs });
+  const isStudio = body.intent === 'studio' || body.studio === true || opts.studio === true;
+  const messages = buildCompanionDeepSeekMessages(historyForModel, userMsg, { studio: isStudio });
+  return deepSeekChatCompletion({
+    messages,
+    model,
+    key,
+    timeoutMs,
+    temperature: isStudio ? 0.78 : 0.45,
+    maxTokens: isStudio ? 4096 : 2048,
+  });
 }
 
 /**
@@ -750,8 +773,19 @@ async function deepSeekCompanionRespondStream(body, onDelta, opts = {}) {
   const model = env.deepseek.companionModel || 'deepseek-chat';
   const timeoutMs =
     typeof opts.timeoutMs === 'number' && opts.timeoutMs > 5000 ? opts.timeoutMs : env.deepseek.timeoutMs;
-  const messages = buildCompanionDeepSeekMessages(historyForModel, userMsg);
-  return deepSeekChatCompletionStream({ messages, model, key, timeoutMs }, onDelta);
+  const isStudio = body.intent === 'studio' || body.studio === true || opts.studio === true;
+  const messages = buildCompanionDeepSeekMessages(historyForModel, userMsg, { studio: isStudio });
+  return deepSeekChatCompletionStream(
+    {
+      messages,
+      model,
+      key,
+      timeoutMs,
+      temperature: isStudio ? 0.78 : 0.45,
+      maxTokens: isStudio ? 4096 : 2048,
+    },
+    onDelta
+  );
 }
 
 /**
@@ -850,9 +884,87 @@ async function companionAiRespondStream(body, onDelta, opts = {}) {
   throw err;
 }
 
+/**
+ * One-shot Gemini generation with a custom system instruction (certificates, admin copy, etc.).
+ * @param {{ systemInstruction: string; userMessage: string; temperature?: number; maxOutputTokens?: number; timeoutMs?: number }} opts
+ */
+async function geminiGenerateOnce(opts = {}) {
+  const env = getServerEnv();
+  const key = env.gemini.apiKey;
+  if (!key) {
+    const err = new Error('gemini_disabled');
+    err.code = 'GEMINI_DISABLED';
+    throw err;
+  }
+
+  const model = env.gemini.model || 'gemini-2.0-flash';
+  const timeoutMs =
+    typeof opts.timeoutMs === 'number' && opts.timeoutMs > 5000 ? opts.timeoutMs : env.gemini.timeoutMs;
+  const userMessage = String(opts.userMessage || '').trim();
+  if (!userMessage) {
+    const err = new Error('missing_message');
+    err.code = 'BAD_REQUEST';
+    throw err;
+  }
+
+  const systemInstruction = String(opts.systemInstruction || '').trim().slice(0, 12_000);
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(key)}`;
+  const requestJson = {
+    systemInstruction: systemInstruction ? { parts: [{ text: systemInstruction }] } : undefined,
+    contents: [{ role: 'user', parts: [{ text: userMessage.slice(0, 12_000) }] }],
+    generationConfig: {
+      maxOutputTokens:
+        typeof opts.maxOutputTokens === 'number' && opts.maxOutputTokens > 0 ? opts.maxOutputTokens : 2048,
+      temperature: typeof opts.temperature === 'number' ? opts.temperature : 0.55,
+    },
+  };
+
+  let ac = null;
+  let timer = null;
+  try {
+    ac = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    if (timeoutMs && ac) {
+      timer = setTimeout(() => {
+        try {
+          ac.abort();
+        } catch {
+          /* */
+        }
+      }, timeoutMs);
+    }
+
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(requestJson),
+      signal: ac?.signal ?? undefined,
+    });
+
+    let data = null;
+    try {
+      data = await res.json();
+    } catch {
+      data = null;
+    }
+
+    if (!res.ok) {
+      const msg =
+        typeof data?.error?.message === 'string' ? data.error.message : `Gemini HTTP ${res.status}`;
+      throw new Error(msg.slice(0, 400));
+    }
+
+    const text = extractTextFromGeminiResponse(data);
+    if (!text) throw new Error('empty_model_output');
+    return text;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 module.exports = {
   geminiAiCompanionRespond,
   geminiAiCompanionRespondStream,
+  geminiGenerateOnce,
   geminiSupportVoiceComposerPolish,
   companionAiRespond,
   companionAiRespondStream,

@@ -19,6 +19,20 @@ function hit(key, { windowMs, max } = { windowMs: 60_000, max: 30 }) {
   return { ok: true, retryAfterMs: 0 };
 }
 
+function peek(key, { windowMs, max } = { windowMs: 60_000, max: 30 }) {
+  const now = Date.now();
+  const b = buckets.get(key);
+  if (!b || now > b.resetAt) {
+    return { used: 0, limit: max, resetAt: now + windowMs, remaining: max };
+  }
+  return {
+    used: b.count,
+    limit: max,
+    resetAt: b.resetAt,
+    remaining: Math.max(0, max - b.count),
+  };
+}
+
 function clientKey(req) {
   const xf = req.headers['x-forwarded-for'];
   if (typeof xf === 'string' && xf.length > 0) {
@@ -27,4 +41,4 @@ function clientKey(req) {
   return req.socket?.remoteAddress || 'local';
 }
 
-module.exports = { hit, clientKey };
+module.exports = { hit, peek, clientKey };

@@ -1,8 +1,13 @@
+import { formatAgentCommandForDisplay } from './eddieBrand';
+
 export type MentionRange = { start: number; end: number; query: string };
 
 export type MessageTextSegment = { type: 'text' | 'mention' | 'agentCommand'; value: string };
 
-const AGENT_COMMAND_RE = /\/(?:eddie|ghost|ghist)\b/gi;
+const AGENT_COMMAND_RE = /\/(?:rivenn|eddie|ghost|ghist)\b/gi;
+
+/** Circle Studio / mini-circle commands: `#newcircle`, `#help`, etc. */
+const HASH_COMMAND_RE = /#(?:[A-Za-z][A-Za-z0-9_-]*)/g;
 
 /** Matches @CircleId (BG…) or @Name tokens produced by the composer (underscores, etc.). */
 const MESSAGE_MENTION_RE = /@(?:[Bb][Gg]\d{9}|[A-Za-z0-9][A-Za-z0-9._-]*)/g;
@@ -52,7 +57,7 @@ function splitTextSegmentForAgentCommands(segment: string): MessageTextSegment[]
     if (at > last) {
       out.push({ type: 'text', value: segment.slice(last, at) });
     }
-    out.push({ type: 'agentCommand', value: full });
+    out.push({ type: 'agentCommand', value: formatAgentCommandForDisplay(full) });
     last = at + full.length;
   }
   if (last < segment.length) {
@@ -61,7 +66,47 @@ function splitTextSegmentForAgentCommands(segment: string): MessageTextSegment[]
   return out.length > 0 ? out : [{ type: 'text', value: segment }];
 }
 
-/** Mentions + tappable `/eddie`, `/ghost`, `/ghist` command tokens. */
+function splitTextSegmentForHashCommands(segment: string): MessageTextSegment[] {
+  if (!segment) return [{ type: 'text', value: '' }];
+  const out: MessageTextSegment[] = [];
+  let last = 0;
+  const re = new RegExp(HASH_COMMAND_RE.source, HASH_COMMAND_RE.flags);
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(segment)) !== null) {
+    const at = m.index ?? 0;
+    const prev = at > 0 ? segment[at - 1]! : '\n';
+    const prevOk = at === 0 || /[\s([{,:;>\n]/.test(prev);
+    const full = m[0]!;
+    if (at > last) {
+      out.push({ type: 'text', value: segment.slice(last, at) });
+    }
+    if (prevOk) {
+      out.push({ type: 'agentCommand', value: full });
+    } else {
+      out.push({ type: 'text', value: full });
+    }
+    last = at + full.length;
+  }
+  if (last < segment.length) {
+    out.push({ type: 'text', value: segment.slice(last) });
+  }
+  return out.length > 0 ? out : [{ type: 'text', value: segment }];
+}
+
+function splitTextSegmentForCommands(segment: string): MessageTextSegment[] {
+  const slashParts = splitTextSegmentForAgentCommands(segment);
+  const out: MessageTextSegment[] = [];
+  for (const part of slashParts) {
+    if (part.type !== 'text') {
+      out.push(part);
+      continue;
+    }
+    out.push(...splitTextSegmentForHashCommands(part.value));
+  }
+  return out.length > 0 ? out : [{ type: 'text', value: segment }];
+}
+
+/** Mentions + tappable `/Rivenn` agent tokens + `#studio` hash commands. */
 export function splitMessageTextWithMentionsAndCommands(raw: string): MessageTextSegment[] {
   const mentionParts = splitMessageTextWithMentions(raw);
   const out: MessageTextSegment[] = [];
@@ -70,7 +115,7 @@ export function splitMessageTextWithMentionsAndCommands(raw: string): MessageTex
       out.push(part);
       continue;
     }
-    out.push(...splitTextSegmentForAgentCommands(part.value));
+    out.push(...splitTextSegmentForCommands(part.value));
   }
   return out.length > 0 ? out : [{ type: 'text', value: raw ?? '' }];
 }

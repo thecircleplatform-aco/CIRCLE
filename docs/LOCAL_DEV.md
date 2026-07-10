@@ -42,6 +42,8 @@ Verify API target: browser Network tab should call `http://localhost:3004` when 
 | Both production UI + API | `npm run deploy:fly:all` | Deployed URLs |
 | Mobile UI (daily dev) | Metro + dev client (below) | Phone/emulator via dev client |
 | Mobile UI (sideload APK) | `npm run android:apk:fly` | Installed APK (rebuild required) |
+| UI in `client/` (native desktop `.exe`) | `npm run desktop:native:dist` | `client/desktop-native/out/Circle/Circle.exe` |
+| UI in `client/` (Electron bundled) | `npm run desktop:bundle` then `CIRCLE_DESKTOP_BUNDLED=1 npm run desktop:dev` | Bundled local web in Electron |
 
 ---
 
@@ -133,4 +135,7 @@ Local `__DEV__` web on localhost skips service-worker update checks ([`devFastWe
 | `npm run dev:clean` | Kill 3004/8005, start API + `web:clean` |
 | `npm run dev:web+api` | Start API + web without killing ports |
 | `npm run web:clean` | Expo web only, clear Metro cache |
+| `npm run desktop:bundle` | Copy production web export into desktop-native bundle |
+| `npm run desktop:native:dist` | Build native C++ Circle.exe with bundled UI |
+| `npm run desktop:native:dev` | Launch native exe against localhost:8005 |
 | `npm --prefix server run migrate` | Apply DB schema (Postgres or SQLite fallback) |

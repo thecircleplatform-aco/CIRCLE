@@ -694,7 +694,7 @@ export default function CreatorStudioScreen({ userId, theme, onBack, embedded = 
           {wizardStep === 6 ? (
             <>
               <TextInput value={(payload.monetization.revenueModels || []).join(', ')} onChangeText={(v) => setPayload((p) => ({ ...p, monetization: { ...p.monetization, revenueModels: v.split(',').map((s) => s.trim()).filter(Boolean) } }))} placeholder="Revenue models (comma separated)" style={[styles.input, { color: theme.text, borderColor: theme.borderSubtle }]} placeholderTextColor={theme.textMuted} />
-              <TextInput value={payload.monetization.adRevenuePreference || ''} onChangeText={(v) => setPayload((p) => ({ ...p, monetization: { ...p.monetization, adRevenuePreference: v } }))} placeholder="Community style (e.g. ACO, Hatchcore, study chat, fandom)" multiline style={[styles.input, styles.textArea, { color: theme.text, borderColor: theme.borderSubtle }]} placeholderTextColor={theme.textMuted} />
+              <TextInput value={payload.monetization.adRevenuePreference || ''} onChangeText={(v) => setPayload((p) => ({ ...p, monetization: { ...p.monetization, adRevenuePreference: v } }))} placeholder="Community style (e.g. Hatchcore, study chat, fandom)" multiline style={[styles.input, styles.textArea, { color: theme.text, borderColor: theme.borderSubtle }]} placeholderTextColor={theme.textMuted} />
               <TextInput value={(payload.verification.proofLinks || []).join(', ')} onChangeText={(v) => setPayload((p) => ({ ...p, verification: { ...p.verification, proofLinks: v.split(',').map((s) => s.trim()).filter(Boolean) } }))} placeholder="Reference links for your circle chat concept (optional)" multiline style={[styles.input, styles.textArea, { color: theme.text, borderColor: theme.borderSubtle }]} placeholderTextColor={theme.textMuted} />
               {payload.purpose.useType === 'business' ? (
                 <TextInput value={payload.verification.approvalJustification || ''} onChangeText={(v) => setPayload((p) => ({ ...p, verification: { ...p.verification, approvalJustification: v } }))} placeholder="Business justification for approval (required)" multiline style={[styles.input, styles.textArea, { color: theme.text, borderColor: theme.borderSubtle }]} placeholderTextColor={theme.textMuted} />
@@ -810,6 +810,9 @@ export default function CreatorStudioScreen({ userId, theme, onBack, embedded = 
               ))
             )}
           </View>
+          <Text style={[styles.sub, { color: theme.textMuted, marginTop: 12 }]}>
+            Publish games, tools, and assets to Creator Mart when the Mart tab launches — coming soon.
+          </Text>
         </View>
       )}
     </ScrollView>

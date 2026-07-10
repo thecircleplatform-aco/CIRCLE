@@ -1,6 +1,12 @@
 # Repair USB ADB link only (no Metro). Run before android:refresh when phone shows offline/unauthorized.
 $ErrorActionPreference = 'Continue'
 
+$scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+$clientRoot = Split-Path -Parent $scriptDir
+. (Join-Path $scriptDir 'lib\Resolve-Adb.ps1')
+$script:AdbExe = Initialize-AdbEnvironment -ClientRoot $clientRoot
+Write-Host "[android-connect] Using adb: $script:AdbExe" -ForegroundColor DarkGray
+
 function Write-Step([string]$Message) {
   Write-Host "[android-connect] $Message" -ForegroundColor Cyan
 }
@@ -40,7 +46,7 @@ for ($i = 0; $i -lt 30; $i++) {
     Write-Host "=== USB ready: $serial ===" -ForegroundColor Green
     adb -s $serial reverse --list 2>$null
     Write-Host ''
-    Write-Host 'Next: npm run android:refresh' -ForegroundColor Green
+    Write-Host 'Next: npm run android:refresh  (or replug USB if android:usb-watch is running)' -ForegroundColor Green
     $ready = $true
     exit 0
   }

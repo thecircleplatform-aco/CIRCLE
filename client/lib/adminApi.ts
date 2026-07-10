@@ -1,4 +1,5 @@
 import type { CircleCertificateInfo } from './circleSpacesApi';
+import { apiListingToMartListing, type MartListing } from './circleMartCatalog';
 import { sessionHeaders } from './circleSession';
 import { apiErrorOrHttpFallback } from './apiUserFacingError';
 import { circleApiBaseUrl, localCircleApiFallbackCandidates } from './circleApiEnv';
@@ -11,6 +12,7 @@ export type AdminMe = {
   roles: string[];
   allowlistAccess: boolean;
   isSuperAdmin: boolean;
+  devMode?: boolean;
 };
 
 export type ModerationReportItem = {
@@ -105,6 +107,7 @@ export type AdminSupportQueueItem = {
   userId: string;
   displayName: string;
   chatId: string;
+  country: string | null;
   lastActivityAt: number;
   lastMessageText: string;
   unreadCount: number;
@@ -283,6 +286,8 @@ export type AdminCmsBlogPost = {
   dek: string | null;
   body_html: string;
   cover_image_url: string | null;
+  /** `draft` | `published` */
+  status?: 'draft' | 'published';
 };
 
 export type AdminPricingPlan = {
@@ -972,11 +977,12 @@ export async function updateAdminDownloadLinks(
 
 export async function fetchAdminCmsBlogPosts(
   sessionUserId: string,
-  opts?: { search?: string; limit?: number }
+  opts?: { search?: string; limit?: number; status?: 'draft' | 'published' | '' }
 ): Promise<AdminCmsBlogPost[]> {
   const q = new URLSearchParams();
   if (opts?.search) q.set('search', opts.search);
   if (opts?.limit != null) q.set('limit', String(opts.limit));
+  if (opts?.status) q.set('status', opts.status);
   const data = await adminFetch(
     sessionUserId,
     `/api/admin/content/blog-posts${q.toString() ? `?${q}` : ''}`,
@@ -998,6 +1004,8 @@ export async function createAdminCmsBlogPost(
     coverImageUrl?: string | null;
     featured?: boolean;
     appWhatsNew?: boolean;
+    status?: 'draft' | 'published';
+    publish?: boolean;
   }
 ): Promise<AdminCmsBlogPost | null> {
   const data = await adminFetch(
@@ -1022,6 +1030,8 @@ export async function updateAdminCmsBlogPost(
     coverImageUrl?: string | null;
     featured?: boolean;
     appWhatsNew?: boolean;
+    status?: 'draft' | 'published';
+    publish?: boolean;
   }
 ): Promise<AdminCmsBlogPost | null> {
   const data = await adminFetch(
@@ -1197,4 +1207,192 @@ export async function updateAdminAiSupportKnowledge(
     'admin_ai_support_knowledge_put'
   );
   return typeof data.markdown === 'string' ? data.markdown : '';
+}
+
+export async function adminFetchMartListings(
+  sessionUserId: string,
+  opts?: { status?: string; limit?: number }
+): Promise<MartListing[]> {
+  const params = new URLSearchParams();
+  if (opts?.status) params.set('status', opts.status);
+  if (opts?.limit) params.set('limit', String(opts.limit));
+  const qs = params.toString();
+  const data = await adminFetch(
+    sessionUserId,
+    `/api/admin/mart/listings${qs ? `?${qs}` : ''}`,
+    undefined,
+    'admin_mart_listings'
+  );
+  const items = Array.isArray(data.listings) ? data.listings : [];
+  return items.map((row) => apiListingToMartListing(row as Record<string, unknown>));
+}
+
+export async function adminModerateMartListing(
+  sessionUserId: string,
+  listingId: string,
+  action: string
+): Promise<MartListing> {
+  const data = await adminFetch(
+    sessionUserId,
+    `/api/admin/mart/listings/${encodeURIComponent(listingId)}/moderate`,
+    { method: 'POST', body: JSON.stringify({ action }) },
+    'admin_mart_moderate'
+  );
+  const listing = data.listing as Record<string, unknown> | undefined;
+  if (!listing) throw new Error('invalid_listing');
+  return apiListingToMartListing(listing);
+}
+
+export type AdminSystemHealthSummary = {
+  ok: boolean;
+  timestamp: number;
+  uptimeSeconds: number;
+  nodeVersion: string;
+  database: { ok: boolean; host: string };
+  r2: { configured: boolean };
+  translationService: { configured: boolean };
+  companionAi: { configured: boolean };
+  websocket: { mode: string; sharesHttpPort: boolean; port: number };
+  queues: { status: string; detail: string };
+  errors: { note: string };
+};
+
+export type AdminMaintenanceConfig = {
+  enabled: boolean;
+  message: string;
+};
+
+export async function fetchAdminSystemHealth(sessionUserId: string): Promise<AdminSystemHealthSummary> {
+  const data = await adminFetch(sessionUserId, '/api/admin/system/health', undefined, 'admin_system_health');
+  return (data.summary || {}) as AdminSystemHealthSummary;
+}
+
+export async function fetchAdminOpsFlags(sessionUserId: string): Promise<Record<string, unknown>> {
+  const data = await adminFetch(sessionUserId, '/api/admin/ops/flags', undefined, 'admin_ops_flags_get');
+  return (data.flags && typeof data.flags === 'object' ? data.flags : {}) as Record<string, unknown>;
+}
+
+export async function updateAdminOpsFlags(
+  sessionUserId: string,
+  flags: Record<string, unknown>
+): Promise<void> {
+  await adminFetch(
+    sessionUserId,
+    '/api/admin/ops/flags',
+    { method: 'PUT', body: JSON.stringify({ flags }) },
+    'admin_ops_flags_put'
+  );
+}
+
+export async function fetchAdminMaintenance(sessionUserId: string): Promise<AdminMaintenanceConfig> {
+  const data = await adminFetch(sessionUserId, '/api/admin/ops/maintenance', undefined, 'admin_ops_maintenance_get');
+  const m = data.maintenance as AdminMaintenanceConfig | undefined;
+  return { enabled: Boolean(m?.enabled), message: String(m?.message || '') };
+}
+
+export async function updateAdminMaintenance(
+  sessionUserId: string,
+  maintenance: AdminMaintenanceConfig
+): Promise<AdminMaintenanceConfig> {
+  const data = await adminFetch(
+    sessionUserId,
+    '/api/admin/ops/maintenance',
+    { method: 'PUT', body: JSON.stringify(maintenance) },
+    'admin_ops_maintenance_put'
+  );
+  const m = data.maintenance as AdminMaintenanceConfig | undefined;
+  return { enabled: Boolean(m?.enabled), message: String(m?.message || '') };
+}
+
+export async function fetchAdminDropsContentLimits(sessionUserId: string): Promise<Record<string, unknown>> {
+  const data = await adminFetch(sessionUserId, '/api/admin/drops/content-limits', undefined, 'admin_drops_limits_get');
+  return (data.limits && typeof data.limits === 'object' ? data.limits : {}) as Record<string, unknown>;
+}
+
+export async function updateAdminDropsContentLimits(
+  sessionUserId: string,
+  limits: Record<string, unknown>
+): Promise<void> {
+  await adminFetch(
+    sessionUserId,
+    '/api/admin/drops/content-limits',
+    { method: 'PUT', body: JSON.stringify({ limits }) },
+    'admin_drops_limits_put'
+  );
+}
+
+export type AdminCircleCatalogItem = {
+  id: string;
+  slug: string;
+  title: string;
+  description: string;
+  iconUrl: string | null;
+  bannerUrl: string | null;
+  kind: string;
+  status: string;
+  sortOrder: number;
+};
+
+export async function adminFetchCircleCatalog(
+  sessionUserId: string,
+  opts?: { status?: string }
+): Promise<AdminCircleCatalogItem[]> {
+  const params = new URLSearchParams();
+  if (opts?.status) params.set('status', opts.status);
+  const qs = params.toString();
+  const data = await adminFetch(
+    sessionUserId,
+    `/api/admin/circle-catalog${qs ? `?${qs}` : ''}`,
+    undefined,
+    'admin_circle_catalog_list'
+  );
+  return Array.isArray(data.items) ? (data.items as AdminCircleCatalogItem[]) : [];
+}
+
+export async function adminUpsertCircleCatalogItem(
+  sessionUserId: string,
+  payload: {
+    id?: string;
+    slug?: string;
+    title: string;
+    description?: string;
+    kind: string;
+    status?: string;
+    sortOrder?: number;
+  }
+): Promise<AdminCircleCatalogItem> {
+  const data = await adminFetch(
+    sessionUserId,
+    payload.id ? `/api/admin/circle-catalog/${encodeURIComponent(payload.id)}` : '/api/admin/circle-catalog',
+    {
+      method: payload.id ? 'PUT' : 'POST',
+      body: JSON.stringify(payload),
+    },
+    'admin_circle_catalog_upsert'
+  );
+  return data.item as AdminCircleCatalogItem;
+}
+
+export async function adminSetCircleCatalogStatus(
+  sessionUserId: string,
+  itemId: string,
+  status: string
+): Promise<AdminCircleCatalogItem> {
+  const data = await adminFetch(
+    sessionUserId,
+    `/api/admin/circle-catalog/${encodeURIComponent(itemId)}/status`,
+    { method: 'POST', body: JSON.stringify({ status }) },
+    'admin_circle_catalog_status'
+  );
+  return data.item as AdminCircleCatalogItem;
+}
+
+export async function adminSeedCircleCatalogDefaults(sessionUserId: string): Promise<AdminCircleCatalogItem[]> {
+  const data = await adminFetch(
+    sessionUserId,
+    '/api/admin/circle-catalog/seed-defaults',
+    { method: 'POST', body: JSON.stringify({}) },
+    'admin_circle_catalog_seed'
+  );
+  return Array.isArray(data.items) ? (data.items as AdminCircleCatalogItem[]) : [];
 }

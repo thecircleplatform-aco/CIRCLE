@@ -70,6 +70,11 @@ export function nativeAndroidGpuSafe(): boolean {
   return Platform.OS === 'android';
 }
 
+/** Native Android: static Noto PNG in chat timeline — animated GIFs are GPU-heavy in long lists. */
+export function preferStaticNotoEmojiInChat(): boolean {
+  return Platform.OS === 'android';
+}
+
 /**
  * Skips chip enter animations and animated section titles on web + Android (compositor-safe).
  * Horizontal rail auto-scroll is handled separately and stays enabled when requested.

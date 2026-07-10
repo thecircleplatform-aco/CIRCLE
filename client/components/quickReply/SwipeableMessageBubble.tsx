@@ -1,5 +1,5 @@
-import { MessageCircleReply } from 'lucide-react-native';
-import React, { useCallback, useEffect, useMemo, useRef, type ComponentType } from 'react';
+import { Reply } from 'lucide-react-native';
+import React, { useCallback, useContext, useEffect, useMemo, useRef, type ComponentType } from 'react';
 import { Platform, StyleSheet, View, type ViewStyle } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import Animated, {
@@ -15,8 +15,9 @@ import { premiumSpring } from '../../lib/premium/motionPresets';
 import { CHAT_BUBBLE_WEB_FLAT } from '../../lib/chatBubbleWebFlat';
 import { replyHapticCommit, replyHapticLight } from '../../lib/haptics';
 import { createDoubleTapReplyGesture } from './DoubleTapReplyHandler';
+import { MessageBubbleInteractionContext } from '@/src/chat-kit/bubbles/MessageBubbleHoverChrome';
 
-const MAX_DRAG = 112;
+const MAX_DRAG = 96;
 const COMMIT_THRESHOLD = 52;
 /** Max gap between taps when counting triple on web. */
 const WEB_TRIPLE_GAP_MS = 520;
@@ -30,6 +31,8 @@ const WebClickView = View as unknown as ComponentType<WebClickViewProps>;
 export type SwipeableMessageBubbleProps = {
   children: React.ReactNode;
   onQuickReply: () => void;
+  /** Incoming: drag right. Outgoing: drag left. */
+  isOutgoing?: boolean;
   /** When false, only double-tap / double-click applies */
   swipeEnabled?: boolean;
   /** Set false when a child handles double-tap (e.g. image delayed open + reply). */
@@ -143,41 +146,112 @@ function WebMultiTapWrap({
 export function SwipeableMessageBubble({
   children,
   onQuickReply,
+  isOutgoing = false,
   swipeEnabled = true,
   doubleTapEnabled = true,
   onTripleTapTranslate,
   disabled,
 }: SwipeableMessageBubbleProps) {
   const dragX = useSharedValue(0);
+  const bubbleInteraction = useContext(MessageBubbleInteractionContext);
+  const dragMovedRef = useRef(false);
+  const suppressCooldownRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  /** Web: horizontal peel + Reanimated transform layers cause a visible halo around bubbles. */
-  const panEnabled = swipeEnabled && !disabled && Platform.OS !== 'web';
+  useEffect(
+    () => () => {
+      if (suppressCooldownRef.current) clearTimeout(suppressCooldownRef.current);
+    },
+    []
+  );
+
+  const setHoverSuppressed = useCallback(
+    (value: boolean) => {
+      bubbleInteraction?.setSuppressHoverRail(value);
+    },
+    [bubbleInteraction]
+  );
+
+  const clearHoverSuppressSoon = useCallback(() => {
+    if (suppressCooldownRef.current) clearTimeout(suppressCooldownRef.current);
+    suppressCooldownRef.current = setTimeout(() => {
+      bubbleInteraction?.setSuppressHoverRail(false);
+      suppressCooldownRef.current = null;
+    }, 280);
+  }, [bubbleInteraction]);
+
+  const markDragMoved = useCallback(() => {
+    dragMovedRef.current = true;
+  }, []);
+
+  const onBubbleGestureStart = useCallback(() => {
+    bubbleInteraction?.notifyBubbleGestureStart();
+    setHoverSuppressed(true);
+  }, [bubbleInteraction, setHoverSuppressed]);
+
+  const onBubbleGestureEnd = useCallback(() => {
+    if (dragMovedRef.current) {
+      clearHoverSuppressSoon();
+    } else {
+      setHoverSuppressed(false);
+    }
+    dragMovedRef.current = false;
+  }, [clearHoverSuppressSoon, setHoverSuppressed]);
+
+  const panEnabled = swipeEnabled && !disabled;
 
   const commitSwipe = useCallback(() => {
     triggerSwipeReply(onQuickReply);
   }, [onQuickReply]);
 
-  const pan = useMemo(
-    () =>
-      Gesture.Pan()
-        .enabled(panEnabled)
-        .activeOffsetX(-14)
-        .failOffsetY([-22, 22])
-        .onUpdate((e) => {
-          'worklet';
+  const pan = useMemo(() => {
+    const gesture = Gesture.Pan()
+      .enabled(panEnabled)
+      .failOffsetY([-22, 22])
+      .onBegin(() => {
+        'worklet';
+        runOnJS(onBubbleGestureStart)();
+      })
+      .onUpdate((e) => {
+        'worklet';
+        if (Math.abs(e.translationX) > 8) {
+          runOnJS(markDragMoved)();
+        }
+        if (isOutgoing) {
           const x = Math.min(0, e.translationX);
           dragX.value = Math.max(-MAX_DRAG, x);
-        })
-        .onEnd((e) => {
-          'worklet';
-          const passed = e.translationX < -COMMIT_THRESHOLD;
-          if (passed) {
-            runOnJS(commitSwipe)();
-          }
-          dragX.value = withSpring(0, premiumSpring.gesture);
-        }),
-    [commitSwipe, dragX, panEnabled]
-  );
+        } else {
+          const x = Math.max(0, e.translationX);
+          dragX.value = Math.min(MAX_DRAG, x);
+        }
+      })
+      .onEnd((e) => {
+        'worklet';
+        const passed = isOutgoing
+          ? e.translationX < -COMMIT_THRESHOLD
+          : e.translationX > COMMIT_THRESHOLD;
+        if (passed) {
+          runOnJS(commitSwipe)();
+        }
+        dragX.value = withSpring(0, premiumSpring.gesture);
+      })
+      .onFinalize(() => {
+        'worklet';
+        runOnJS(onBubbleGestureEnd)();
+      });
+
+    if (isOutgoing) {
+      return gesture.activeOffsetX(-14);
+    }
+    return gesture.activeOffsetX(14);
+  }, [
+    commitSwipe,
+    dragX,
+    isOutgoing,
+    markDragMoved,
+    onBubbleGestureEnd,
+    onBubbleGestureStart,
+    panEnabled,
+  ]);
 
   const wantsTriple = Boolean(onTripleTapTranslate) && !disabled;
   const wantsDouble = doubleTapEnabled && !disabled;
@@ -260,13 +334,28 @@ export function SwipeableMessageBubble({
     transform: [{ translateX: dragX.value }],
   }));
 
-  const hintStyle = useAnimatedStyle(() => ({
-    opacity: interpolate(dragX.value, [0, -24, -MAX_DRAG], [0, 0.35, 0.95], Extrapolation.CLAMP),
-  }));
+  const hintStyle = useAnimatedStyle(() => {
+    if (isOutgoing) {
+      return {
+        opacity: interpolate(dragX.value, [0, -24, -MAX_DRAG], [0, 0.45, 1], Extrapolation.CLAMP),
+      };
+    }
+    return {
+      opacity: interpolate(dragX.value, [0, 24, MAX_DRAG], [0, 0.45, 1], Extrapolation.CLAMP),
+    };
+  });
 
-  const tintStyle = useAnimatedStyle(() => ({
-    opacity: interpolate(dragX.value, [0, -20, -MAX_DRAG], [0, 0.12, 0.28], Extrapolation.CLAMP),
-  }));
+  const webBubblePointerHandlers =
+    Platform.OS === 'web' && bubbleInteraction
+      ? ({
+          onPointerDown: () => {
+            dragMovedRef.current = false;
+            onBubbleGestureStart();
+          },
+          onPointerUp: onBubbleGestureEnd,
+          onPointerCancel: onBubbleGestureEnd,
+        } as object)
+      : null;
 
   if (disabled) {
     return (
@@ -301,23 +390,28 @@ export function SwipeableMessageBubble({
     );
   }
 
-  /** Web never uses the swipe peel stack — avoids halo from reply lane + transform layers. */
-  if (Platform.OS === 'web') {
-    return (
-      <View style={outerClipStyle} collapsable={false}>
-        {innerContent}
-      </View>
-    );
-  }
-
   return (
     <View style={outerClipStyle}>
-      <Animated.View style={[styles.replyLane, tintStyle]} pointerEvents="none" />
-      <Animated.View style={[styles.replyIconWrap, hintStyle]} pointerEvents="none">
-        <MessageCircleReply color="#e2e8f0" size={22} strokeWidth={2} />
-      </Animated.View>
+      {panEnabled ? (
+        <Animated.View
+          style={[
+            styles.replyIconWrap,
+            isOutgoing ? styles.replyIconWrapOutgoing : styles.replyIconWrapIncoming,
+            hintStyle,
+          ]}
+          pointerEvents="none"
+        >
+          <View style={isOutgoing ? styles.replyIconFlip : undefined}>
+            <Reply color="#94a3b8" size={20} strokeWidth={2.2} />
+          </View>
+        </Animated.View>
+      ) : null}
       <GestureDetector gesture={composed}>
-        <Animated.View style={[styles.fore, bubbleStyle]} collapsable={false}>
+        <Animated.View
+          style={[styles.fore, bubbleStyle]}
+          collapsable={false}
+          {...webBubblePointerHandlers}
+        >
           {innerContent}
         </Animated.View>
       </GestureDetector>
@@ -345,21 +439,23 @@ const styles = StyleSheet.create({
     alignSelf: 'stretch',
     backgroundColor: 'transparent',
   },
-  replyLane: {
-    ...StyleSheet.absoluteFillObject,
-    left: undefined,
-    width: 72,
-    right: 0,
-    backgroundColor: '#5E5CE6',
-  },
   replyIconWrap: {
     position: 'absolute',
-    right: 18,
     top: 0,
     bottom: 0,
-    width: 36,
+    width: 28,
     alignItems: 'center',
     justifyContent: 'center',
+    zIndex: 1,
+  },
+  replyIconWrapIncoming: {
+    left: 4,
+  },
+  replyIconWrapOutgoing: {
+    right: 4,
+  },
+  replyIconFlip: {
+    transform: [{ scaleX: -1 }],
   },
   fore: {
     position: 'relative',

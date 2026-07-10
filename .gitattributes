@@ -1,3 +1,2 @@
-client/assets/mascot/*.png filter=lfs diff=lfs merge=lfs -text
-client/assets/mascot/*.gif filter=lfs diff=lfs merge=lfs -text
-client/assets/profile/*.mp4 filter=lfs diff=lfs merge=lfs -text
+# PNG/GIF/MP4 stored as normal git blobs (GitHub LFS quota exceeded on org account).
+# Largest brand assets are under 10 MB each — within github.com file limits.

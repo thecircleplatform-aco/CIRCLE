@@ -90,33 +90,41 @@ html[data-boot-theme='light'] #circle-web-boot-splash {
   justify-content: center;
 }
 
-html[data-boot-theme='dark'] .circle-web-boot-logo-wrap::before {
-  content: '';
+/* One faint mist wash inside the ring — decorative only. */
+.circle-web-boot-logo-mist {
   position: absolute;
-  inset: -14%;
+  width: 73%;
+  height: 73%;
   border-radius: 50%;
-  background: radial-gradient(circle, rgba(248, 250, 252, 0.14) 0%, transparent 70%);
-  animation: circle-logo-breathe 2.8s ease-in-out infinite;
+  overflow: hidden;
+  z-index: 0;
+  background: radial-gradient(
+    circle at 48% 46%,
+    rgba(34, 158, 217, 0.05) 0%,
+    rgba(34, 158, 217, 0.015) 42%,
+    transparent 72%
+  );
+  animation: circle-logo-mist-breathe 6.4s ease-in-out infinite;
 }
 
-html[data-boot-theme='light'] .circle-web-boot-logo-wrap::before {
-  content: '';
-  position: absolute;
-  inset: -14%;
-  border-radius: 50%;
-  background: radial-gradient(circle, rgba(34, 158, 217, 0.2) 0%, transparent 70%);
-  animation: circle-logo-breathe 2.8s ease-in-out infinite;
+html[data-boot-theme='dark'] .circle-web-boot-logo-mist {
+  background: radial-gradient(
+    circle at 48% 46%,
+    rgba(148, 210, 236, 0.042) 0%,
+    rgba(56, 189, 248, 0.012) 42%,
+    transparent 72%
+  );
 }
 
-@keyframes circle-logo-breathe {
+@keyframes circle-logo-mist-breathe {
   0%,
   100% {
-    transform: scale(0.94);
-    opacity: 0.5;
+    opacity: 0.16;
+    transform: scale(0.98);
   }
   50% {
-    transform: scale(1.04);
-    opacity: 0.9;
+    opacity: 0.38;
+    transform: scale(1.02);
   }
 }
 

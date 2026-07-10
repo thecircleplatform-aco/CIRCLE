@@ -1,6 +1,8 @@
 import React from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
-import { CHAT_QUICK_REACTION_EMOJIS } from '../../lib/chatQuickReactionEmojis';
+import { Pressable, ScrollView, StyleSheet, View } from 'react-native';
+
+import { AnimatedReactionEmoji } from '../../components/chat/AnimatedReactionEmoji';
+import { CHAT_REACTION_PACK } from '../../lib/chatReactionPack';
 import { useShellTheme } from '../../contexts/ShellThemeContext';
 
 type Props = {
@@ -23,38 +25,51 @@ export function ChatReactionBar({ emoji, onPick, onClear, align }: Props) {
         accessibilityRole="button"
         accessibilityLabel="Remove reaction"
       >
-        <Text style={styles.emoji}>{emoji}</Text>
+        <AnimatedReactionEmoji emoji={emoji} size={24} />
       </Pressable>
-      <View style={[styles.quickBar, { backgroundColor: theme.surface, borderColor: theme.borderSubtle }]}>
-        {CHAT_QUICK_REACTION_EMOJIS.map((e) => (
+      <ScrollView
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        style={styles.quickScroll}
+        contentContainerStyle={[
+          styles.quickBar,
+          { backgroundColor: theme.surface, borderColor: theme.borderSubtle },
+        ]}
+      >
+        {CHAT_REACTION_PACK.filter((r) => r.quick).map((reaction) => (
           <Pressable
-            key={e}
-            onPress={() => onPick(e)}
+            key={reaction.id}
+            onPress={() => onPick(reaction.emoji)}
             style={({ pressed }) => [styles.quickBtn, pressed && { opacity: 0.7 }]}
             accessibilityRole="button"
-            accessibilityLabel={`React ${e}`}
+            accessibilityLabel={`React ${reaction.label}`}
           >
-            <Text style={styles.quickEmoji}>{e}</Text>
+            <AnimatedReactionEmoji reaction={reaction} size={26} />
           </Pressable>
         ))}
-      </View>
+      </ScrollView>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  row: { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 2, marginBottom: 2 },
-  rowIncoming: { marginLeft: 39 },
-  rowOutgoing: { justifyContent: 'flex-end', marginRight: 4 },
+  row: { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 1, marginBottom: 2, maxWidth: '100%' },
+  rowIncoming: { alignSelf: 'flex-start', marginLeft: 2 },
+  rowOutgoing: { alignSelf: 'flex-end', justifyContent: 'flex-end', marginRight: 2 },
   pill: {
     borderRadius: 999,
     borderWidth: StyleSheet.hairlineWidth,
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    minHeight: 28,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    minHeight: 30,
     justifyContent: 'center',
+    alignItems: 'center',
   },
-  emoji: { fontSize: 15 },
+  quickScroll: {
+    flexGrow: 0,
+    flexShrink: 1,
+    maxWidth: '78%',
+  },
   quickBar: {
     flexDirection: 'row',
     borderRadius: 999,
@@ -62,7 +77,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 4,
     paddingVertical: 2,
     gap: 2,
+    alignItems: 'center',
   },
-  quickBtn: { paddingHorizontal: 4, paddingVertical: 2, minWidth: 28, alignItems: 'center' },
-  quickEmoji: { fontSize: 16 },
+  quickBtn: { paddingHorizontal: 2, paddingVertical: 2, minWidth: 30, alignItems: 'center' },
 });

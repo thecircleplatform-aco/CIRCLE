@@ -82,3 +82,13 @@ export const DEFAULT_WEB_PRICING_PLANS: AdminPricingPlan[] = [
 ];
 
 export const DEFAULT_WEB_BLOG_CATEGORY = 'company';
+
+export const WEB_BLOG_CATEGORIES: { id: string; label: string }[] = [
+  { id: 'company', label: 'Company' },
+  { id: 'release-notes', label: 'Release notes' },
+  { id: 'product', label: 'Product' },
+  { id: 'security', label: 'Security' },
+  { id: 'engineering', label: 'Engineering' },
+];
+
+export const CIRCLE_PUBLIC_SITE_ORIGIN = 'https://home.thecircleplatform.org';

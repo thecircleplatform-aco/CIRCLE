@@ -3,6 +3,7 @@ import type { MessageReplyTo } from './replyTypes';
 import type { VoiceTranscriptMeta } from './voiceTranscriptionTypes';
 import { apiErrorOrHttpFallback } from './apiUserFacingError';
 import { circleApiBaseUrl } from './circleApiEnv';
+import { withCircleApiLocalFallback } from './circleApiFetch';
 
 /** Avoid `Unexpected token '<'` when the server returns HTML (SPA index, 404 page, proxy misroute). */
 export async function readCircleApiJson<T extends Record<string, unknown>>(
@@ -18,7 +19,7 @@ export async function readCircleApiJson<T extends Record<string, unknown>>(
     throw new Error(
       `${context}: the server sent a web page instead of JSON (HTTP ${res.status}). ` +
         'Set EXPO_PUBLIC_CIRCLE_API_URL (or app config extra.circleApiBaseUrl) to your Circle API base URL ' +
-        '(the Node server), not the static web app URL — and deploy a server build that includes the Eddie coach route.'
+        '(the Node server), not the static web app URL — and deploy a server build that includes the Rivenn coach route.'
     );
   }
   try {
@@ -34,6 +35,7 @@ export type ServerMessage =
       sentAt: number;
       senderId?: string;
       senderDisplayName?: string;
+      senderBadgeLabel?: string;
       senderAvatarUrl?: string;
       senderKind?: 'member' | 'support' | 'system';
       supportAdminDisplayName?: string;
@@ -63,6 +65,7 @@ export type ServerMessage =
       sentAt: number;
       senderId?: string;
       senderDisplayName?: string;
+      senderBadgeLabel?: string;
       senderAvatarUrl?: string;
       senderKind?: 'member' | 'support' | 'system';
       supportAdminDisplayName?: string;
@@ -72,6 +75,13 @@ export type ServerMessage =
       kind: 'deleted';
       text: string;
       deletedForEveryone?: true;
+      /** When the delete happened (server clock). */
+      deletedAt?: number;
+      /** Sender-only: message can still be recalled until this timestamp. */
+      canRecall?: boolean;
+      recallableUntil?: number;
+      /** Sender-only: original text snapshot for edit-after-recall prefill. */
+      recallText?: string;
       /** Ghost Security removed this message for rule-breaking language. */
       ghostModerated?: true;
       adminModerated?: true;
@@ -85,6 +95,7 @@ export type ServerMessage =
       sentAt: number;
       senderId?: string;
       senderDisplayName?: string;
+      senderBadgeLabel?: string;
       senderAvatarUrl?: string;
       senderKind?: 'member' | 'support' | 'system';
       supportAdminDisplayName?: string;
@@ -93,6 +104,8 @@ export type ServerMessage =
       noForward?: boolean;
       kind?: 'text';
       text: string;
+      /** Set when the sender edited this message (pencil indicator). */
+      editedAt?: number;
       /** Ghost Security: others see a placeholder until the requester reveals. */
       ghostContentHidden?: boolean;
       /** Only the member who ran /ghost can flip visibility for everyone. */
@@ -110,6 +123,7 @@ export type ServerMessage =
       sentAt: number;
       senderId?: string;
       senderDisplayName?: string;
+      senderBadgeLabel?: string;
       senderAvatarUrl?: string;
       senderKind?: 'member' | 'support' | 'system';
       supportAdminDisplayName?: string;
@@ -132,6 +146,7 @@ export type ServerMessage =
       sentAt: number;
       senderId?: string;
       senderDisplayName?: string;
+      senderBadgeLabel?: string;
       senderAvatarUrl?: string;
       senderKind?: 'member' | 'support' | 'system';
       supportAdminDisplayName?: string;
@@ -140,6 +155,8 @@ export type ServerMessage =
       noForward?: boolean;
       kind: 'image';
       mediaUrl: string;
+      /** Optional caption shown below the image in the same bubble. */
+      text?: string;
       /** Multi-image album (2+); first entry matches `mediaUrl`. */
       mediaUrls?: string[];
       thumbnailUrl?: string;
@@ -157,6 +174,7 @@ export type ServerMessage =
       sentAt: number;
       senderId?: string;
       senderDisplayName?: string;
+      senderBadgeLabel?: string;
       senderAvatarUrl?: string;
       senderKind?: 'member' | 'support' | 'system';
       supportAdminDisplayName?: string;
@@ -165,12 +183,51 @@ export type ServerMessage =
       noForward?: boolean;
       kind: 'video';
       mediaUrl: string;
+      /** Optional caption shown below the video in the same bubble. */
+      text?: string;
       mimeType: string;
       width?: number;
       height?: number;
       durationMs?: number;
       voiceTranscript?: string;
       voiceTranscriptMeta?: VoiceTranscriptMeta;
+      replyTo?: MessageReplyTo;
+    }
+  | {
+      id: string;
+      sentAt: number;
+      senderId?: string;
+      senderDisplayName?: string;
+      senderBadgeLabel?: string;
+      senderAvatarUrl?: string;
+      senderKind?: 'member' | 'support' | 'system';
+      supportAdminDisplayName?: string;
+      status?: string;
+      clientUploadId?: string;
+      noForward?: boolean;
+      kind: 'location';
+      latitude: number;
+      longitude: number;
+      label?: string;
+      replyTo?: MessageReplyTo;
+    }
+  | {
+      id: string;
+      sentAt: number;
+      senderId?: string;
+      senderDisplayName?: string;
+      senderBadgeLabel?: string;
+      senderAvatarUrl?: string;
+      senderKind?: 'member' | 'support' | 'system';
+      supportAdminDisplayName?: string;
+      status?: string;
+      clientUploadId?: string;
+      noForward?: boolean;
+      kind: 'document';
+      mediaUrl: string;
+      fileName: string;
+      mimeType: string;
+      sizeBytes?: number;
       replyTo?: MessageReplyTo;
     };
 
@@ -180,6 +237,8 @@ export type PendingImageMessage = {
   sentAt: number;
   kind: 'image_pending';
   localPreviewUri: string;
+  /** Caption typed in the composer while the upload is in flight. */
+  text?: string;
   width?: number;
   height?: number;
   /** When set (e.g. face stickers), use sticker-sized bubble while optimistic */
@@ -198,6 +257,8 @@ export type PendingVideoMessage = {
   sentAt: number;
   kind: 'video_pending';
   localPreviewUri: string;
+  /** Caption typed in the composer while the upload is in flight. */
+  text?: string;
   width?: number;
   height?: number;
   durationMs?: number;
@@ -246,6 +307,23 @@ export function messageUsesStickerImageLayout(m: ChatListMessage): boolean {
   return /\.gif($|[?#])/i.test(u);
 }
 
+/** Primary image URL for chat bubbles — animated GIF stickers use `mediaUrl`, not static thumbnails. */
+export function imageMessageBubbleUri(m: ChatListMessage): string {
+  if (m.kind === 'image_pending') return m.localPreviewUri;
+  if (m.kind !== 'image') return '';
+  if (Array.isArray(m.mediaUrls) && m.mediaUrls.length >= 2) {
+    return m.mediaUrls[0] ?? '';
+  }
+  const media = typeof m.mediaUrl === 'string' ? m.mediaUrl.trim() : '';
+  const thumb = typeof m.thumbnailUrl === 'string' ? m.thumbnailUrl.trim() : '';
+  const isGif =
+    m.mimeType === 'image/gif' ||
+    /\.gif($|[?#])/i.test(media) ||
+    /\.gif($|[?#])/i.test(thumb);
+  if (messageUsesStickerImageLayout(m) && isGif && media) return media;
+  return thumb || media;
+}
+
 /** Ensure tombstones always carry visible copy (socket/JSON may omit or null `text`). */
 export function coerceDeletedTombstone(msg: ServerMessage): ServerMessage {
   if (msg.kind !== 'deleted') return msg;
@@ -277,29 +355,31 @@ export async function fetchMessages(
   chatId: string,
   opts?: { limit?: number; before?: string }
 ): Promise<FetchMessagesResult> {
-  const api = circleApiBaseUrl();
   const q = new URLSearchParams();
   if (opts?.limit) q.set('limit', String(opts.limit));
   if (opts?.before) q.set('before', opts.before);
   const qs = q.toString();
-  const url = `${api}/api/chats/${encodeURIComponent(chatId)}/messages${qs ? `?${qs}` : ''}`;
-  const res = await fetch(url, {
-    headers: sessionHeaders(userId),
+  const path = `/api/chats/${encodeURIComponent(chatId)}/messages${qs ? `?${qs}` : ''}`;
+
+  return withCircleApiLocalFallback(async (api) => {
+    const res = await fetch(`${api}${path}`, {
+      headers: sessionHeaders(userId),
+    });
+    if (!res.ok) {
+      throw new Error(`messages HTTP ${res.status}`);
+    }
+    const data = (await res.json()) as {
+      ok?: boolean;
+      messages?: ServerMessage[];
+      dmPeerLastReadAt?: number;
+    };
+    const list = Array.isArray(data.messages) ? data.messages : [];
+    const messages = list.map((m) => (m.kind === 'deleted' ? coerceDeletedTombstone(m) : m));
+    const rawPeer = data.dmPeerLastReadAt;
+    const dmPeerLastReadAt =
+      typeof rawPeer === 'number' && Number.isFinite(rawPeer) ? rawPeer : null;
+    return { messages, dmPeerLastReadAt };
   });
-  if (!res.ok) {
-    throw new Error(`messages HTTP ${res.status}`);
-  }
-  const data = (await res.json()) as {
-    ok?: boolean;
-    messages?: ServerMessage[];
-    dmPeerLastReadAt?: number;
-  };
-  const list = Array.isArray(data.messages) ? data.messages : [];
-  const messages = list.map((m) => (m.kind === 'deleted' ? coerceDeletedTombstone(m) : m));
-  const rawPeer = data.dmPeerLastReadAt;
-  const dmPeerLastReadAt =
-    typeof rawPeer === 'number' && Number.isFinite(rawPeer) ? rawPeer : null;
-  return { messages, dmPeerLastReadAt };
 }
 
 export async function recordChatMessageViews(
@@ -502,14 +582,26 @@ export async function closeDiscussionSessionApi(
   }
 }
 
-export async function postEddieCoach(userId: string, chatId: string, query: string): Promise<{ text: string }> {
+export type RivennCoachMode = 'private' | 'global';
+export type RivennPriorTurn = { role: 'user' | 'assistant'; text: string };
+
+export async function postEddieCoach(
+  userId: string,
+  chatId: string,
+  query: string,
+  opts?: { mode?: RivennCoachMode; priorTurns?: RivennPriorTurn[] }
+): Promise<{ text: string }> {
   const api = circleApiBaseUrl();
   const res = await fetch(`${api}/api/chats/${encodeURIComponent(chatId)}/eddie-coach`, {
     method: 'POST',
     headers: sessionHeaders(userId),
-    body: JSON.stringify({ query }),
+    body: JSON.stringify({
+      query,
+      mode: opts?.mode === 'global' ? 'global' : 'private',
+      priorTurns: Array.isArray(opts?.priorTurns) ? opts!.priorTurns.slice(-8) : [],
+    }),
   });
-  const data = await readCircleApiJson<{ ok?: boolean; text?: string; error?: string }>(res, 'Eddie coach');
+  const data = await readCircleApiJson<{ ok?: boolean; text?: string; error?: string }>(res, 'Rivenn coach');
   if (!res.ok) {
     throw new Error(
       apiErrorOrHttpFallback(typeof data.error === 'string' ? data.error : undefined, `eddie-coach HTTP ${res.status}`)
@@ -632,6 +724,89 @@ export async function deleteMessage(
     throw new Error('No message in delete response');
   }
   return coerceDeletedTombstone(data.message);
+}
+
+/** Moderator: hide a message from specific chat members (others still see it). */
+export async function hideMessageForUsersApi(
+  userId: string,
+  chatId: string,
+  messageId: string,
+  targetUserIds: string[]
+): Promise<{ hiddenUserIds: string[] }> {
+  const api = circleApiBaseUrl();
+  const res = await fetch(
+    `${api}/api/chats/${encodeURIComponent(chatId)}/messages/${encodeURIComponent(messageId)}/hide-for-users`,
+    {
+      method: 'POST',
+      headers: { ...sessionHeaders(userId), 'Content-Type': 'application/json' },
+      body: JSON.stringify({ userIds: targetUserIds }),
+    }
+  );
+  const data = (await res.json()) as {
+    ok?: boolean;
+    hiddenUserIds?: string[];
+    error?: string;
+  };
+  if (!res.ok) {
+    throw new Error(
+      apiErrorOrHttpFallback(typeof data.error === 'string' ? data.error : undefined, `hide HTTP ${res.status}`)
+    );
+  }
+  return { hiddenUserIds: Array.isArray(data.hiddenUserIds) ? data.hiddenUserIds : targetUserIds };
+}
+
+/** Sender restores their own deleted message within the 5-minute recall window. */
+export async function recallMessage(
+  userId: string,
+  chatId: string,
+  messageId: string
+): Promise<ServerMessage> {
+  const api = circleApiBaseUrl();
+  const res = await fetch(
+    `${api}/api/chats/${encodeURIComponent(chatId)}/messages/${encodeURIComponent(messageId)}/recall`,
+    {
+      method: 'POST',
+      headers: sessionHeaders(userId),
+    }
+  );
+  const data = (await res.json()) as { ok?: boolean; message?: ServerMessage; error?: string };
+  if (!res.ok) {
+    throw new Error(
+      apiErrorOrHttpFallback(typeof data.error === 'string' ? data.error : undefined, `recall HTTP ${res.status}`)
+    );
+  }
+  if (!data.message) {
+    throw new Error('No message in recall response');
+  }
+  return data.message;
+}
+
+/** Sender edits their own text message; server marks it edited (pencil). */
+export async function editMessageText(
+  userId: string,
+  chatId: string,
+  messageId: string,
+  text: string
+): Promise<ServerMessage> {
+  const api = circleApiBaseUrl();
+  const res = await fetch(
+    `${api}/api/chats/${encodeURIComponent(chatId)}/messages/${encodeURIComponent(messageId)}`,
+    {
+      method: 'PATCH',
+      headers: { ...sessionHeaders(userId), 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text }),
+    }
+  );
+  const data = (await res.json()) as { ok?: boolean; message?: ServerMessage; error?: string };
+  if (!res.ok) {
+    throw new Error(
+      apiErrorOrHttpFallback(typeof data.error === 'string' ? data.error : undefined, `edit HTTP ${res.status}`)
+    );
+  }
+  if (!data.message) {
+    throw new Error('No message in edit response');
+  }
+  return data.message;
 }
 
 export async function createPoll(

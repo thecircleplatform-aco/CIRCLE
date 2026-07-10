@@ -1,0 +1,233 @@
+/* Pre-React boot shell — matches CircleBootSplash (flat device canvas). */
+html,
+body {
+  margin: 0;
+  padding: 0;
+  min-height: 100%;
+  min-height: 100dvh;
+  transition: background-color 0.2s ease, color 0.2s ease;
+}
+
+html[data-boot-theme='dark'],
+html[data-boot-theme='dark'] body {
+  background: #000000;
+  color: #f8fafc;
+}
+
+html[data-boot-theme='light'],
+html[data-boot-theme='light'] body {
+  background: #ffffff;
+  color: #0f172a;
+}
+
+@media (prefers-color-scheme: dark) {
+  html:not([data-boot-theme]),
+  html:not([data-boot-theme]) body {
+    background: #000000;
+    color: #f8fafc;
+  }
+}
+
+@media (prefers-color-scheme: light) {
+  html:not([data-boot-theme]),
+  html:not([data-boot-theme]) body {
+    background: #ffffff;
+    color: #0f172a;
+  }
+}
+
+#root {
+  min-height: 100%;
+  min-height: 100dvh;
+}
+
+html[data-boot-theme='dark'] #root {
+  background: #000000;
+}
+
+html[data-boot-theme='light'] #root {
+  background: #ffffff;
+}
+
+#circle-web-boot-splash {
+  position: fixed;
+  inset: 0;
+  z-index: 2147483646;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  font-family: system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+  transition: opacity 0.32s ease-out;
+}
+
+html[data-boot-theme='dark'] #circle-web-boot-splash {
+  background: #000000;
+}
+
+html[data-boot-theme='light'] #circle-web-boot-splash {
+  background: #ffffff;
+}
+
+.circle-web-boot-main {
+  position: relative;
+  z-index: 1;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  min-height: 0;
+  padding: env(safe-area-inset-top, 0px) 32px env(safe-area-inset-bottom, 0px);
+}
+
+.circle-web-boot-logo-wrap {
+  position: relative;
+  width: 132px;
+  height: 132px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* One faint mist wash inside the ring — decorative only. */
+.circle-web-boot-logo-mist {
+  position: absolute;
+  width: 73%;
+  height: 73%;
+  border-radius: 50%;
+  overflow: hidden;
+  z-index: 0;
+  background: radial-gradient(
+    circle at 48% 46%,
+    rgba(34, 158, 217, 0.05) 0%,
+    rgba(34, 158, 217, 0.015) 42%,
+    transparent 72%
+  );
+  animation: circle-logo-mist-breathe 6.4s ease-in-out infinite;
+}
+
+html[data-boot-theme='dark'] .circle-web-boot-logo-mist {
+  background: radial-gradient(
+    circle at 48% 46%,
+    rgba(148, 210, 236, 0.042) 0%,
+    rgba(56, 189, 248, 0.012) 42%,
+    transparent 72%
+  );
+}
+
+@keyframes circle-logo-mist-breathe {
+  0%,
+  100% {
+    opacity: 0.16;
+    transform: scale(0.98);
+  }
+  50% {
+    opacity: 0.38;
+    transform: scale(1.02);
+  }
+}
+
+.circle-web-boot-logo {
+  width: 132px;
+  height: 132px;
+  position: relative;
+  z-index: 1;
+}
+
+.circle-web-boot-name {
+  margin-top: 20px;
+  font-size: 28px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+
+html[data-boot-theme='dark'] .circle-web-boot-name {
+  color: #f8fafc;
+}
+
+html[data-boot-theme='light'] .circle-web-boot-name {
+  color: #0f172a;
+}
+
+.circle-web-boot-progress {
+  width: 100%;
+  max-width: 200px;
+  height: 3px;
+  border-radius: 2px;
+  overflow: hidden;
+  margin-top: 36px;
+  position: relative;
+}
+
+html[data-boot-theme='dark'] .circle-web-boot-progress {
+  background: rgba(248, 250, 252, 0.12);
+}
+
+html[data-boot-theme='light'] .circle-web-boot-progress {
+  background: rgba(15, 23, 42, 0.08);
+}
+
+html[data-boot-theme='dark'] .circle-web-boot-progress-fill {
+  background: #f8fafc;
+}
+
+html[data-boot-theme='light'] .circle-web-boot-progress-fill {
+  background: #229ed9;
+}
+
+.circle-web-boot-progress-fill {
+  position: absolute;
+  top: 0;
+  left: 0;
+  height: 100%;
+  width: 38%;
+  border-radius: inherit;
+  animation: circle-boot-progress-slide 1.8s ease-in-out infinite;
+}
+
+@keyframes circle-boot-progress-slide {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(280%);
+  }
+}
+
+.circle-web-boot-footer {
+  position: relative;
+  z-index: 1;
+  flex-shrink: 0;
+  padding: 8px 24px calc(20px + env(safe-area-inset-bottom, 0px));
+  text-align: center;
+}
+
+html[data-boot-theme='dark'] .circle-web-boot-footer-ver {
+  color: #94a3b8;
+}
+
+html[data-boot-theme='light'] .circle-web-boot-footer-ver {
+  color: #64748b;
+}
+
+.circle-web-boot-footer-ver {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+html[data-boot-theme='dark'] .circle-web-boot-powered {
+  color: #94a3b8;
+}
+
+html[data-boot-theme='light'] .circle-web-boot-powered {
+  color: #64748b;
+}
+
+.circle-web-boot-powered {
+  margin-top: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}

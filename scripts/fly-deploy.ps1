@@ -1,7 +1,11 @@
 # Deploy the Circle API to Fly.io (config: server/fly.toml, Dockerfile: server/Dockerfile).
 # Prerequisite: `fly auth login` once, or set FLY_API_TOKEN in the environment.
 $ErrorActionPreference = 'Stop'
-$serverDir = Join-Path (Split-Path $PSScriptRoot -Parent) 'server'
+$repoRoot = Split-Path $PSScriptRoot -Parent
+$serverDir = Join-Path $repoRoot 'server'
+Set-Location $repoRoot
+Write-Host "Syncing brand assets for status page..."
+npm run brand:sync
 Set-Location $serverDir
 Write-Host "Deploying from: $serverDir"
 

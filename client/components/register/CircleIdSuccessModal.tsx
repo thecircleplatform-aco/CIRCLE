@@ -1,8 +1,9 @@
 import * as Clipboard from 'expo-clipboard';
-import { Check, Copy } from 'lucide-react-native';
+import { Copy } from 'lucide-react-native';
 import React, { useMemo, useState } from 'react';
 import {
   Alert,
+  Image,
   Modal,
   Platform,
   Pressable,
@@ -10,6 +11,7 @@ import {
   Text,
   View,
 } from 'react-native';
+import { BRAND_MASCOT } from '../../lib/brandAssets';
 import { useShellTheme } from '../../contexts/ShellThemeContext';
 import { resendVerificationEmail } from '../../lib/authApi';
 import { loadStoredAuth } from '../../lib/circleSession';
@@ -55,17 +57,17 @@ export function CircleIdSuccessModal({ visible, circleId, displayName, onContinu
     }
   };
 
+  const firstName = displayName.trim().split(/\s+/)[0] || 'there';
+
   return (
     <Modal visible={visible} transparent animationType="fade">
       <View style={styles.backdrop}>
         <View style={styles.sheet}>
-          <View style={styles.checkWrap}>
-            <Check color="#fff" size={36} strokeWidth={3} />
-          </View>
-          <Text style={styles.title}>Welcome to Circle</Text>
+          <Image source={BRAND_MASCOT} style={styles.mascot} resizeMode="contain" accessibilityLabel="Circle mascot" />
+          <Text style={styles.title}>Welcome to Circle!</Text>
           <Text style={styles.sub}>
-            Hi {displayName.trim() || 'there'} — your account is ready. We sent a verification link to
-            your email.
+            Hey {firstName} — your account is ready. Explore communities that match your interests. We also sent a
+            verification link to your email.
           </Text>
 
           <Text style={styles.idLabel}>Your Circle ID</Text>
@@ -78,17 +80,17 @@ export function CircleIdSuccessModal({ visible, circleId, displayName, onContinu
 
           <Pressable style={styles.copyBtn} onPress={() => void copyId()}>
             {copied ? (
-              <Text style={styles.copyBtnText}>Copied</Text>
+              <Text style={styles.copyBtnText}>Copied!</Text>
             ) : (
               <>
-                <Copy color={theme.accentFg} size={18} />
-                <Text style={[styles.copyBtnText, { marginLeft: 8 }]}>Copy Circle ID</Text>
+                <Copy color={theme.textSecondary} size={18} />
+                <Text style={[styles.copyBtnText, styles.copyBtnTextMuted]}>Copy Circle ID</Text>
               </>
             )}
           </Pressable>
 
-          <Pressable style={styles.continueBtn} onPress={onContinue}>
-            <Text style={styles.continueText}>Continue to Circle</Text>
+          <Pressable style={styles.enterBtn} onPress={onContinue} accessibilityRole="button">
+            <Text style={styles.enterText}>Enter Circle</Text>
           </Pressable>
 
           <Pressable style={styles.resendWrap} onPress={() => void resend()} disabled={resending}>
@@ -123,9 +125,7 @@ function makeStyles(theme: ShellTheme) {
       borderWidth: StyleSheet.hairlineWidth,
       borderColor: theme.border,
       ...Platform.select({
-        web: {
-          boxShadow: '0 24px 64px rgba(15, 23, 42, 0.12)',
-        },
+        web: { boxShadow: '0 24px 64px rgba(15, 23, 42, 0.12)' },
         default: {
           shadowColor: '#0f172a',
           shadowOpacity: 0.12,
@@ -134,14 +134,10 @@ function makeStyles(theme: ShellTheme) {
         },
       }),
     },
-    checkWrap: {
-      width: 72,
-      height: 72,
-      borderRadius: 14,
-      backgroundColor: theme.securityPositive,
-      alignItems: 'center',
-      justifyContent: 'center',
-      marginBottom: 18,
+    mascot: {
+      width: 96,
+      height: 96,
+      marginBottom: 12,
     },
     title: {
       fontSize: 22,
@@ -159,7 +155,7 @@ function makeStyles(theme: ShellTheme) {
       fontWeight: '500',
     },
     idLabel: {
-      marginTop: 22,
+      marginTop: 20,
       fontSize: 12,
       fontWeight: '700',
       color: theme.textMuted,
@@ -190,32 +186,41 @@ function makeStyles(theme: ShellTheme) {
       fontWeight: '500',
     },
     copyBtn: {
-      marginTop: 16,
+      marginTop: 14,
       flexDirection: 'row',
       alignItems: 'center',
-      paddingVertical: 12,
-      paddingHorizontal: 20,
+      justifyContent: 'center',
+      gap: 8,
+      paddingVertical: 10,
+      paddingHorizontal: 16,
       borderRadius: 12,
-      backgroundColor: theme.accent,
+      borderWidth: 1,
+      borderColor: theme.border,
+      backgroundColor: theme.inputBg,
+      width: '100%',
     },
     copyBtnText: {
-      color: theme.accentFg,
       fontWeight: '700',
-      fontSize: 15,
+      fontSize: 14,
     },
-    continueBtn: {
-      marginTop: 14,
+    copyBtnTextMuted: {
+      color: theme.textSecondary,
+    },
+    enterBtn: {
+      marginTop: 12,
       paddingVertical: 14,
       width: '100%',
       alignItems: 'center',
+      borderRadius: 12,
+      backgroundColor: theme.accent,
     },
-    continueText: {
-      color: theme.accent,
+    enterText: {
+      color: theme.accentFg,
       fontWeight: '800',
       fontSize: 16,
     },
     resendWrap: {
-      marginTop: 8,
+      marginTop: 10,
       paddingVertical: 10,
       minHeight: 36,
       justifyContent: 'center',

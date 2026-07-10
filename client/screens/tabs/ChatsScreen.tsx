@@ -22,7 +22,7 @@ import FindUserByIdModal from '../../components/chats/FindUserByIdModal';
 import { AppListStateBlock } from '../../components/ui/AppListStateBlock';
 import { SearchHeader } from '../../components/SearchHeader';
 import { SegmentTabs } from '../../components/SegmentTabs';
-import { resolveAbsoluteCircleMediaUrl } from '../../lib/circleApiEnv';
+import { circleApiBaseUrl, resolveAbsoluteCircleMediaUrl } from '../../lib/circleApiEnv';
 import { resolveCircleAvatarUrl } from '../../lib/circleAvatarUrl';
 import {
   blockUserApi,
@@ -31,14 +31,55 @@ import {
   leaveCircleApi,
   leaveUserGroupApi,
   listPrivateDmChatsApi,
+  ensureOfficialBroadcastApi,
   listUserGroupsApi,
+  fetchActiveVoiceRoomsApi,
   type DiscoverCircle,
   type PrivateDmChat,
   type UserGroupListItem,
 } from '../../lib/circleSpacesApi';
 import { humanizeCircleFetchError } from '../../lib/circleNetworkError';
+import {
+  chatsListSnapshotHasRows,
+  loadChatsListSnapshot,
+  readChatsListMemoryCache,
+  saveChatsListSnapshot,
+} from '../../lib/chatsListStorage';
 import { circleInfoPreviewFromDiscover } from '../../lib/circleInfoPreview';
-import { ensureSession } from '../../lib/circleSession';
+import { prepareChatApiSession } from '../../lib/circleSession';
+import {
+  fetchCircleCatalogApi,
+  ensureCircleStudioInstalledWithRetry,
+  fetchMyCircleInstallsApi,
+  fetchPinnedMessagesApi,
+  fetchSavedMessagesApi,
+  V1_MINI_CIRCLE_KIND,
+  type CircleCatalogKind,
+} from '../../lib/circleCatalogApi';
+import { MART_ENABLED } from '../../lib/martFeature';
+import { isMartMiniCircleKind, mergeMartCatalogItems, MART_MINI_CIRCLE_KINDS } from '../../lib/martMiniCircleCatalog';
+import {
+  loadMiniCircleRowsSnapshot,
+  readMiniCircleRowsMemoryCache,
+  saveMiniCircleRowsSnapshot,
+  type MiniCircleRowCacheEntry,
+} from '../../lib/miniCircleRowsStorage';
+import {
+  buildMiniCircleChatRow,
+  defaultMiniCircleSubtitle,
+  normalizeSaveMessagesTitle,
+} from '../../lib/miniCircleRoutes';
+import {
+  CIRCLE_BROADCAST_KIND,
+  CIRCLE_BROADCAST_ROW_ID,
+  isOfficialBroadcastDmPeer,
+  isOfficialBroadcastDmRowId,
+  isCircleBroadcastMiniRowId,
+  isHiddenSystemDmPeer,
+  CHATS_LIST_HIDDEN_MINI_CIRCLE_KINDS,
+} from '../../lib/officialBroadcast';
+import { CIRCLE_OFFICIAL_AVATAR_KEY } from '../../lib/officialPublisher';
+import { useNavigationStore } from '../../hooks/useNavigationStore';
 import { useShellTheme } from '../../contexts/ShellThemeContext';
 import { useAppUiLocale } from '../../contexts/AppUiLocaleContext';
 import {
@@ -51,6 +92,7 @@ import { useNotificationStore } from '../../hooks/useNotificationStore';
 import { useAuthStore } from '../../hooks/useAuthStore';
 import { requestOpenDropsNewCompose, setActiveTab } from '../../hooks/useNavigationStore';
 import { shellFloatingNavClearance, shellScrollPaddingBottom } from '../../lib/shellLayout';
+import { liveRoomCircleIdSet } from '../../lib/exploreOnTime';
 import { avatarStyleForGender } from '../../lib/userGender';
 import {
   CHATS_LIST_PATH_CIRCLES,
@@ -71,6 +113,8 @@ type Props = {
   onOpenE2eeInfo?: () => void;
   /** Opens note composer for the signed-in user (from header avatar quick menu). */
   onOpenNoteComposer?: () => void;
+  /** Desktop split: list column only (no bottom nav clearance). */
+  desktopListPane?: boolean;
 };
 
 type RowItem = {
@@ -81,15 +125,41 @@ type RowItem = {
   timestampLabel?: string;
   avatarUrl?: string | null;
   avatarGender?: string;
+  avatarIconKind?: 'bookmark';
+  miniCircleKind?: CircleCatalogKind;
+  miniCircleBannerUrl?: string | null;
+  showOfficialBadge?: boolean;
   lastActivityAt: number;
   /** Circle slug or id for `leaveCircleApi`. */
   leaveCircleTarget: string;
+  /** Canonical circle id for live-room badges. */
+  circleId?: string;
   /** When `kind === 'group'`, chat UUID for leave API. */
   groupChatId?: string;
+  isLiveNow?: boolean;
 };
+
+function miniCircleCacheToRow(entry: MiniCircleRowCacheEntry): RowItem {
+  return {
+    ...buildMiniCircleChatRow({
+      catalogKind: entry.kind,
+      title: entry.title,
+      subtitle: entry.subtitle,
+      timestampLabel: entry.timestampLabel,
+      lastActivityAt: entry.lastActivityAt,
+    }),
+    miniCircleKind: entry.kind,
+    miniCircleBannerUrl: entry.bannerUrl ?? entry.iconUrl ?? null,
+    showOfficialBadge: true,
+  };
+}
 
 function isSupportDmRowId(id: string): boolean {
   return typeof id === 'string' && id.startsWith('dm:support:');
+}
+
+function isPinnedInboxRowId(id: string): boolean {
+  return isSupportDmRowId(id) || isOfficialBroadcastDmRowId(id);
 }
 
 /** Peer user id for a normal DM list row (`dm:<uuid>`), or null for support / invalid. */
@@ -129,8 +199,10 @@ export default function ChatsScreen({
   onOpenReportUser,
   onOpenE2eeInfo,
   onOpenNoteComposer,
+  desktopListPane = false,
 }: Props) {
   const { theme } = useShellTheme();
+  const { martInstallSeq } = useNavigationStore();
   const { session } = useAuthStore();
   const headerAvatarUri = useMemo(
     () => resolveAbsoluteCircleMediaUrl(session?.avatarUrl ?? null),
@@ -142,8 +214,13 @@ export default function ChatsScreen({
   const [joinedCircles, setJoinedCircles] = useState<DiscoverCircle[]>([]);
   const [userGroups, setUserGroups] = useState<UserGroupListItem[]>([]);
   const [privateCircles, setPrivateCircles] = useState<PrivateCircleSummary[]>([]);
+  const [liveCircleIds, setLiveCircleIds] = useState<Set<string>>(() => new Set());
   const [privateChats, setPrivateChats] = useState<PrivateDmChat[]>([]);
+  const [officialBroadcastMeta, setOfficialBroadcastMeta] = useState<
+    import('../../lib/circleSpacesApi').EnsureOfficialBroadcastResult | null
+  >(null);
   const [error, setError] = useState<string | null>(null);
+  const [offlineNotice, setOfflineNotice] = useState(false);
   const [query, setQuery] = useState('');
   const [loading, setLoading] = useState(true);
   /** First tab = community circles; second tab = private DMs (swapped from earlier layout). */
@@ -158,6 +235,7 @@ export default function ChatsScreen({
   const [showArchived, setShowArchived] = useState(false);
   const [showDiscoverUsers, setShowDiscoverUsers] = useState(false);
   const [sessionUserId, setSessionUserId] = useState<string | null>(null);
+  const [miniCircleRows, setMiniCircleRows] = useState<RowItem[]>([]);
   const [actionRow, setActionRow] = useState<RowItem | null>(null);
   const [avatarMenu, setAvatarMenu] = useState<{ row: RowItem; anchor: ChatListAvatarAnchorRect } | null>(
     null
@@ -191,34 +269,124 @@ export default function ChatsScreen({
   const isPinned = useChatListPreferencesStore((s) => s.isPinned);
   const isMuted = useChatListPreferencesStore((s) => s.isMuted);
 
+  const applyChatsListSnapshot = useCallback((cached: ReturnType<typeof readChatsListMemoryCache>) => {
+    if (!cached || !chatsListSnapshotHasRows(cached)) return false;
+    setJoinedCircles(cached.joinedCircles);
+    setUserGroups(cached.userGroups);
+    setPrivateChats(
+      cached.privateChats.filter((c) => c.isOfficialBroadcast || !isHiddenSystemDmPeer(c.peerUserId))
+    );
+    setPrivateCircles(cached.privateCircles);
+    return true;
+  }, []);
+
+  useEffect(() => {
+    const uid = session?.userId?.trim();
+    if (!uid) {
+      setJoinedCircles([]);
+      setUserGroups([]);
+      setPrivateChats([]);
+      setPrivateCircles([]);
+      setOfficialBroadcastMeta(null);
+      setLoading(true);
+      return;
+    }
+    applyChatsListSnapshot(readChatsListMemoryCache(uid, circleApiBaseUrl()));
+    setLoading(false);
+  }, [session?.userId, applyChatsListSnapshot]);
+
   const loadData = useCallback(async () => {
-    setLoading(true);
     setError(null);
-    const s = await ensureSession();
+    setOfflineNotice(false);
+    const s = await prepareChatApiSession();
     setSessionUserId(s.userId);
-    const settled = await Promise.allSettled([
+    const apiBase = circleApiBaseUrl();
+    const memCached = readChatsListMemoryCache(s.userId, apiBase);
+    const hasMemCached = applyChatsListSnapshot(memCached);
+    const cached = memCached ?? (await loadChatsListSnapshot(s.userId, apiBase));
+    const hasCached = hasMemCached || chatsListSnapshotHasRows(cached);
+
+    if (hasCached && cached) {
+      applyChatsListSnapshot(cached);
+    }
+
+    if (!hasCached) {
+      setLoading(true);
+    }
+
+    const coreSettled = await Promise.allSettled([
       discoverCirclesApi(s.userId, { limit: 60 }),
       listUserGroupsApi(s.userId, { limit: 40 }),
       listPrivateDmChatsApi(s.userId, { limit: 60 }),
       listPrivateCirclesApi(s.userId, { limit: 40 }),
     ]);
+    const [liveRooms, ensuredOfficial] = await Promise.all([
+      fetchActiveVoiceRoomsApi(s.userId, { limit: 40 }).catch(() => []),
+      ensureOfficialBroadcastApi(s.userId).catch(() => null),
+    ]);
+
     const failures: string[] = [];
-    const circles = settled[0].status === 'fulfilled' ? settled[0].value : [];
-    const groups = settled[1].status === 'fulfilled' ? settled[1].value : [];
-    const dms = settled[2].status === 'fulfilled' ? settled[2].value : [];
-    const pc = settled[3].status === 'fulfilled' ? settled[3].value : [];
-    for (const r of settled) {
+    for (const r of coreSettled) {
       if (r.status === 'rejected') failures.push(humanizeCircleFetchError(r.reason, t));
     }
-    setJoinedCircles(circles.filter((c) => c.isMember));
+
+    const allCoreFailed = failures.length === coreSettled.length;
+    if (allCoreFailed && chatsListSnapshotHasRows(cached) && cached) {
+      setLiveCircleIds(new Set());
+      setJoinedCircles(cached.joinedCircles);
+      setUserGroups(cached.userGroups);
+      setPrivateChats(cached.privateChats);
+      setPrivateCircles(cached.privateCircles);
+      setOfflineNotice(true);
+      setLoading(false);
+      return;
+    }
+
+    const circles =
+      coreSettled[0].status === 'fulfilled'
+        ? coreSettled[0].value
+        : cached?.joinedCircles ?? [];
+    const groups =
+      coreSettled[1].status === 'fulfilled' ? coreSettled[1].value : cached?.userGroups ?? [];
+    const dmList =
+      coreSettled[2].status === 'fulfilled' ? coreSettled[2].value : cached?.privateChats ?? [];
+    const dms = dmList;
+    const pc =
+      coreSettled[3].status === 'fulfilled' ? coreSettled[3].value : cached?.privateCircles ?? [];
+
+    const joined = circles.filter((c) => c.isMember !== false);
+    const listApisOk =
+      coreSettled[0].status === 'fulfilled' ||
+      coreSettled[1].status === 'fulfilled' ||
+      coreSettled[2].status === 'fulfilled' ||
+      coreSettled[3].status === 'fulfilled';
+
+    setLiveCircleIds(liveRoomCircleIdSet(liveRooms));
+    setJoinedCircles(joined);
     setUserGroups(groups);
     setPrivateChats(dms);
     setPrivateCircles(pc);
-    if (failures.length === settled.length) {
+    setOfficialBroadcastMeta(ensuredOfficial);
+
+    if (listApisOk) {
+      void saveChatsListSnapshot(
+        s.userId,
+        {
+          joinedCircles: joined,
+          userGroups: groups,
+          privateChats: dms,
+          privateCircles: pc,
+        },
+        apiBase
+      );
+      setOfflineNotice(false);
+    }
+
+    if (allCoreFailed && !chatsListSnapshotHasRows(cached)) {
       setError(failures[0] ?? "Couldn't load chats.");
     }
     setLoading(false);
-  }, [t]);
+  }, [t, applyChatsListSnapshot]);
 
   useEffect(() => {
     if (!isTabActive) return undefined;
@@ -240,6 +408,134 @@ export default function ChatsScreen({
       task.cancel();
     };
   }, [loadData, t, isTabActive]);
+
+  const loadMiniCircleRows = useCallback(async () => {
+    if (!MART_ENABLED) {
+      setMiniCircleRows([]);
+      return;
+    }
+
+    try {
+      const s = await prepareChatApiSession();
+      const apiBase = circleApiBaseUrl();
+
+      try {
+        await ensureCircleStudioInstalledWithRetry(s.userId);
+      } catch {
+        /* catalog may be seeding — still show other mini-circles */
+      }
+
+      const memCached = readMiniCircleRowsMemoryCache(s.userId, apiBase);
+      if (memCached?.rows.length) {
+        setMiniCircleRows(
+          memCached.rows
+            .filter((e) => !CHATS_LIST_HIDDEN_MINI_CIRCLE_KINDS.has(e.kind))
+            .map(miniCircleCacheToRow)
+        );
+      } else {
+        const diskCached = await loadMiniCircleRowsSnapshot(s.userId, apiBase);
+        if (diskCached?.rows.length) {
+          setMiniCircleRows(
+            diskCached.rows
+              .filter((e) => !CHATS_LIST_HIDDEN_MINI_CIRCLE_KINDS.has(e.kind))
+              .map(miniCircleCacheToRow)
+          );
+        }
+      }
+
+      const [catalog, installs, saved, pinned] = await Promise.all([
+        fetchCircleCatalogApi(s.userId).catch(() => []),
+        fetchMyCircleInstallsApi(s.userId).catch(() => []),
+        fetchSavedMessagesApi(s.userId).catch(() => []),
+        fetchPinnedMessagesApi(s.userId).catch(() => []),
+      ]);
+
+      const catalogByKind = new Map(
+        mergeMartCatalogItems(catalog).map((c) => [c.kind, c])
+      );
+      const installByKind = new Map(
+        installs.filter((i) => isMartMiniCircleKind(i.kind)).map((i) => [i.kind, i])
+      );
+
+      const rows: RowItem[] = [];
+      const cacheEntries: MiniCircleRowCacheEntry[] = [];
+
+      for (const kind of MART_MINI_CIRCLE_KINDS) {
+        if (CHATS_LIST_HIDDEN_MINI_CIRCLE_KINDS.has(kind)) continue;
+        const install = installByKind.get(kind);
+        if (!install) continue;
+
+        const item = catalogByKind.get(kind);
+        let subtitle = defaultMiniCircleSubtitle(kind, isZh);
+        let lastActivityAt = install.installedAt || Date.now();
+
+        if (kind === V1_MINI_CIRCLE_KIND) {
+          let saveSnippet = '';
+          let saveActivityAt = 0;
+          for (const row of saved) {
+            const at = row.kind === 'ref' ? row.savedAt : row.createdAt;
+            const text = row.kind === 'ref' ? row.snippet : row.body;
+            if (at >= saveActivityAt) {
+              saveActivityAt = at;
+              saveSnippet = text;
+            }
+          }
+          if (saveSnippet) subtitle = saveSnippet;
+          lastActivityAt = Math.max(lastActivityAt, saveActivityAt || 0);
+        } else if (kind === 'pinned_messages' && pinned.length > 0) {
+          const latest = pinned.reduce((a, b) => (a.pinnedAt >= b.pinnedAt ? a : b));
+          subtitle = latest.snippet || subtitle;
+          lastActivityAt = Math.max(lastActivityAt, latest.pinnedAt);
+        }
+
+        const title =
+          kind === V1_MINI_CIRCLE_KIND
+            ? normalizeSaveMessagesTitle(install.title || item?.title)
+            : install.title?.trim() || item?.title || kind;
+
+        const bannerUrl = item?.bannerUrl ?? item?.iconUrl ?? null;
+
+        cacheEntries.push({
+          kind,
+          title,
+          subtitle,
+          timestampLabel: lastActivityAt ? relativeTime(lastActivityAt) : undefined,
+          lastActivityAt,
+          bannerUrl,
+          iconUrl: item?.iconUrl ?? bannerUrl,
+        });
+
+        rows.push({
+          ...buildMiniCircleChatRow({
+            catalogKind: kind,
+            title,
+            subtitle,
+            timestampLabel: lastActivityAt ? relativeTime(lastActivityAt) : undefined,
+            lastActivityAt,
+            isZh,
+          }),
+          miniCircleKind: kind,
+          miniCircleBannerUrl: bannerUrl,
+          showOfficialBadge: true,
+        });
+      }
+
+      setMiniCircleRows(rows);
+      void saveMiniCircleRowsSnapshot(s.userId, cacheEntries, apiBase);
+    } catch {
+      /* keep cached rows if network fails */
+    }
+  }, [isZh]);
+
+  useEffect(() => {
+    if (!isTabActive) return undefined;
+    void loadMiniCircleRows();
+  }, [isTabActive, loadMiniCircleRows, martInstallSeq]);
+
+  useEffect(() => {
+    if (!isTabActive || segment !== 'private') return undefined;
+    void loadMiniCircleRows();
+  }, [isTabActive, segment, loadMiniCircleRows, martInstallSeq]);
 
   useEffect(() => {
     Animated.timing(fadeAnim, { toValue: 0.93, duration: 80, useNativeDriver: true }).start(() => {
@@ -288,9 +584,12 @@ export default function ChatsScreen({
 
   const filteredPrivate = useMemo(() => {
     const q = query.trim().toLowerCase();
+    const visible = privateChats.filter(
+      (c) => c.isOfficialBroadcast || !isHiddenSystemDmPeer(c.peerUserId)
+    );
     const rows = q
-      ? privateChats.filter((c) => c.peerDisplayName.toLowerCase().includes(q))
-      : privateChats;
+      ? visible.filter((c) => c.peerDisplayName.toLowerCase().includes(q))
+      : visible;
     return [...rows].sort((a, b) => b.lastActivityAt - a.lastActivityAt);
   }, [privateChats, query]);
 
@@ -330,29 +629,63 @@ export default function ChatsScreen({
     replaceUnreadFromLists(joinedCircles, privateChats, userGroups);
   }, [loading, joinedCircles, privateChats, userGroups]);
 
-  const mergedCircleAndGroupRows: RowItem[] = useMemo(() => {
-    const circleRows: RowItem[] = filteredCircles.map((c) => ({
-      id: c.slug || c.circleId,
-      kind: 'circle' as const,
-      title: c.title,
-      subtitle: isZh ? `${c.memberCount} 位成员` : `${c.memberCount} members`,
-      timestampLabel: relativeTime(c.lastActivityAt),
-      avatarUrl: resolveCircleAvatarUrl({
-        iconUrl: c.iconUrl,
-        bannerUrl: c.bannerUrl,
-        title: c.title,
-        slug: c.slug,
-        rulesText: c.rulesText,
+  const broadcastComposerRow: RowItem | null = useMemo(() => {
+    const subtitle =
+      officialBroadcastMeta?.lastMessageText?.trim() ||
+      (isZh ? '官方公告' : 'Official announcements');
+    return {
+      ...buildMiniCircleChatRow({
+        catalogKind: CIRCLE_BROADCAST_KIND,
+        title: isZh ? 'Circle 官方' : 'Circle Official',
+        subtitle,
+        lastActivityAt: officialBroadcastMeta?.lastActivityAt ?? Date.now(),
+        isZh,
       }),
-      avatarGender: 'other',
-      lastActivityAt: c.lastActivityAt,
-      leaveCircleTarget: c.slug || c.circleId,
-    }));
+      miniCircleKind: CIRCLE_BROADCAST_KIND,
+      showOfficialBadge: true,
+    };
+  }, [isZh, officialBroadcastMeta]);
+
+  const mergedCircleAndGroupRows: RowItem[] = useMemo(() => {
+    const circleRows: RowItem[] = filteredCircles.map((c) => {
+      const cid = c.circleId || c.slug;
+      const live =
+        liveCircleIds.has(c.circleId) ||
+        liveCircleIds.has(c.slug) ||
+        (cid ? liveCircleIds.has(cid) : false);
+      return {
+        id: c.slug || c.circleId,
+        kind: 'circle' as const,
+        title: c.title,
+        subtitle: live
+          ? isZh
+            ? `${c.memberCount} 位成员 · 正在直播`
+            : `${c.memberCount} members · Live now`
+          : isZh
+            ? `${c.memberCount} 位成员`
+            : `${c.memberCount} members`,
+        timestampLabel: relativeTime(c.lastActivityAt),
+        avatarUrl: resolveCircleAvatarUrl({
+          iconUrl: c.iconUrl,
+          bannerUrl: c.bannerUrl,
+          title: c.title,
+          slug: c.slug,
+          rulesText: c.rulesText,
+        }),
+        avatarGender: 'other',
+        lastActivityAt: c.lastActivityAt,
+        leaveCircleTarget: c.slug || c.circleId,
+        circleId: c.circleId,
+        isLiveNow: live,
+      };
+    });
     const groupRows: RowItem[] = filteredUserGroups.map((g) => userGroupToRowItem(g, isZh));
-    return [...circleRows, ...groupRows].sort((a, b) => b.lastActivityAt - a.lastActivityAt);
-  }, [filteredCircles, filteredUserGroups, isZh]);
+    const base = [...circleRows, ...groupRows];
+    return base.sort((a, b) => b.lastActivityAt - a.lastActivityAt);
+  }, [filteredCircles, filteredUserGroups, isZh, liveCircleIds]);
 
   const personalRows: RowItem[] = useMemo(() => {
+    const q = query.trim().toLowerCase();
     const dmRows: RowItem[] = filteredPrivate.map((dm) => ({
       id: `dm:${dm.peerUserId}`,
       kind: 'private' as const,
@@ -363,27 +696,44 @@ export default function ChatsScreen({
       avatarGender: dm.peerGender,
       lastActivityAt: dm.lastActivityAt,
       leaveCircleTarget: '',
+      showOfficialBadge: isOfficialBroadcastDmPeer(dm.peerUserId),
     }));
     const groupRows: RowItem[] = filteredUserGroups.map((g) => userGroupToRowItem(g, isZh));
-    return [...dmRows, ...groupRows].sort((a, b) => b.lastActivityAt - a.lastActivityAt);
-  }, [filteredPrivate, filteredUserGroups, isZh]);
+    const rest = [...dmRows, ...groupRows]
+      .filter((r) => !isOfficialBroadcastDmRowId(r.id))
+      .sort((a, b) => b.lastActivityAt - a.lastActivityAt);
+    let miniRows: RowItem[] = miniCircleRows;
+    if (broadcastComposerRow) {
+      miniRows = [broadcastComposerRow, ...miniRows.filter((r) => r.id !== CIRCLE_BROADCAST_ROW_ID)];
+    }
+    if (q) {
+      miniRows = miniRows.filter((row) => {
+        const hay = `${row.title} ${row.subtitle}`.toLowerCase();
+        return hay.includes(q);
+      });
+    }
+    return [...miniRows, ...rest];
+  }, [filteredPrivate, filteredUserGroups, isZh, miniCircleRows, query, broadcastComposerRow]);
 
   const visibleRows: RowItem[] = useMemo(() => {
     const base = segment === 'circles' ? mergedCircleAndGroupRows : personalRows;
     const archPred = (r: RowItem) => isArchived(r.kind, r.id);
     const filtered = showArchived
-      ? base.filter((r) => (isSupportDmRowId(r.id) ? false : archPred(r)))
-      : base.filter((r) => (isSupportDmRowId(r.id) ? true : !archPred(r)));
-    const notHidden = filtered.filter((r) => (isSupportDmRowId(r.id) ? true : !hidden[keyFor(r.kind, r.id)]));
+      ? base.filter((r) => (isPinnedInboxRowId(r.id) ? false : archPred(r)))
+      : base.filter((r) => (isPinnedInboxRowId(r.id) ? true : !archPred(r)));
+    const notHidden = filtered.filter((r) => (isPinnedInboxRowId(r.id) ? true : !hidden[keyFor(r.kind, r.id)]));
     const vaultMode = vaultVisible && globalSecure.vaultGestureEnabled;
     const visible = notHidden.filter((r) => {
-      if (isSupportDmRowId(r.id)) return true;
+      if (isPinnedInboxRowId(r.id)) return true;
       const secureHidden = isHiddenFromList(r.kind, r.id);
       if (secureHidden && !vaultMode) return false;
       if (!secureHidden && vaultMode) return false;
       return true;
     });
-    return sortChatRowsByPins(visible, pinOrder);
+    const sorted = sortChatRowsByPins(visible, pinOrder);
+    const mini = sorted.filter((r) => r.kind === 'miniCircle');
+    const rest = sorted.filter((r) => r.kind !== 'miniCircle');
+    return [...mini, ...rest];
   }, [
     segment,
     mergedCircleAndGroupRows,
@@ -406,6 +756,10 @@ export default function ChatsScreen({
     (row: RowItem) => {
       if (isProtected(row.kind, row.id) && needsUnlock(row.kind, row.id)) {
         setPendingOpenRow(row);
+        return;
+      }
+      if (isCircleBroadcastMiniRowId(row.id)) {
+        onOpenChat(CIRCLE_BROADCAST_ROW_ID);
         return;
       }
       onOpenChat(row.id);
@@ -433,7 +787,7 @@ export default function ChatsScreen({
   }, [segment, mergedCircleAndGroupRows, personalRows, archivedMap]);
 
   const isDark = theme.mode === 'dark';
-  const findCornerBottom = shellFloatingNavClearance(insets.bottom);
+  const findCornerBottom = desktopListPane ? 16 : shellFloatingNavClearance(insets.bottom);
 
   const onFindFabPressIn = useCallback(() => {
     Animated.spring(findFabScale, {
@@ -579,6 +933,17 @@ export default function ChatsScreen({
       />
 
       <Animated.View style={[styles.listWrap, { opacity: fadeAnim }]}>
+        {offlineNotice && !error ? (
+          <View
+            style={[
+              styles.offlineBanner,
+              { backgroundColor: theme.listRowBg, borderColor: theme.listRowBorder },
+            ]}
+          >
+            <Text style={[styles.offlineBannerText, { color: theme.textMuted }]}>{t('chats.offlineBanner')}</Text>
+          </View>
+        ) : null}
+
         {error ? (
           <View
             style={[
@@ -678,11 +1043,15 @@ export default function ChatsScreen({
                   subtitle={item.subtitle}
                   avatarUrl={item.avatarUrl}
                   avatarGender={item.avatarGender}
+                  avatarIconKind={item.avatarIconKind}
+                  miniCircleKind={item.miniCircleKind}
+                  showOfficialBadge={item.showOfficialBadge ?? item.kind === 'miniCircle'}
                   timestampLabel={item.timestampLabel}
                   isPinned={isPinned(item.kind, item.id)}
                   isMuted={isMuted(item.kind, item.id)}
                   isSecureLocked={isProtected(item.kind, item.id)}
                   isSecureBlurred={locked && entry.blurPreview}
+                  isLiveNow={item.isLiveNow}
                   onPress={() => openChatRow(item)}
                   onRequestRowActions={onRequestRowActions}
                   onAvatarPress={onAvatarPressRow}
@@ -723,7 +1092,7 @@ export default function ChatsScreen({
               styles.listContent,
               {
                 backgroundColor: theme.listRowBg,
-                paddingBottom: shellScrollPaddingBottom('floatingNav', insets.bottom),
+                paddingBottom: desktopListPane ? 16 : shellScrollPaddingBottom('floatingNav', insets.bottom),
               },
             ]}
             showsVerticalScrollIndicator={false}
@@ -958,7 +1327,7 @@ export default function ChatsScreen({
           const row = actionRow;
           setActionRow(null);
           if (!row || row.kind !== 'private') return;
-          if (isSupportDmRowId(row.id)) return;
+          if (isPinnedInboxRowId(row.id)) return;
           const peer = readDmPeerId(row.id);
           if (!peer) return;
 
@@ -1000,7 +1369,7 @@ export default function ChatsScreen({
                 setActionRow(null);
                 if (!row || row.kind !== 'private') return;
                 const peer = readDmPeerId(row.id);
-                if (!peer) return;
+                if (!peer || isPinnedInboxRowId(row.id)) return;
 
                 const title = isZh ? '拉黑用户' : 'Block user';
                 const body = isZh
@@ -1152,12 +1521,14 @@ export default function ChatsScreen({
 }
 
 function relativeTime(epochMs: number): string {
-  if (!epochMs) return '';
-  const delta = Date.now() - epochMs;
+  const ts = Number(epochMs);
+  if (!Number.isFinite(ts) || ts <= 0) return '';
+  const delta = Date.now() - ts;
   if (delta < 60_000) return 'now';
   if (delta < 3_600_000) return `${Math.max(1, Math.floor(delta / 60_000))}m`;
   if (delta < 86_400_000) return `${Math.floor(delta / 3_600_000)}h`;
-  const d = new Date(epochMs);
+  const d = new Date(ts);
+  if (Number.isNaN(d.getTime())) return '';
   const m = d.getMinutes().toString().padStart(2, '0');
   return `${d.getHours()}:${m}`;
 }
@@ -1283,6 +1654,15 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     padding: 12,
   },
+  offlineBanner: {
+    marginTop: 6,
+    marginHorizontal: 14,
+    borderRadius: 8,
+    borderWidth: StyleSheet.hairlineWidth,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+  },
+  offlineBannerText: { fontSize: 13, fontWeight: '600' },
   errorBox: {
     marginTop: 8,
     marginBottom: 6,

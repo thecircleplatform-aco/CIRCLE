@@ -1,76 +1,34 @@
-import React, { useEffect } from 'react';
+import React from 'react';
 import { StyleSheet, View } from 'react-native';
-import Animated, {
-  Easing,
-  useAnimatedStyle,
-  useSharedValue,
-  withRepeat,
-  withSequence,
-  withTiming,
-} from 'react-native-reanimated';
 
 import CircleLogo from '../../CircleLogo';
 import { brand } from '../../../src/shared/theme/tokens';
+import LogoInnerMist from './LogoInnerMist';
+import type { PulsingCircleLogoMode } from './logoMistTypes';
+
+export type { PulsingCircleLogoMode };
 
 type Props = {
   size?: number;
   /** Ring stroke; defaults to brand blue. */
   stroke?: string;
+  mode?: PulsingCircleLogoMode;
 };
 
-/** Thin blue ring with calm breathing glow — web + native safe. */
-export default function PulsingCircleLogo({ size = 112, stroke = brand.blue }: Props) {
-  const scale = useSharedValue(1);
-  const glow = useSharedValue(0.45);
-
-  useEffect(() => {
-    scale.value = withRepeat(
-      withSequence(
-        withTiming(1.05, { duration: 1400, easing: Easing.inOut(Easing.sin) }),
-        withTiming(1, { duration: 1400, easing: Easing.inOut(Easing.sin) })
-      ),
-      -1,
-      false
-    );
-    glow.value = withRepeat(
-      withSequence(
-        withTiming(0.85, { duration: 1400, easing: Easing.inOut(Easing.sin) }),
-        withTiming(0.4, { duration: 1400, easing: Easing.inOut(Easing.sin) })
-      ),
-      -1,
-      false
-    );
-  }, [glow, scale]);
-
-  const ringStyle = useAnimatedStyle(() => ({
-    transform: [{ scale: scale.value }],
-    opacity: glow.value,
-  }));
-
-  const logoStyle = useAnimatedStyle(() => ({
-    transform: [{ scale: 0.98 + (scale.value - 1) * 0.6 }],
-  }));
-
-  const haloSize = size * 1.45;
-
+/** Circle ring with animated mist inside — no solid blue fill behind the mark. */
+export default function PulsingCircleLogo({
+  size = 112,
+  stroke = brand.blue,
+  mode = 'light',
+}: Props) {
   return (
     <View style={[styles.wrap, { width: size, height: size }]}>
-      <Animated.View
-        style={[
-          styles.halo,
-          {
-            width: haloSize,
-            height: haloSize,
-            borderRadius: haloSize / 2,
-            marginLeft: -(haloSize - size) / 2,
-            marginTop: -(haloSize - size) / 2,
-          },
-          ringStyle,
-        ]}
-      />
-      <Animated.View style={logoStyle}>
+      <View style={styles.mistLayer} pointerEvents="none">
+        <LogoInnerMist size={size} mode={mode} />
+      </View>
+      <View style={styles.ringLayer} pointerEvents="none">
         <CircleLogo size={size} stroke={stroke} />
-      </Animated.View>
+      </View>
     </View>
   );
 }
@@ -80,8 +38,16 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  halo: {
-    position: 'absolute',
-    backgroundColor: brand.blueSoft,
+  mistLayer: {
+    ...StyleSheet.absoluteFillObject,
+    alignItems: 'center',
+    justifyContent: 'center',
+    zIndex: 0,
+  },
+  ringLayer: {
+    ...StyleSheet.absoluteFillObject,
+    alignItems: 'center',
+    justifyContent: 'center',
+    zIndex: 1,
   },
 });

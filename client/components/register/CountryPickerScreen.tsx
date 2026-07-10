@@ -1,5 +1,5 @@
 import { Search, X } from 'lucide-react-native';
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { FlatList, Image, Modal, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useAppUiLocale } from '../../contexts/AppUiLocaleContext';
@@ -19,6 +19,15 @@ export default function CountryPickerScreen({ visible, onClose, onPick, title }:
   const { t } = useAppUiLocale();
   const styles = useMemo(() => makeStyles(theme), [theme]);
   const [query, setQuery] = useState('');
+
+  useEffect(() => {
+    if (!visible) setQuery('');
+  }, [visible]);
+
+  const handlePick = (item: CountryOption) => {
+    onPick(item);
+    onClose();
+  };
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -71,7 +80,7 @@ export default function CountryPickerScreen({ visible, onClose, onPick, title }:
             {!query.trim() && index === 4 ? (
               <Text style={styles.sectionTitle}>{t('auth.countryPicker.all')}</Text>
             ) : null}
-            <Pressable style={styles.row} onPress={() => onPick(item)}>
+            <Pressable style={styles.row} onPress={() => handlePick(item)}>
               <View style={styles.rowTextWrap}>
                 <Text style={styles.rowTitle}>{item.name}</Text>
                 <Text style={styles.rowSub}>{item.code}</Text>

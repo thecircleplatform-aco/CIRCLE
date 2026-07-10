@@ -1,9 +1,10 @@
 import { Asset } from 'expo-asset';
 import * as ImageManipulator from 'expo-image-manipulator';
 import * as ImagePicker from 'expo-image-picker';
-import { Image } from 'react-native';
+import { Image, Platform } from 'react-native';
+import { uploadAsync, FileSystemUploadType } from 'expo-file-system/legacy';
 
-import { uploadBytesAfterPresign } from './r2Upload';
+import { normalizeR2ProxyUploadUrl, uploadBytesAfterPresign } from './r2Upload';
 import { circleApiBaseUrl } from './circleApiEnv';
 import { beginDropUpload, completeDropUpload, failDropUpload, updateDropUpload } from './dropsUploadProgress';
 
@@ -16,11 +17,21 @@ export type PickedImageUpload = {
   height: number;
 };
 
+function isNativeUploadUri(uri: string): boolean {
+  const u = uri.trim();
+  return u.startsWith('file://') || u.startsWith('content://');
+}
+
 async function presignAndPut(
   contentType: string,
   ext: string,
   body: ArrayBuffer,
-  opts?: { progressLabel?: string; retry?: () => Promise<PickedImageUpload> }
+  opts?: {
+    progressLabel?: string;
+    retry?: () => Promise<PickedImageUpload>;
+    /** When set on native, direct R2 PUT can stream from disk (no ArrayBuffer → Blob). */
+    fileUri?: string;
+  }
 ): Promise<{ publicUrl: string }> {
   const uploadId = beginDropUpload(opts?.progressLabel || 'Uploading image', body.byteLength, {
     retry: opts?.retry,
@@ -60,6 +71,26 @@ async function presignAndPut(
     };
     if (!data.uploadUrl || !data.publicUrl) {
       throw new Error('Bad presign response');
+    }
+    const proxyUrl = normalizeR2ProxyUploadUrl(api, data.proxyUploadUrl);
+    const fileUri = opts?.fileUri?.trim();
+    if (
+      Platform.OS !== 'web' &&
+      fileUri &&
+      isNativeUploadUri(fileUri) &&
+      !proxyUrl
+    ) {
+      updateDropUpload(uploadId, 0, body.byteLength || 1, 'uploading');
+      const out = await uploadAsync(data.uploadUrl, fileUri, {
+        httpMethod: 'PUT',
+        headers: { 'Content-Type': contentType },
+        uploadType: FileSystemUploadType.BINARY_CONTENT,
+      });
+      if (out.status < 200 || out.status >= 300) {
+        throw new Error(`Image upload failed (HTTP ${out.status})`);
+      }
+      completeDropUpload(uploadId);
+      return { publicUrl: data.publicUrl };
     }
     const out = await uploadBytesAfterPresign(
       {
@@ -172,6 +203,7 @@ export async function uploadBundledGifFromModule(module: number): Promise<Picked
   const { publicUrl } = await presignAndPut('image/gif', 'gif', buf, {
     progressLabel: 'Uploading GIF',
     retry: () => uploadBundledGifFromModule(module),
+    fileUri: uri,
   });
   return { publicUrl, contentType: 'image/gif', width, height };
 }
@@ -187,6 +219,7 @@ export async function compressAndUploadPickedImage(
   const { publicUrl } = await presignAndPut('image/jpeg', 'jpg', buf, {
     progressLabel: 'Uploading photo',
     retry: () => compressAndUploadPickedImage(uri, width, height),
+    fileUri: manip.uri,
   });
   return {
     publicUrl,

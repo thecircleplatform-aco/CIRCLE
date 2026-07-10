@@ -16,6 +16,8 @@ import {
 import { CHAT_BUBBLE } from '../lib/chatBubbleTheme';
 import { replyHapticLight } from '../lib/haptics';
 import { sanitizePublicMediaUrl } from '../lib/sanitizeMediaUrl';
+import { MessageReceiptTicksWrap } from '@/src/chat-kit/bubbles/MessageReceiptTicks';
+import type { OutgoingReceiptStatus } from '@/src/chats/utils/chatMessageMerge';
 
 const DOUBLE_MS = 280;
 
@@ -49,8 +51,9 @@ type Props = {
   /** Shown on the image (default) or beneath it when `displayMode` is `sticker`. */
   timeOverlay?: string;
   timeOverlayVariant?: 'incoming' | 'outgoing';
-  /** 1:1 DMs, outgoing: read-receipt color dot before the time */
-  receiptDotColor?: string;
+  /** Outgoing read receipt ticks (Telegram-style). */
+  receiptStatus?: OutgoingReceiptStatus;
+  darkMode?: boolean;
   /** Sticker: transparent chrome (no grey fill); sits on chat wallpaper */
   displayMode?: 'default' | 'sticker';
   /**
@@ -81,15 +84,24 @@ function fitImageBox(
   return { w: maxW, h: Math.min(maxH, maxW * 0.75) };
 }
 
+/** True when URI should play as an animated GIF in expo-image (native). */
+function uriIsAnimatedGif(uri: string): boolean {
+  const u = uri.trim();
+  if (!u) return false;
+  return /\.gif($|[?#])/i.test(u);
+}
+
 /** expo-image can fail on web (CORS / canvas); `<img>` via RN Image is more reliable for HTTPS media. */
 function ChatImage({
   uri,
   style,
+  animated = false,
   onLoad,
   onError,
 }: {
   uri: string;
   style: object;
+  animated?: boolean;
   onLoad: () => void;
   onError: () => void;
 }) {
@@ -111,10 +123,11 @@ function ChatImage({
   return (
     <ExpoImage
       pointerEvents="none"
-      source={{ uri }}
+      source={animated ? { uri, isAnimated: true } : { uri }}
       style={style}
       contentFit="contain"
-      transition={200}
+      transition={animated ? 0 : 200}
+      autoplay={animated}
       onLoad={onLoad}
       onError={onError}
       accessibilityLabel="Chat image"
@@ -136,7 +149,8 @@ function ImageMessageBubbleInner({
   onQuickReplyDoubleTap,
   timeOverlay,
   timeOverlayVariant = 'incoming',
-  receiptDotColor,
+  receiptStatus,
+  darkMode = false,
   displayMode = 'default',
   flushInBubble = false,
   bubbleTone,
@@ -185,6 +199,7 @@ function ImageMessageBubbleInner({
   }, [slides ? slides.join('|') : '']);
 
   const isSticker = displayMode === 'sticker';
+  const playAnimatedGif = isSticker || uriIsAnimatedGif(safeUri);
 
   const plateBg = useMemo(() => {
     if (isSticker) return 'transparent';
@@ -340,9 +355,6 @@ function ImageMessageBubbleInner({
             ]}
             pointerEvents="none"
           >
-            {receiptDotColor ? (
-              <View style={[styles.receiptDot, { backgroundColor: receiptDotColor }]} />
-            ) : null}
             <Text
               style={[
                 styles.timeChipText,
@@ -351,6 +363,9 @@ function ImageMessageBubbleInner({
             >
               {timeOverlay}
             </Text>
+            {receiptStatus ? (
+              <MessageReceiptTicksWrap status={receiptStatus} darkMode={darkMode} size={12} />
+            ) : null}
           </View>
         ) : null}
         <View style={[styles.dotsRow, styles.overlayNoPointer]} pointerEvents="none">
@@ -366,7 +381,7 @@ function ImageMessageBubbleInner({
   }
 
   const showTimeBelowSticker =
-    isSticker && !sendingOverlay && (Boolean(timeOverlay) || Boolean(receiptDotColor));
+    isSticker && !sendingOverlay && (Boolean(timeOverlay) || Boolean(receiptStatus));
   const overlayTimeChip =
     !showTimeBelowSticker && timeOverlay && !sendingOverlay ? (
       <View
@@ -377,17 +392,19 @@ function ImageMessageBubbleInner({
         ]}
         pointerEvents="none"
       >
-        {receiptDotColor ? (
-          <View style={[styles.receiptDot, { backgroundColor: receiptDotColor }]} />
+        {timeOverlay ? (
+          <Text
+            style={[
+              styles.timeChipText,
+              timeOverlayVariant === 'outgoing' && styles.timeChipTextOutgoing,
+            ]}
+          >
+            {timeOverlay}
+          </Text>
         ) : null}
-        <Text
-          style={[
-            styles.timeChipText,
-            timeOverlayVariant === 'outgoing' && styles.timeChipTextOutgoing,
-          ]}
-        >
-          {timeOverlay}
-        </Text>
+        {receiptStatus ? (
+          <MessageReceiptTicksWrap status={receiptStatus} darkMode={darkMode} size={12} />
+        ) : null}
       </View>
     ) : null;
 
@@ -404,6 +421,7 @@ function ImageMessageBubbleInner({
       <ChatImage
         uri={safeUri}
         style={imgStyle}
+        animated={playAnimatedGif}
         onLoad={() => setLoaded(true)}
         onError={() => setFailed(true)}
       />
@@ -440,9 +458,6 @@ function ImageMessageBubbleInner({
               : styles.stickerMetaRowIncoming,
           ]}
         >
-          {receiptDotColor ? (
-            <View style={[styles.stickerMetaDot, { backgroundColor: receiptDotColor }]} />
-          ) : null}
           {timeOverlay ? (
             <Text
               numberOfLines={1}
@@ -453,6 +468,9 @@ function ImageMessageBubbleInner({
             >
               {timeOverlay}
             </Text>
+          ) : null}
+          {receiptStatus ? (
+            <MessageReceiptTicksWrap status={receiptStatus} darkMode={darkMode} size={12} />
           ) : null}
         </View>
       </View>

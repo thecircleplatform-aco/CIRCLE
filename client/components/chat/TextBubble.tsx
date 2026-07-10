@@ -1,10 +1,7 @@
 import React from 'react';
 
-import { MessageBubble } from '../MessageBubble';
+import { MessageBubbleKit, type MessageBubbleKitProps } from '@/src/chat-kit/bubbles/MessageBubbleKit';
 
-type Props = React.ComponentProps<typeof MessageBubble>;
-
-export function TextBubble(props: Props) {
-  return <MessageBubble {...props} />;
+export function TextBubble(props: MessageBubbleKitProps) {
+  return <MessageBubbleKit {...props} />;
 }
-

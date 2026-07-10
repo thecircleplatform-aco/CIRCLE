@@ -1,6 +1,6 @@
 import { Platform } from 'react-native';
 
-import { circleApiBaseUrl } from '../circleApiEnv';
+import { circleApiBaseUrl, isCircleDesktopWeb } from '../circleApiEnv';
 import { emitChatOpenFromPush } from '../pushNavigationBus';
 import type { ParsedChatRoute } from '../chatRoute';
 
@@ -153,8 +153,15 @@ export async function registerWebPushSubscription(accessToken: string): Promise<
 
 export async function unregisterWebPushSubscription(accessToken: string): Promise<void> {
   if (Platform.OS !== 'web' || !('serviceWorker' in navigator)) return;
+  // WebView2 desktop shell: serviceWorker.ready can hang indefinitely.
+  if (isCircleDesktopWeb()) return;
   try {
-    const reg = await navigator.serviceWorker.ready;
+    const reg = await Promise.race([
+      navigator.serviceWorker.ready,
+      new Promise<never>((_, reject) => {
+        setTimeout(() => reject(new Error('sw_ready_timeout')), 2500);
+      }),
+    ]);
     const sub = await reg.pushManager.getSubscription();
     if (!sub) return;
     const endpoint = sub.endpoint;

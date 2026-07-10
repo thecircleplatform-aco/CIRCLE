@@ -4,6 +4,7 @@ import {
   Bell,
   BookOpen,
   Compass,
+  Eye,
   Folder,
   Languages,
   MessageSquare,
@@ -16,24 +17,22 @@ import {
   Sparkles,
   Trash2,
   UserRound,
-  UserPlus,
   Users,
   type LucideIcon,
 } from 'lucide-react-native';
 import React, { useMemo, useState } from 'react';
-import { Alert, Platform, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Platform, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { useAppUiLocale } from '../../contexts/AppUiLocaleContext';
 import { useShellTheme } from '../../contexts/ShellThemeContext';
+import type { ShellTheme } from '../../lib/shellTheme';
 import { SCREEN_PAD_H } from '../../lib/shellLayout';
 import { matchesDeleteAccountSearch } from '../../lib/settingsDeleteAccountSearch';
 import { settingsPageBackground } from '../profile/youPageColors';
+import { SettingsSection } from '../ui/SettingsSection';
+import { SettingsRow } from '../ui/SettingsRow';
+import { SettingsToggleRow } from '../ui/SettingsToggleRow';
 import { SettingsHubFooter } from './SettingsHubFooter';
-import { SettingsHubIconBadge } from './SettingsHubIconBadge';
-import { SettingsHubRow } from './SettingsHubRow';
-import { SettingsHubToggleRow } from './SettingsHubToggleRow';
-
-const SEARCH_BG = '#efefef';
 
 export type SettingsHubSectionsProps = {
   translationLanguageLabel?: string;
@@ -41,6 +40,9 @@ export type SettingsHubSectionsProps = {
   onTogglePowerSaving?: (enabled: boolean) => void;
   onOpenAppLanguage?: () => void;
   onAccountCenterNavigate: () => void;
+  onConnectionsNavigate?: () => void;
+  onPhoneContactsNavigate?: () => void;
+  onPreviewPublicProfileNavigate?: () => void;
   onPrivacyNavigate: () => void;
   onSecureChatNavigate?: () => void;
   onNotificationsNavigate: () => void;
@@ -56,7 +58,6 @@ export type SettingsHubSectionsProps = {
   onCrewNavigate?: () => void;
   onPrivacyPolicyNavigate?: () => void;
   onCircleStatusNavigate?: () => void;
-  onChatFoldersPress?: () => void;
   signedIn?: boolean;
   appVersion?: string;
   logoutBusy?: boolean;
@@ -66,38 +67,99 @@ export type SettingsHubSectionsProps = {
   onDeleteAccount?: () => void;
 };
 
-type HubItem =
-  | {
-      kind: 'nav';
-      id: string;
-      section: string;
-      title: string;
-      subtitle?: string;
-      featured?: boolean;
-      icon: React.ReactNode;
-      onPress?: () => void;
-      disabled?: boolean;
-      /** Hidden from the list until the user searches (e.g. delete account). */
-      searchOnly?: boolean;
-    }
-  | {
-      kind: 'toggle';
-      id: string;
-      section: string;
-      title: string;
-      subtitle?: string;
-      icon: React.ReactNode;
-      value: boolean;
-      onValueChange: (next: boolean) => void;
-      disabled?: boolean;
-    };
+type NavRowDef = {
+  kind: 'nav';
+  id: string;
+  title: string;
+  subtitle?: string;
+  icon: LucideIcon;
+  onPress?: () => void;
+  disabled?: boolean;
+  searchOnly?: boolean;
+  destructive?: boolean;
+};
 
-function hubBadge(Icon: LucideIcon, iconColor: string, iconBg: string) {
+type ToggleRowDef = {
+  kind: 'toggle';
+  id: string;
+  title: string;
+  subtitle?: string;
+  icon: LucideIcon;
+  value: boolean;
+  onValueChange: (next: boolean) => void;
+  disabled?: boolean;
+};
+
+type HubRowDef = NavRowDef | ToggleRowDef;
+
+type SectionDef = {
+  id: string;
+  title: string;
+  rows: HubRowDef[];
+};
+
+function hubIcon(Icon: LucideIcon, theme: ShellTheme) {
+  return <Icon size={18} color={theme.accent} strokeWidth={2} />;
+}
+
+function rowMatchesQuery(row: HubRowDef, q: string): boolean {
+  if (!q) {
+    return row.kind !== 'nav' || !row.searchOnly;
+  }
+  if (row.kind === 'nav' && row.searchOnly && row.id === 'deleteAccount') {
+    return matchesDeleteAccountSearch(q);
+  }
+  const hay = `${row.title} ${row.subtitle ?? ''}`.toLowerCase();
+  return hay.includes(q);
+}
+
+function renderNavRow(
+  row: NavRowDef,
+  theme: ShellTheme,
+  isLast: boolean
+) {
   return (
-    <SettingsHubIconBadge backgroundColor={iconBg}>
-      <Icon size={20} color={iconColor} strokeWidth={2.2} />
-    </SettingsHubIconBadge>
+    <SettingsRow
+      key={row.id}
+      icon={hubIcon(row.icon, theme)}
+      iconBg={theme.accentSoft}
+      title={row.title}
+      subtitle={row.subtitle}
+      onPress={row.onPress}
+      disabled={row.disabled}
+      isLast={isLast}
+      destructive={row.destructive}
+    />
   );
+}
+
+function renderToggleRow(
+  row: ToggleRowDef,
+  theme: ShellTheme,
+  isLast: boolean
+) {
+  return (
+    <SettingsToggleRow
+      key={row.id}
+      icon={hubIcon(row.icon, theme)}
+      iconBg={theme.accentSoft}
+      title={row.title}
+      subtitle={row.subtitle}
+      value={row.value}
+      onValueChange={row.onValueChange}
+      disabled={row.disabled}
+      isLast={isLast}
+    />
+  );
+}
+
+function renderSectionRows(rows: HubRowDef[], theme: ShellTheme) {
+  const visible = rows.filter((r) => r.kind !== 'nav' || r.onPress);
+  return visible.map((row, index) => {
+    const isLast = index === visible.length - 1;
+    if (row.kind === 'toggle') return renderToggleRow(row, theme, isLast);
+    return renderNavRow(row, theme, isLast);
+  });
 }
 
 export default function SettingsHubSections({
@@ -105,6 +167,9 @@ export default function SettingsHubSections({
   onTogglePowerSaving,
   onOpenAppLanguage,
   onAccountCenterNavigate,
+  onConnectionsNavigate,
+  onPhoneContactsNavigate,
+  onPreviewPublicProfileNavigate,
   onPrivacyNavigate,
   onSecureChatNavigate,
   onNotificationsNavigate,
@@ -120,7 +185,6 @@ export default function SettingsHubSections({
   onCrewNavigate,
   onPrivacyPolicyNavigate,
   onCircleStatusNavigate,
-  onChatFoldersPress,
   signedIn = false,
   appVersion = '1.0.0',
   logoutBusy,
@@ -132,287 +196,253 @@ export default function SettingsHubSections({
   const { t, label: appLangLabel } = useAppUiLocale();
   const { theme, mode } = useShellTheme();
   const hubBg = settingsPageBackground(mode);
-  const searchBg = mode === 'light' ? SEARCH_BG : theme.inputBg;
   const [query, setQuery] = useState('');
 
-  const items = useMemo((): HubItem[] => {
-    const nav = (
-      id: string,
-      section: string,
-      title: string,
-      subtitle: string | undefined,
-      icon: React.ReactNode,
-      onPress?: () => void,
-      opts?: { featured?: boolean; disabled?: boolean },
-    ): HubItem => ({
-      kind: 'nav',
-      id,
-      section,
-      title,
-      subtitle,
-      icon,
-      onPress,
-      featured: opts?.featured,
-      disabled: opts?.disabled,
-    });
-
-    const list: HubItem[] = [
-      nav(
-        'account',
-        t('settings.section.account'),
-        t('menu.account.label'),
-        t('menu.account.desc'),
-        hubBadge(UserRound, '#f0f9ff', '#3b82f6'),
-        onAccountCenterNavigate,
-        { featured: true },
-      ),
-      nav(
-        'privacy',
-        t('settings.section.account'),
-        t('pref.privacy'),
-        t('pref.privacySub'),
-        hubBadge(Shield, '#ecfdf5', '#22c55e'),
-        onPrivacyNavigate,
-      ),
-    ];
-
-    if (onSecureChatNavigate) {
-      list.push(
-        nav(
-          'secureChat',
-          t('settings.section.account'),
-          t('settings.secureChat'),
-          t('settings.secureChatSub'),
-          hubBadge(ScanFace, '#f5f3ff', '#a855f7'),
-          onSecureChatNavigate,
-        ),
-      );
-    }
-
-    if (onDevicesNavigate) {
-      list.push(
-        nav(
-          'devices',
-          t('settings.section.account'),
-          t('pref.devices'),
-          t('pref.devicesP'),
-          hubBadge(Smartphone, '#f0fdf4', '#16a34a'),
-          onDevicesNavigate,
-        ),
-      );
-    }
-
-    list.push(
-      nav(
-        'notifications',
-        t('settings.section.preferences'),
-        t('pref.notify'),
-        t('settings.notifySub'),
-        hubBadge(Bell, '#fff7ed', '#f97316'),
-        onNotificationsNavigate,
-      ),
-      nav(
-        'appearance',
-        t('settings.section.preferences'),
-        t('settings.appearance'),
-        t('settings.appearanceSub'),
-        hubBadge(Palette, '#fefce8', '#eab308'),
-        onAppearanceNavigate,
-      ),
-    );
-
-    if (onChatAppearanceNavigate) {
-      list.push(
-        nav(
-          'chatAppearance',
-          t('settings.section.preferences'),
-          t('pref.chatSet'),
-          t('pref.chatSetSub'),
-          hubBadge(MessageSquare, '#eff6ff', '#2563eb'),
-          onChatAppearanceNavigate,
-        ),
-      );
-    }
-
-    list.push(
-      nav(
-        'language',
-        t('settings.section.preferences'),
-        t('pref.language'),
-        appLangLabel,
-        hubBadge(Languages, '#eff6ff', '#3b82f6'),
-        onOpenAppLanguage,
-        { disabled: !onOpenAppLanguage },
-      ),
-    );
-
-    if (onCallSettingsNavigate) {
-      list.push(
-        nav(
-          'calls',
-          t('settings.section.preferences'),
-          t('profile.section.calls'),
-          t('settings.callsSub'),
-          hubBadge(Phone, '#ecfdf5', '#22c55e'),
-          onCallSettingsNavigate,
-        ),
-      );
-    }
-
-    list.push(
-      nav(
-        'storage',
-        t('settings.section.data'),
-        t('settings.storageManager'),
-        t('settings.storageManagerSub'),
-        hubBadge(Folder, '#ecfdf5', '#10b981'),
-        onDataStorageNavigate,
-        { disabled: !onDataStorageNavigate },
-      ),
+  const sections = useMemo((): SectionDef[] => {
+    const account: HubRowDef[] = [
       {
-        kind: 'toggle',
-        id: 'dataSaver',
-        section: t('settings.section.data'),
-        title: t('settings.dataSaver'),
-        subtitle: t('settings.dataSaverSub'),
-        icon: hubBadge(BatteryMedium, '#fff7ed', '#f97316'),
-        value: powerSavingEnabled,
-        onValueChange: onTogglePowerSaving ?? (() => {}),
-        disabled: !onTogglePowerSaving,
+        kind: 'nav',
+        id: 'account',
+        title: t('menu.account.label'),
+        subtitle: t('menu.account.desc'),
+        icon: UserRound,
+        onPress: onAccountCenterNavigate,
       },
-    );
-
-    const foldersPress =
-      onChatFoldersPress ??
-      (() => Alert.alert(t('pref.folders'), t('pref.foldersSub')));
-    list.push(
-      nav(
-        'folders',
-        t('settings.section.data'),
-        t('pref.folders'),
-        t('pref.foldersSub'),
-        hubBadge(Folder, '#f0f9ff', '#0ea5e9'),
-        foldersPress,
-      ),
-    );
-
-    const helpSection = t('pref.help');
-
-    if (onCircleGuideNavigate) {
-      list.push(
-        nav(
-          'circleGuide',
-          helpSection,
-          t('pref.circleGuide'),
-          t('pref.circleGuideSub'),
-          hubBadge(Compass, '#f0f9ff', '#229ED9'),
-          onCircleGuideNavigate,
-        ),
-      );
+    ];
+    if (onConnectionsNavigate) {
+      account.push({
+        kind: 'nav',
+        id: 'connections',
+        title: t('settings.connections'),
+        subtitle: t('settings.connectionsSub'),
+        icon: Users,
+        onPress: onConnectionsNavigate,
+      });
     }
-
-    if (onAdminContactNavigate) {
-      list.push(
-        nav(
-          'admin',
-          helpSection,
-          t('pref.admin'),
-          t('pref.adminSub'),
-          hubBadge(MessageSquare, '#f0f9ff', '#0ea5e9'),
-          onAdminContactNavigate,
-        ),
-      );
+    if (onPhoneContactsNavigate) {
+      account.push({
+        kind: 'nav',
+        id: 'phoneContacts',
+        title: 'Phone contacts',
+        subtitle: 'Find friends from your address book',
+        icon: Phone,
+        onPress: onPhoneContactsNavigate,
+      });
     }
-
-    if (onFaqNavigate) {
-      list.push(
-        nav(
-          'faq',
-          helpSection,
-          t('pref.faq'),
-          t('pref.faqSub'),
-          hubBadge(BookOpen, '#eff6ff', '#2563eb'),
-          onFaqNavigate,
-        ),
-      );
+    if (onPreviewPublicProfileNavigate) {
+      account.push({
+        kind: 'nav',
+        id: 'previewProfile',
+        title: t('profile.previewPublicProfile'),
+        subtitle: t('profile.previewPublicProfileA11y'),
+        icon: Eye,
+        onPress: onPreviewPublicProfileNavigate,
+      });
     }
-
-    if (onWhatsNewNavigate) {
-      list.push(
-        nav(
-          'whatsNew',
-          helpSection,
-          t('pref.whats'),
-          t('pref.whatsSub'),
-          hubBadge(Sparkles, '#f5f3ff', '#7c3aed'),
-          onWhatsNewNavigate,
-        ),
-      );
+    account.push({
+      kind: 'nav',
+      id: 'privacy',
+      title: t('pref.privacy'),
+      subtitle: t('pref.privacySub'),
+      icon: Shield,
+      onPress: onPrivacyNavigate,
+    });
+    if (onSecureChatNavigate) {
+      account.push({
+        kind: 'nav',
+        id: 'secureChat',
+        title: t('settings.secureChat'),
+        subtitle: t('settings.secureChatSub'),
+        icon: ScanFace,
+        onPress: onSecureChatNavigate,
+      });
     }
-
-    if (onCrewNavigate) {
-      list.push(
-        nav(
-          'crew',
-          helpSection,
-          t('pref.crew'),
-          t('pref.crewSub'),
-          hubBadge(Users, '#fffbeb', '#d97706'),
-          onCrewNavigate,
-        ),
-      );
+    if (onDevicesNavigate) {
+      account.push({
+        kind: 'nav',
+        id: 'devices',
+        title: t('pref.devices'),
+        subtitle: t('pref.devicesP'),
+        icon: Smartphone,
+        onPress: onDevicesNavigate,
+      });
     }
-
-    if (onCircleStatusNavigate) {
-      list.push(
-        nav(
-          'circleStatus',
-          helpSection,
-          t('pref.circleStatus.section'),
-          t('pref.circleStatus.heroTitle'),
-          hubBadge(Activity, '#f0f9ff', '#6366f1'),
-          onCircleStatusNavigate,
-        ),
-      );
-    }
-
-    if (onPrivacyPolicyNavigate) {
-      list.push(
-        nav(
-          'policy',
-          helpSection,
-          t('pref.policy'),
-          t('pref.policySub'),
-          hubBadge(Shield, '#ecfdf5', '#059669'),
-          onPrivacyPolicyNavigate,
-        ),
-      );
-    }
-
     if (onDeleteAccount) {
-      list.push({
+      account.push({
         kind: 'nav',
         id: 'deleteAccount',
-        section: t('settings.section.account'),
         title: t('settings.deleteAccount'),
         subtitle: t('settings.deleteAccountSub'),
-        icon: hubBadge(Trash2, '#fef2f2', '#dc2626'),
+        icon: Trash2,
         onPress: onDeleteAccount,
         searchOnly: true,
+        destructive: true,
       });
     }
 
-    return list;
+    const preferences: HubRowDef[] = [
+      {
+        kind: 'nav',
+        id: 'notifications',
+        title: t('pref.notify'),
+        subtitle: t('settings.notifySub'),
+        icon: Bell,
+        onPress: onNotificationsNavigate,
+      },
+    ];
+    if (onAppearanceNavigate) {
+      preferences.push({
+        kind: 'nav',
+        id: 'appearance',
+        title: t('settings.appearance'),
+        subtitle: t('settings.appearanceSub'),
+        icon: Palette,
+        onPress: onAppearanceNavigate,
+      });
+    }
+    if (onOpenAppLanguage) {
+      preferences.push({
+        kind: 'nav',
+        id: 'language',
+        title: t('pref.language'),
+        subtitle: appLangLabel,
+        icon: Languages,
+        onPress: onOpenAppLanguage,
+      });
+    }
+    if (onChatAppearanceNavigate) {
+      preferences.push({
+        kind: 'nav',
+        id: 'chatAppearance',
+        title: t('pref.chatSet'),
+        subtitle: t('pref.chatSetSub'),
+        icon: MessageSquare,
+        onPress: onChatAppearanceNavigate,
+      });
+    }
+    if (onCallSettingsNavigate) {
+      preferences.push({
+        kind: 'nav',
+        id: 'calls',
+        title: t('profile.section.calls'),
+        subtitle: t('settings.callsSub'),
+        icon: Phone,
+        onPress: onCallSettingsNavigate,
+      });
+    }
+
+    const data: HubRowDef[] = [];
+    if (onDataStorageNavigate) {
+      data.push({
+        kind: 'nav',
+        id: 'storage',
+        title: t('settings.storageManager'),
+        subtitle: t('settings.storageManagerSub'),
+        icon: Folder,
+        onPress: onDataStorageNavigate,
+      });
+    }
+    if (onTogglePowerSaving) {
+      data.push({
+        kind: 'toggle',
+        id: 'dataSaver',
+        title: t('settings.dataSaver'),
+        subtitle: t('settings.dataSaverSub'),
+        icon: BatteryMedium,
+        value: powerSavingEnabled,
+        onValueChange: onTogglePowerSaving,
+      });
+    }
+
+    const help: HubRowDef[] = [];
+    if (onCircleGuideNavigate) {
+      help.push({
+        kind: 'nav',
+        id: 'circleGuide',
+        title: t('pref.circleGuide'),
+        subtitle: t('pref.circleGuideSub'),
+        icon: Compass,
+        onPress: onCircleGuideNavigate,
+      });
+    }
+    if (onAdminContactNavigate) {
+      help.push({
+        kind: 'nav',
+        id: 'admin',
+        title: t('pref.admin'),
+        subtitle: t('pref.adminSub'),
+        icon: MessageSquare,
+        onPress: onAdminContactNavigate,
+      });
+    }
+    if (onFaqNavigate) {
+      help.push({
+        kind: 'nav',
+        id: 'faq',
+        title: t('pref.faq'),
+        subtitle: t('pref.faqSub'),
+        icon: BookOpen,
+        onPress: onFaqNavigate,
+      });
+    }
+    if (onWhatsNewNavigate) {
+      help.push({
+        kind: 'nav',
+        id: 'whatsNew',
+        title: t('pref.whats'),
+        subtitle: t('pref.whatsSub'),
+        icon: Sparkles,
+        onPress: onWhatsNewNavigate,
+      });
+    }
+    if (onCrewNavigate) {
+      help.push({
+        kind: 'nav',
+        id: 'crew',
+        title: t('pref.crew'),
+        subtitle: t('pref.crewSub'),
+        icon: Users,
+        onPress: onCrewNavigate,
+      });
+    }
+    if (onCircleStatusNavigate) {
+      help.push({
+        kind: 'nav',
+        id: 'circleStatus',
+        title: t('pref.circleStatus.section'),
+        subtitle: t('pref.circleStatus.heroTitle'),
+        icon: Activity,
+        onPress: onCircleStatusNavigate,
+      });
+    }
+    if (onPrivacyPolicyNavigate) {
+      help.push({
+        kind: 'nav',
+        id: 'policy',
+        title: t('pref.policy'),
+        subtitle: t('pref.policySub'),
+        icon: Shield,
+        onPress: onPrivacyPolicyNavigate,
+      });
+    }
+
+    return [
+      { id: 'account', title: t('settings.section.account'), rows: account },
+      { id: 'preferences', title: t('settings.section.preferences'), rows: preferences },
+      { id: 'data', title: t('settings.section.data'), rows: data },
+      { id: 'help', title: t('settings.section.help'), rows: help },
+    ];
   }, [
     appLangLabel,
     onAccountCenterNavigate,
     onAdminContactNavigate,
     onAppearanceNavigate,
-    onChatAppearanceNavigate,
     onCallSettingsNavigate,
-    onChatFoldersPress,
+    onChatAppearanceNavigate,
     onCircleGuideNavigate,
     onCircleStatusNavigate,
+    onConnectionsNavigate,
+    onPhoneContactsNavigate,
     onCrewNavigate,
     onDeleteAccount,
     onDataStorageNavigate,
@@ -420,6 +450,7 @@ export default function SettingsHubSections({
     onFaqNavigate,
     onNotificationsNavigate,
     onOpenAppLanguage,
+    onPreviewPublicProfileNavigate,
     onPrivacyNavigate,
     onPrivacyPolicyNavigate,
     onSecureChatNavigate,
@@ -430,31 +461,28 @@ export default function SettingsHubSections({
   ]);
 
   const q = query.trim().toLowerCase();
-  const filtered = useMemo(() => {
-    if (!q) {
-      return items.filter((item) => item.kind !== 'nav' || !item.searchOnly);
-    }
-    return items.filter((item) => {
-      if (item.kind === 'nav' && item.searchOnly && item.id === 'deleteAccount') {
-        return matchesDeleteAccountSearch(q);
-      }
-      const hay = `${item.title} ${item.subtitle ?? ''} ${item.section}`.toLowerCase();
-      return hay.includes(q);
-    });
-  }, [items, q]);
 
-  const sections = useMemo(() => {
-    const order: string[] = [];
-    const map = new Map<string, HubItem[]>();
-    for (const item of filtered) {
-      if (!map.has(item.section)) {
-        order.push(item.section);
-        map.set(item.section, []);
-      }
-      map.get(item.section)!.push(item);
+  const filteredSections = useMemo(() => {
+    if (!q) {
+      return sections
+        .map((s) => ({
+          ...s,
+          rows: s.rows.filter((r) => r.kind !== 'nav' || !r.searchOnly),
+        }))
+        .filter((s) => s.rows.length > 0);
     }
-    return order.map((title) => ({ title, rows: map.get(title)! }));
-  }, [filtered]);
+    return sections
+      .map((s) => ({
+        ...s,
+        rows: s.rows.filter((row) => rowMatchesQuery(row, q)),
+      }))
+      .filter((s) => s.rows.length > 0);
+  }, [q, sections]);
+
+  const searchFlatRows = useMemo(() => {
+    if (!q) return [];
+    return filteredSections.flatMap((s) => s.rows);
+  }, [filteredSections, q]);
 
   return (
     <ScrollView
@@ -463,7 +491,15 @@ export default function SettingsHubSections({
       keyboardShouldPersistTaps="handled"
       showsVerticalScrollIndicator={false}
     >
-      <View style={[styles.searchWrap, { backgroundColor: searchBg }]}>
+      <View
+        style={[
+          styles.searchWrap,
+          {
+            backgroundColor: theme.inputBg,
+            borderColor: theme.borderSubtle,
+          },
+        ]}
+      >
         <Search size={18} color={theme.placeholder} strokeWidth={2} />
         <TextInput
           value={query}
@@ -478,47 +514,21 @@ export default function SettingsHubSections({
         />
       </View>
 
-      {sections.length === 0 ? (
+      {q && searchFlatRows.length === 0 ? (
         <Text style={[styles.empty, { color: theme.textMuted }]}>{t('settings.searchEmpty')}</Text>
+      ) : null}
+
+      {q ? (
+        searchFlatRows.length > 0 ? (
+          <SettingsSection>
+            {renderSectionRows(searchFlatRows, theme)}
+          </SettingsSection>
+        ) : null
       ) : (
-        sections.map((section) => (
-          <View key={section.title} style={styles.section}>
-            <Text style={[styles.sectionLabel, { color: theme.settingsSectionKicker }]}>
-              {section.title}
-            </Text>
-            <View style={styles.sectionRows}>
-              {section.rows.map((row, index) => {
-                const isLast = index === section.rows.length - 1;
-                if (row.kind === 'toggle') {
-                  return (
-                    <SettingsHubToggleRow
-                      key={row.id}
-                      icon={row.icon}
-                      title={row.title}
-                      subtitle={row.subtitle}
-                      value={row.value}
-                      onValueChange={row.onValueChange}
-                      disabled={row.disabled}
-                      isLast={isLast}
-                    />
-                  );
-                }
-                return (
-                  <SettingsHubRow
-                    key={row.id}
-                    icon={row.icon}
-                    title={row.title}
-                    subtitle={row.subtitle}
-                    onPress={row.onPress}
-                    disabled={row.disabled}
-                    featured={row.featured}
-                    destructive={row.kind === 'nav' && row.id === 'deleteAccount'}
-                    isLast={isLast}
-                  />
-                );
-              })}
-            </View>
-          </View>
+        filteredSections.map((section) => (
+          <SettingsSection key={section.id} title={section.title}>
+            {renderSectionRows(section.rows, theme)}
+          </SettingsSection>
         ))
       )}
 
@@ -547,10 +557,11 @@ const styles = StyleSheet.create({
     gap: 10,
     marginHorizontal: SCREEN_PAD_H,
     marginTop: 4,
-    marginBottom: 6,
+    marginBottom: 8,
     paddingHorizontal: 14,
     paddingVertical: Platform.OS === 'ios' ? 11 : 9,
     borderRadius: 12,
+    borderWidth: StyleSheet.hairlineWidth,
   },
   searchInput: {
     flex: 1,
@@ -559,17 +570,6 @@ const styles = StyleSheet.create({
     padding: 0,
     margin: 0,
   },
-  section: {
-    marginTop: 18,
-  },
-  sectionLabel: {
-    fontSize: 14,
-    fontWeight: '600',
-    letterSpacing: -0.1,
-    marginBottom: 4,
-    paddingHorizontal: SCREEN_PAD_H,
-  },
-  sectionRows: {},
   empty: {
     fontSize: 15,
     fontWeight: '500',

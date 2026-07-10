@@ -27,23 +27,35 @@ import {
   Ghost,
   Globe,
   Gauge,
+  Headphones,
   LayoutGrid,
   LogOut,
-  Menu,
+  Monitor,
+  MoreHorizontal,
+  Palette,
+  Plus,
+  RefreshCw,
   Search,
+  Settings,
   ShieldCheck,
+  ShoppingBag,
+  Smartphone,
   TriangleAlert,
   Upload,
   UserCheck,
   Users,
   X,
   Zap,
-  RefreshCw,
-  Plus,
 } from 'lucide-react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import AdminCircleCatalogPanel from '../../components/admin/AdminCircleCatalogPanel';
+import AdminMartPanel from '../../components/admin/AdminMartPanel';
+import { useAppUiLocale } from '../../contexts/AppUiLocaleContext';
+import { isAdminSkipAuthPreview } from '../../lib/adminWebOrigin';
+import { humanizeCircleFetchError } from '../../lib/circleNetworkError';
 import { ensureSession } from '../../lib/circleSession';
+import { markAdminBootPhase } from '../../lib/web/adminLoadingShell';
 import {
   bindCircleAdmin,
   createAdminUserFromDashboard,
@@ -92,7 +104,10 @@ import {
   type AdminDownloadLink,
   type AdminCmsBlogPost,
   type AdminLiveStatusAnalytics,
+  type AdminMaintenanceConfig,
+  type AdminMe,
   type AdminPricingPlan,
+  type AdminSystemHealthSummary,
   type DashboardCounts,
   type DropAnalytics,
   type DropModerationItem,
@@ -100,9 +115,13 @@ import {
   type ModerationReportItem,
   type UserAdminRow,
 } from '../../lib/adminApi';
+import { isAdminDesktopApp } from '../../lib/adminWebOrigin';
+import { isAdminNativeBridgeAvailable } from '../../lib/adminNativeBridge';
 import { pickWebImageFile, uploadWebImageFileToR2 } from '../../lib/cmsImageUpload';
 import { resolveCircleAvatarUrl } from '../../lib/circleAvatarUrl';
+import { countryFlagSourceFromStoredCountry } from '../../lib/countries';
 import { DEFAULT_WEB_BLOG_CATEGORY, DEFAULT_WEB_DOWNLOAD_LINKS, DEFAULT_WEB_PRICING_PLANS } from './web/adminWebDefaults';
+import AdminWebHubScreen from './web/AdminWebHubScreen';
 import AdminWebAgentsScreen from './web/AdminWebAgentsScreen';
 import AdminWebFaqScreen from './web/AdminWebFaqScreen';
 import AdminWebPostEditorScreen from './web/AdminWebPostEditorScreen';
@@ -110,7 +129,9 @@ import AdminWebPostsListScreen from './web/AdminWebPostsListScreen';
 import AdminWebPricingScreen from './web/AdminWebPricingScreen';
 import AdminWebReleaseScreen from './web/AdminWebReleaseScreen';
 import AdminWebTeamScreen from './web/AdminWebTeamScreen';
-import AdminPrivateCircleUpgradesPanel from './AdminPrivateCircleUpgradesPanel';
+import AdminStudioPanel from './AdminStudioPanel';
+import AdminOperationsPanel, { loadOperationsData } from './AdminOperationsPanel';
+import AdminWorkstationPanel from './AdminWorkstationPanel';
 import CircleAdminRegistryPanel from './CircleAdminRegistryPanel';
 
 type Props = {
@@ -150,8 +171,23 @@ type Props = {
   ) => void;
 };
 
-type AdminTab = 'dashboard' | 'reports' | 'users' | 'content' | 'circles' | 'web' | 'audit';
+type AdminTab =
+  | 'dashboard'
+  | 'studio'
+  | 'reports'
+  | 'users'
+  | 'content'
+  | 'mart'
+  | 'circles'
+  | 'web'
+  | 'audit'
+  | 'operations'
+  | 'workstation';
 type SortDir = 'asc' | 'desc';
+type AdminSection = 'home' | 'studio' | 'app' | 'website' | 'control';
+type AdminTabDef = { id: AdminTab; label: string; navLabel: string; Icon: typeof LayoutGrid };
+type AdminSectionDef = { id: AdminSection; label: string; navLabel: string; Icon: typeof LayoutGrid };
+type AdminTabDefWithSection = AdminTabDef & { section: AdminSection };
 type UsersSection =
   | 'dashboard'
   | 'create'
@@ -165,18 +201,76 @@ type UsersSection =
 
 type UsersNavSection = Exclude<UsersSection, 'user'>;
 
-const TABS: { id: AdminTab; label: string; navLabel: string; Icon: typeof LayoutGrid }[] = [
-  { id: 'dashboard', label: 'Dashboard', navLabel: 'Home', Icon: LayoutGrid },
-  { id: 'reports', label: 'Reports', navLabel: 'Reports', Icon: Flag },
-  { id: 'users', label: 'Users', navLabel: 'Users', Icon: Users },
-  { id: 'content', label: 'Content', navLabel: 'Content', Icon: FileText },
-  { id: 'circles', label: 'Circles', navLabel: 'Circles', Icon: Circle },
-  { id: 'web', label: 'Web Control', navLabel: 'Web', Icon: Globe },
-  { id: 'audit', label: 'Audit', navLabel: 'Audit', Icon: ClipboardList },
+const ADMIN_SECTIONS: AdminSectionDef[] = [
+  { id: 'home', label: 'Home', navLabel: 'Home', Icon: LayoutGrid },
+  { id: 'studio', label: 'Studio', navLabel: 'Studio', Icon: Palette },
+  { id: 'app', label: 'App', navLabel: 'App', Icon: Smartphone },
+  { id: 'website', label: 'Website', navLabel: 'Site', Icon: Globe },
+  { id: 'control', label: 'Control', navLabel: 'Control', Icon: ShieldCheck },
 ];
 
-/** Below this bar width, main admin tabs scroll horizontally; at or above, they share equal flex columns. */
-const ADMIN_MAIN_TAB_EQUAL_MIN_WIDTH = TABS.length * 52 + 56;
+const MOBILE_BOTTOM_NAV: {
+  slot: 'home' | 'studio' | 'app' | 'more';
+  label: string;
+  Icon: typeof LayoutGrid;
+  sections: AdminSection[];
+}[] = [
+  { slot: 'home', label: 'Home', Icon: LayoutGrid, sections: ['home'] },
+  { slot: 'studio', label: 'Studio', Icon: Palette, sections: ['studio'] },
+  { slot: 'app', label: 'App', Icon: Smartphone, sections: ['app'] },
+  { slot: 'more', label: 'More', Icon: MoreHorizontal, sections: ['website', 'control'] },
+];
+
+const USER_TREE_ITEMS: { id: UsersNavSection; label: string }[] = [
+  { id: 'help', label: 'Help queue' },
+  { id: 'directory', label: 'Directory' },
+  { id: 'banned', label: 'Banned' },
+  { id: 'paid', label: 'Paid' },
+  { id: 'free', label: 'Free' },
+  { id: 'flagged', label: 'Flagged' },
+  { id: 'create', label: 'Create admin' },
+];
+
+const WEB_CMS_TREE_ITEMS: { id: string; label: string }[] = [
+  { id: 'posts', label: 'Blog posts' },
+  { id: 'pricing', label: 'Pricing' },
+  { id: 'faq', label: 'FAQ' },
+  { id: 'team', label: 'Team' },
+  { id: 'agents', label: 'AI agents' },
+];
+
+const ALL_TAB_DEFS: AdminTabDefWithSection[] = [
+  { id: 'dashboard', section: 'home', label: 'Dashboard', navLabel: 'Home', Icon: LayoutGrid },
+  { id: 'studio', section: 'studio', label: 'Studio hub', navLabel: 'Studio', Icon: Palette },
+  { id: 'reports', section: 'app', label: 'Reports', navLabel: 'Reports', Icon: Flag },
+  { id: 'users', section: 'app', label: 'Users', navLabel: 'Users', Icon: Users },
+  { id: 'content', section: 'app', label: 'Content', navLabel: 'Content', Icon: FileText },
+  { id: 'mart', section: 'app', label: 'Mart', navLabel: 'Mart', Icon: ShoppingBag },
+  { id: 'circles', section: 'app', label: 'Circles', navLabel: 'Circles', Icon: Circle },
+  { id: 'web', section: 'website', label: 'Website CMS', navLabel: 'Web', Icon: Globe },
+  { id: 'operations', section: 'control', label: 'Operations', navLabel: 'Ops', Icon: Settings },
+  { id: 'audit', section: 'control', label: 'Audit log', navLabel: 'Audit', Icon: ClipboardList },
+  { id: 'workstation', section: 'control', label: 'Workstation', navLabel: 'PC', Icon: Monitor },
+];
+
+function sectionForTab(tab: AdminTab): AdminSection {
+  return ALL_TAB_DEFS.find((t) => t.id === tab)?.section ?? 'home';
+}
+
+function defaultTabForSection(section: AdminSection, includeWorkstation: boolean): AdminTab {
+  if (section === 'control' && !includeWorkstation) {
+    const ops = ALL_TAB_DEFS.find((t) => t.section === 'control' && t.id !== 'workstation');
+    return ops?.id ?? 'operations';
+  }
+  const hit = ALL_TAB_DEFS.find((t) => t.section === section && (t.id !== 'workstation' || includeWorkstation));
+  return hit?.id ?? 'dashboard';
+}
+
+function tabsForSection(section: AdminSection, includeWorkstation: boolean): AdminTabDef[] {
+  return ALL_TAB_DEFS.filter(
+    (t) => t.section === section && (t.id !== 'workstation' || includeWorkstation)
+  ).map(({ section: _s, ...rest }) => rest);
+}
 
 /** At this window width, a persistent left sidebar is shown; below it, use the header menu for a slide-out drawer. */
 const ADMIN_SIDEBAR_BREAKPOINT = 860;
@@ -285,9 +379,184 @@ const ADMIN_WEB_DOWNLOAD_SIDENAV: readonly { id: string; label: string; indent?:
 
 const ADMIN_WEB_DOWNLOAD_ROUTE_IDS = new Set(ADMIN_WEB_DOWNLOAD_SIDENAV.map((r) => r.id));
 
+function adminSidebarExitLabel() {
+  return isAdminDesktopApp() ? 'Sign out' : 'Exit to app';
+}
+
+function adminDeniedExitLabel() {
+  return isAdminDesktopApp() ? 'Sign out' : 'Return to app';
+}
+
+function adminHeaderExitLabel() {
+  return isAdminDesktopApp() ? 'Sign out' : 'Exit';
+}
+
+function supportCountryLabel(country: string | null | undefined): string {
+  const raw = String(country ?? '').trim();
+  return raw || 'Unknown';
+}
+
+function SupportWaitingCarousel({
+  items,
+  colors,
+  onOpenChat,
+  onViewAll,
+}: {
+  items: AdminSupportQueueItem[];
+  colors: AdminSidebarColors & { danger: string; ok: string };
+  onOpenChat: (userId: string) => void;
+  onViewAll: () => void;
+}) {
+  return (
+    <View style={[styles.supportCarouselShell, { backgroundColor: colors.card, borderColor: colors.border }]}>
+      <View style={styles.listRowTop}>
+        <View style={styles.inlineRow}>
+          <Headphones size={18} color={colors.accentStrong} />
+          <Text style={[styles.sectionTitle, { color: colors.text }]}>Waiting for support</Text>
+        </View>
+        <Pressable onPress={onViewAll} hitSlop={8}>
+          <Text style={[styles.small, styles.linkCellText, { color: colors.accentStrong }]}>View all</Text>
+        </Pressable>
+      </View>
+      {!items.length ? (
+        <Text style={[styles.small, { color: colors.muted, marginTop: 8 }]}>
+          No users are waiting right now. New support chats will appear here.
+        </Text>
+      ) : (
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          decelerationRate="fast"
+          snapToInterval={292}
+          snapToAlignment="start"
+          contentContainerStyle={styles.supportCarouselTrack}
+        >
+          {items.map((row) => {
+            const flag = countryFlagSourceFromStoredCountry(row.country);
+            const issue = row.lastMessageText?.trim() || 'No message yet';
+            return (
+              <Pressable
+                key={row.chatId}
+                accessibilityRole="button"
+                onPress={() => onOpenChat(row.userId)}
+                style={[
+                  styles.supportCarouselCard,
+                  { backgroundColor: colors.cardSoft, borderColor: colors.border },
+                ]}
+              >
+                <View style={styles.supportCarouselCardTop}>
+                  <Text style={[styles.supportCarouselName, { color: colors.text }]} numberOfLines={1}>
+                    {row.displayName}
+                  </Text>
+                  {row.unreadCount > 0 ? (
+                    <View style={[styles.supportCarouselBadge, { backgroundColor: colors.danger }]}>
+                      <Text style={styles.supportCarouselBadgeText}>{row.unreadCount}</Text>
+                    </View>
+                  ) : null}
+                </View>
+                <View style={styles.supportCarouselMetaRow}>
+                  {flag ? (
+                    <Image source={flag} style={styles.supportCarouselFlag} resizeMode="cover" />
+                  ) : (
+                    <View style={[styles.supportCarouselFlagFallback, { borderColor: colors.border }]}>
+                      <Globe size={12} color={colors.muted} />
+                    </View>
+                  )}
+                  <Text style={[styles.small, { color: colors.muted, flex: 1 }]} numberOfLines={1}>
+                    {supportCountryLabel(row.country)}
+                  </Text>
+                </View>
+                <Text style={[styles.supportCarouselIssueLabel, { color: colors.muted }]}>Issue</Text>
+                <Text style={[styles.bodyText, { color: colors.text }]} numberOfLines={3}>
+                  {issue}
+                </Text>
+                <Text style={[styles.small, { color: colors.muted, marginTop: 8 }]}>{fmtCompact(row.lastActivityAt)}</Text>
+              </Pressable>
+            );
+          })}
+        </ScrollView>
+      )}
+    </View>
+  );
+}
+
+function NavGroupLabel({ label, colors }: { label: string; colors: AdminSidebarColors }) {
+  return <Text style={[styles.sideNavGroupLabel, { color: colors.muted }]}>{label}</Text>;
+}
+
+function NavTreeRow({
+  label,
+  depth,
+  active,
+  onPress,
+  colors,
+  Icon,
+}: {
+  label: string;
+  depth: number;
+  active: boolean;
+  onPress: () => void;
+  colors: AdminSidebarColors;
+  Icon?: typeof LayoutGrid;
+}) {
+  const TabIcon = Icon;
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityState={{ selected: active }}
+      onPress={onPress}
+      style={[
+        styles.sideNavTreeRow,
+        { paddingLeft: 10 + depth * 14 },
+        active ? { backgroundColor: 'rgba(37, 99, 235, 0.08)' } : null,
+      ]}
+    >
+      {TabIcon ? <TabIcon size={15} color={active ? colors.accentStrong : colors.muted} /> : null}
+      <Text
+        style={[
+          styles.sideNavTreeLabel,
+          { color: active ? colors.accentStrong : colors.text, fontWeight: active ? '700' : '500' },
+        ]}
+        numberOfLines={2}
+      >
+        {label}
+      </Text>
+    </Pressable>
+  );
+}
+
+function adminBreadcrumbLabel(
+  tab: AdminTab,
+  usersSection: UsersSection,
+  webSection: string
+): string {
+  const sectionLabel = ADMIN_SECTIONS.find((s) => s.id === sectionForTab(tab))?.label ?? 'Home';
+  const tabDef = ALL_TAB_DEFS.find((t) => t.id === tab);
+  const parts: string[] = [sectionLabel];
+  if (tabDef && tab !== 'dashboard') parts.push(tabDef.label);
+  if (tab === 'users' && usersSection === 'user') parts.push('User profile');
+  else if (tab === 'users' && usersSection !== 'dashboard') {
+    const hit = USER_TREE_ITEMS.find((u) => u.id === usersSection);
+    if (hit) parts.push(hit.label);
+  }
+  if (tab === 'web') {
+    if (webSection === 'hub') parts.push('Overview');
+    const dl = ADMIN_WEB_DOWNLOAD_SIDENAV.find((r) => r.id === webSection);
+    if (dl) parts.push(dl.label);
+    else {
+      const cms = WEB_CMS_TREE_ITEMS.find((r) => r.id === webSection || (r.id === 'posts' && webSection === 'postEdit'));
+      if (cms) parts.push(cms.label);
+      else if (webSection === 'postNew') parts.push('New post');
+      else if (webSection === 'postEdit') parts.push('Edit post');
+    }
+  }
+  return parts.join(' · ');
+}
+
 function AdminSidebarNav({
   colors,
   tab,
+  onPickTab,
   usersSection,
   onPickUsersSection,
   webSection,
@@ -298,9 +567,11 @@ function AdminSidebarNav({
   onDrawerClose,
   topInset,
   bottomInset,
+  includeWorkstation,
 }: {
   colors: AdminSidebarColors;
   tab: AdminTab;
+  onPickTab: (tab: AdminTab) => void;
   usersSection: UsersSection;
   onPickUsersSection: (s: UsersNavSection) => void;
   webSection: string;
@@ -311,7 +582,17 @@ function AdminSidebarNav({
   onDrawerClose?: () => void;
   topInset: number;
   bottomInset: number;
+  includeWorkstation: boolean;
 }) {
+  const closeIfDrawer = () => {
+    if (variant === 'drawer') onDrawerClose?.();
+  };
+
+  const appTabs = ALL_TAB_DEFS.filter((t) => t.section === 'app');
+  const controlTabs = ALL_TAB_DEFS.filter(
+    (t) => t.section === 'control' && (t.id !== 'workstation' || includeWorkstation)
+  );
+
   return (
     <View style={styles.sideNavOuter}>
       <ScrollView
@@ -319,8 +600,8 @@ function AdminSidebarNav({
         contentContainerStyle={[
           styles.sideNavScrollContent,
           {
-            paddingTop: (variant === 'drawer' ? topInset : 12) + 6,
-            paddingBottom: 12,
+            paddingTop: (variant === 'drawer' ? topInset : 8) + 4,
+            paddingBottom: 8,
             flexGrow: 1,
           },
         ]}
@@ -329,7 +610,7 @@ function AdminSidebarNav({
       >
         {variant === 'drawer' ? (
           <View style={styles.sideNavDrawerHeader}>
-            <Text style={[styles.sideNavDrawerTitle, { color: colors.text }]}>Menu</Text>
+            <Text style={[styles.sideNavDrawerTitle, { color: colors.text }]}>Navigation</Text>
             <Pressable
               accessibilityRole="button"
               accessibilityLabel="Close menu"
@@ -341,165 +622,156 @@ function AdminSidebarNav({
           </View>
         ) : null}
 
-        {tab === 'users' ? (
-          <View
-            style={[
-              styles.sideNavUsersBlock,
-              { borderTopColor: colors.border },
-              variant === 'rail' ? styles.sideNavUsersBlockRailTop : null,
-            ]}
-          >
-            <Text style={[styles.sideNavSubheading, { color: colors.muted }]}>User areas</Text>
-            <View style={[styles.sideNavMenuList, { borderColor: colors.border, backgroundColor: colors.cardSoft }]}>
-              {(
-                [
-                  ['dashboard', 'Users dashboard'],
-                  ['help', 'Help queue'],
-                  ['directory', 'User directory'],
-                  ['banned', 'Banned / suspended'],
-                  ['paid', 'Paid (licensed)'],
-                  ['free', 'Free active'],
-                  ['flagged', 'Flagged'],
-                  ['create', 'Create admin'],
-                ] as const
-              ).map(([id, label], idx) => {
-                const subActive = usersSection === id;
-                const isLast = idx === 7;
-                return (
-                  <Pressable
-                    key={`side-users-${id}`}
-                    accessibilityRole="button"
-                    accessibilityState={{ selected: subActive }}
-                    onPress={() => onPickUsersSection(id)}
-                    style={[
-                      styles.sideNavMenuRow,
-                      !isLast ? { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.border } : null,
-                      subActive ? { backgroundColor: 'rgba(37, 99, 235, 0.07)' } : null,
-                    ]}
-                  >
-                    <View
-                      style={[
-                        styles.sideNavMenuAccent,
-                        { backgroundColor: subActive ? colors.accent : 'transparent' },
-                      ]}
-                    />
-                    <Text
-                      style={[styles.sideNavMenuLabel, { color: subActive ? colors.accentStrong : colors.text }]}
-                      numberOfLines={2}
-                    >
-                      {label}
-                    </Text>
-                  </Pressable>
-                );
-              })}
-            </View>
-          </View>
+        <NavGroupLabel label="Home" colors={colors} />
+        <NavTreeRow
+          label="Dashboard"
+          depth={0}
+          active={tab === 'dashboard'}
+          colors={colors}
+          Icon={LayoutGrid}
+          onPress={() => {
+            onPickTab('dashboard');
+            closeIfDrawer();
+          }}
+        />
+
+        <View style={[styles.sideNavGroupDivider, { borderTopColor: colors.border }]} />
+        <NavGroupLabel label="Studio" colors={colors} />
+        <NavTreeRow
+          label="Studio hub"
+          depth={0}
+          active={tab === 'studio'}
+          colors={colors}
+          Icon={Palette}
+          onPress={() => {
+            onPickTab('studio');
+            closeIfDrawer();
+          }}
+        />
+
+        <View style={[styles.sideNavGroupDivider, { borderTopColor: colors.border }]} />
+        <NavGroupLabel label="App" colors={colors} />
+        {appTabs.map((t) => {
+          if (t.id === 'users') {
+            return (
+              <React.Fragment key={`tree-${t.id}`}>
+                <NavTreeRow
+                  label={t.label}
+                  depth={0}
+                  active={tab === 'users' && usersSection === 'dashboard'}
+                  colors={colors}
+                  Icon={t.Icon}
+                  onPress={() => {
+                    onPickTab('users');
+                    onPickUsersSection('dashboard');
+                    closeIfDrawer();
+                  }}
+                />
+                {USER_TREE_ITEMS.map((u) => (
+                  <NavTreeRow
+                    key={`tree-users-${u.id}`}
+                    label={u.label}
+                    depth={1}
+                    active={tab === 'users' && usersSection === u.id}
+                    colors={colors}
+                    onPress={() => {
+                      onPickUsersSection(u.id);
+                      closeIfDrawer();
+                    }}
+                  />
+                ))}
+              </React.Fragment>
+            );
+          }
+          return (
+            <NavTreeRow
+              key={`tree-${t.id}`}
+              label={t.label}
+              depth={0}
+              active={tab === t.id}
+              colors={colors}
+              Icon={t.Icon}
+              onPress={() => {
+                onPickTab(t.id);
+                closeIfDrawer();
+              }}
+            />
+          );
+        })}
+
+        <View style={[styles.sideNavGroupDivider, { borderTopColor: colors.border }]} />
+        <NavGroupLabel label="Website" colors={colors} />
+        <NavTreeRow
+          label="Overview"
+          depth={0}
+          active={tab === 'web' && webSection === 'hub'}
+          colors={colors}
+          Icon={Globe}
+          onPress={() => {
+            onPickTab('web');
+            onPickWebSection('hub', null);
+            closeIfDrawer();
+          }}
+        />
+        {ADMIN_WEB_DOWNLOAD_SIDENAV.map((row) => (
+          <NavTreeRow
+            key={`tree-web-dl-${row.id}`}
+            label={row.label}
+            depth={row.indent ? 2 : 1}
+            active={tab === 'web' && webSection === row.id}
+            colors={colors}
+            onPress={() => {
+              onPickTab('web');
+              onPickWebSection(row.id, null);
+              closeIfDrawer();
+            }}
+          />
+        ))}
+        {WEB_CMS_TREE_ITEMS.map((row) => {
+          const active =
+            tab === 'web' &&
+            (row.id === 'posts'
+              ? webSection === 'posts' || webSection === 'postEdit'
+              : row.id === 'postNew'
+                ? webSection === 'postNew'
+                : webSection === row.id);
+          return (
+            <NavTreeRow
+              key={`tree-web-cms-${row.id}`}
+              label={row.label}
+              depth={1}
+              active={active}
+              colors={colors}
+              onPress={() => {
+                onPickTab('web');
+                onPickWebSection(row.id === 'postNew' ? 'postNew' : row.id, null);
+                closeIfDrawer();
+              }}
+            />
+          );
+        })}
+        {tab === 'web' && webSection === 'postEdit' && webPostSlug ? (
+          <Text style={[styles.sideNavTreeHint, { color: colors.muted }]} numberOfLines={2}>
+            Editing {webPostSlug}
+          </Text>
         ) : null}
 
-        {tab === 'web' ? (
-          <View
-            style={[
-              styles.sideNavUsersBlock,
-              { borderTopColor: colors.border },
-              variant === 'rail' ? styles.sideNavUsersBlockRailTop : null,
-            ]}
-          >
-            <Text style={[styles.sideNavSubheading, { color: colors.muted }]}>Download pages</Text>
-            <View style={[styles.sideNavMenuList, { borderColor: colors.border, backgroundColor: colors.cardSoft }]}>
-              {ADMIN_WEB_DOWNLOAD_SIDENAV.map((row, idx) => {
-                const subActive = webSection === row.id;
-                const isLast = idx === ADMIN_WEB_DOWNLOAD_SIDENAV.length - 1;
-                return (
-                  <Pressable
-                    key={`side-web-dl-${row.id}`}
-                    accessibilityRole="button"
-                    accessibilityState={{ selected: subActive }}
-                    onPress={() => {
-                      onPickWebSection(row.id, null);
-                      if (variant === 'drawer') onDrawerClose?.();
-                    }}
-                    style={[
-                      styles.sideNavMenuRow,
-                      row.indent ? { paddingLeft: 22 } : null,
-                      !isLast ? { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.border } : null,
-                      subActive ? { backgroundColor: 'rgba(37, 99, 235, 0.07)' } : null,
-                    ]}
-                  >
-                    <View
-                      style={[
-                        styles.sideNavMenuAccent,
-                        { backgroundColor: subActive ? colors.accent : 'transparent' },
-                      ]}
-                    />
-                    <Text
-                      style={[styles.sideNavMenuLabel, { color: subActive ? colors.accentStrong : colors.text }]}
-                      numberOfLines={2}
-                    >
-                      {row.label}
-                    </Text>
-                  </Pressable>
-                );
-              })}
-            </View>
-
-            <Text style={[styles.sideNavSubheading, { color: colors.muted, marginTop: 14 }]}>CMS</Text>
-            <View style={[styles.sideNavMenuList, { borderColor: colors.border, backgroundColor: colors.cardSoft }]}>
-              {(
-                [
-                  ['posts', 'Blog posts'],
-                  ['postNew', 'New post'],
-                  ['pricing', 'Pricing'],
-                  ['faq', 'FAQ page'],
-                  ['team', 'Team page'],
-                  ['agents', 'AI agents'],
-                ] as const
-              ).map(([id, label], idx) => {
-                const subActive =
-                  id === 'posts'
-                    ? webSection === 'posts' || webSection === 'postEdit'
-                    : id === 'postNew'
-                      ? webSection === 'postNew'
-                      : webSection === id;
-                const isLast = idx === 5;
-                return (
-                  <Pressable
-                    key={`side-web-${id}`}
-                    accessibilityRole="button"
-                    accessibilityState={{ selected: subActive }}
-                    onPress={() => {
-                      if (id === 'postNew') onPickWebSection('postNew', null);
-                      else onPickWebSection(id, null);
-                      if (variant === 'drawer') onDrawerClose?.();
-                    }}
-                    style={[
-                      styles.sideNavMenuRow,
-                      !isLast ? { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.border } : null,
-                      subActive ? { backgroundColor: 'rgba(37, 99, 235, 0.07)' } : null,
-                    ]}
-                  >
-                    <View
-                      style={[
-                        styles.sideNavMenuAccent,
-                        { backgroundColor: subActive ? colors.accent : 'transparent' },
-                      ]}
-                    />
-                    <Text
-                      style={[styles.sideNavMenuLabel, { color: subActive ? colors.accentStrong : colors.text }]}
-                      numberOfLines={2}
-                    >
-                      {label}
-                    </Text>
-                  </Pressable>
-                );
-              })}
-            </View>
-            {webSection === 'postEdit' && webPostSlug ? (
-              <Text style={[styles.small, { color: colors.muted, paddingHorizontal: 4, marginTop: 6 }]} numberOfLines={2}>
-                Editing: {webPostSlug}
-              </Text>
-            ) : null}
-          </View>
-        ) : null}
+        <View style={[styles.sideNavGroupDivider, { borderTopColor: colors.border }]} />
+        <NavGroupLabel label="Control" colors={colors} />
+        {controlTabs.map((t) => (
+          <NavTreeRow
+            key={`tree-${t.id}`}
+            label={t.label}
+            depth={0}
+            active={tab === t.id}
+            colors={colors}
+            Icon={t.Icon}
+            onPress={() => {
+              onPickTab(t.id);
+              closeIfDrawer();
+            }}
+          />
+        ))}
       </ScrollView>
 
       <View
@@ -514,12 +786,12 @@ function AdminSidebarNav({
       >
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel="Exit to app"
+          accessibilityLabel={adminSidebarExitLabel()}
           style={styles.sideNavExitRow}
           onPress={onExitApp}
         >
           <LogOut size={16} color={colors.danger} />
-          <Text style={[styles.sideNavExitLabel, { color: colors.danger }]}>Exit to app</Text>
+          <Text style={[styles.sideNavExitLabel, { color: colors.danger }]}>{adminSidebarExitLabel()}</Text>
         </Pressable>
       </View>
     </View>
@@ -533,10 +805,11 @@ export default function AdminWebDashboardScreen({
   routeCircleId,
   routeUsersSection,
   routeUserId,
-  routeWebSection = 'release',
+  routeWebSection = 'hub',
   routeWebPostSlug = null,
   onRouteTabChange,
 }: Props) {
+  const { t } = useAppUiLocale();
   const colors = useMemo(
     () => ({
       bg: '#ffffff',
@@ -561,20 +834,30 @@ export default function AdminWebDashboardScreen({
   const [ready, setReady] = useState(false);
   const [authErr, setAuthErr] = useState<string | null>(null);
   const [tab, setTab] = useState<AdminTab>('dashboard');
+  const [usersSection, setUsersSection] = useState<UsersSection>('dashboard');
   const insets = useSafeAreaInsets();
   const { width: windowWidth } = useWindowDimensions();
   const showPersistentSidebar = windowWidth >= ADMIN_SIDEBAR_BREAKPOINT;
   const [sideDrawerOpen, setSideDrawerOpen] = useState(false);
   const [mainTabBarWidth, setMainTabBarWidth] = useState(0);
-  const useEqualMainTabs = mainTabBarWidth >= ADMIN_MAIN_TAB_EQUAL_MIN_WIDTH;
+  const nativeBridgeReady = isAdminNativeBridgeAvailable();
+  const activeSection = useMemo(() => sectionForTab(tab), [tab]);
+  const useEqualMainTabs = mainTabBarWidth >= MOBILE_BOTTOM_NAV.length * 64;
+  const breadcrumb = useMemo(
+    () => adminBreadcrumbLabel(tab, usersSection, routeWebSection || 'hub'),
+    [tab, usersSection, routeWebSection]
+  );
 
   useEffect(() => {
     if (showPersistentSidebar) setSideDrawerOpen(false);
   }, [showPersistentSidebar]);
 
-  useEffect(() => {
-    if (tab !== 'users' && tab !== 'web') setSideDrawerOpen(false);
-  }, [tab]);
+  const [homeSupportQueue, setHomeSupportQueue] = useState<AdminSupportQueueItem[]>([]);
+
+  const waitingSupportQueue = useMemo(
+    () => homeSupportQueue.filter((row) => row.unreadCount > 0),
+    [homeSupportQueue]
+  );
 
   const [counts, setCounts] = useState<DashboardCounts | null>(null);
   const [funnel, setFunnel] = useState<FunnelMetrics | null>(null);
@@ -612,7 +895,6 @@ export default function AdminWebDashboardScreen({
   const [reportSortDir, setReportSortDir] = useState<SortDir>('desc');
   const [userStatusFilter, setUserStatusFilter] = useState<'all' | 'active' | 'suspended'>('all');
   const [userSortDir, setUserSortDir] = useState<SortDir>('asc');
-  const [usersSection, setUsersSection] = useState<UsersSection>('dashboard');
   const [openUserActionMenuId, setOpenUserActionMenuId] = useState<string | null>(null);
   const [showCreateAdminForm, setShowCreateAdminForm] = useState(false);
   const [activeEmail, setActiveEmail] = useState<{ userId: string; email: string } | null>(null);
@@ -626,6 +908,7 @@ export default function AdminWebDashboardScreen({
   const [webPricingPlans, setWebPricingPlans] = useState<AdminPricingPlan[]>([]);
   const [webBlogPosts, setWebBlogPosts] = useState<AdminCmsBlogPost[]>([]);
   const [webBlogSearch, setWebBlogSearch] = useState('');
+  const [webBlogStatusFilter, setWebBlogStatusFilter] = useState<'all' | 'published' | 'draft'>('all');
   const [webNewBlogSlug, setWebNewBlogSlug] = useState('');
   const [webNewBlogTitle, setWebNewBlogTitle] = useState('');
   const [webNewBlogCategory, setWebNewBlogCategory] = useState(DEFAULT_WEB_BLOG_CATEGORY);
@@ -638,43 +921,80 @@ export default function AdminWebDashboardScreen({
   const [webCoverUploadBusy, setWebCoverUploadBusy] = useState(false);
   const [webLinksDirty, setWebLinksDirty] = useState(false);
   const [webPricingDirty, setWebPricingDirty] = useState(false);
+  const [adminMe, setAdminMe] = useState<AdminMe | null>(null);
+  const [systemHealth, setSystemHealth] = useState<AdminSystemHealthSummary | null>(null);
+  const [maintenanceConfig, setMaintenanceConfig] = useState<AdminMaintenanceConfig | null>(null);
+  const [featureFlagsJson, setFeatureFlagsJson] = useState('{}');
+  const [dropsLimitsJson, setDropsLimitsJson] = useState('{}');
   const pulseAnim = useRef(new Animated.Value(0)).current;
   const panelFloatAnim = useRef(new Animated.Value(0)).current;
   const ghostDriftAnim = useRef(new Animated.Value(0)).current;
 
   const boot = useCallback(async () => {
     setAuthErr(null);
-    setReady(false);
+    const skipAuthPreview = isAdminSkipAuthPreview();
+    if (!skipAuthPreview) setReady(false);
+    const standaloneAdminDev =
+      typeof __DEV__ !== 'undefined' &&
+      __DEV__ &&
+      (process.env.EXPO_PUBLIC_ADMIN_APP === '1' || process.env.EXPO_PUBLIC_ADMIN_APP === 'true');
+    if (skipAuthPreview) {
+      try {
+        const session = await ensureSession();
+        setSessionUserId(session.userId);
+      } catch (e) {
+        setAuthErr(humanizeCircleFetchError(e, t));
+      } finally {
+        setReady(true);
+        markAdminBootPhase('dashboard');
+      }
+      return;
+    }
     try {
       const session = await ensureSession();
       setSessionUserId(session.userId);
       const me = await fetchAdminMe(session.userId);
-      if (!me?.isSuperAdmin) {
+      setAdminMe(me);
+      const superOk = Boolean(me?.isSuperAdmin || me?.devMode);
+      if (!superOk) {
+        if (standaloneAdminDev && session.userId) {
+          // Local admin app + ADMIN_DEV_MODE on API: any signed-in user may operate the dashboard.
+          return;
+        }
         setAuthErr('Superadmin access is required for admin dashboard.');
       }
     } catch (e) {
-      setAuthErr(e instanceof Error ? e.message : String(e));
+      setAuthErr(humanizeCircleFetchError(e, t));
     } finally {
       setReady(true);
     }
-  }, []);
+  }, [t]);
 
   useEffect(() => {
     void boot();
+    markAdminBootPhase('dashboard');
   }, [boot]);
+
+  useEffect(() => {
+    if (ready && !authErr) {
+      markAdminBootPhase('ready');
+    }
+  }, [ready, authErr]);
 
   const loadDashboard = useCallback(async () => {
     if (!sessionUserId) return;
-    const [c, f, d, live] = await Promise.all([
+    const [c, f, d, live, support] = await Promise.all([
       fetchAdminOverview(sessionUserId),
       fetchAdminFunnel(sessionUserId),
       fetchDropsAnalytics(sessionUserId),
       fetchAdminLiveStatus(sessionUserId, liveStatusRange).catch(() => null as AdminLiveStatusAnalytics | null),
+      fetchAdminSupportQueue(sessionUserId, { limit: 24 }),
     ]);
     setCounts(c);
     setFunnel(f);
     setDropAnalytics(d);
     setLiveStatus(live);
+    setHomeSupportQueue(support);
   }, [sessionUserId, liveStatusRange]);
 
   const loadReports = useCallback(async () => {
@@ -770,11 +1090,22 @@ export default function AdminWebDashboardScreen({
       blogPosts.map((p) => ({
         ...p,
         app_whats_new: Number(p.app_whats_new) === 1 ? 1 : 0,
+        status:
+          p.status === 'draft' || Number(p.published_at || 0) <= 0 ? ('draft' as const) : ('published' as const),
       }))
     );
     setWebLinksDirty(false);
     setWebPricingDirty(false);
   }, [sessionUserId, webBlogSearch]);
+
+  const loadOperations = useCallback(async () => {
+    if (!sessionUserId) return;
+    const data = await loadOperationsData(sessionUserId);
+    setSystemHealth(data.systemHealth);
+    setMaintenanceConfig(data.maintenance);
+    setFeatureFlagsJson(data.featureFlagsJson);
+    setDropsLimitsJson(data.dropsLimitsJson);
+  }, [sessionUserId]);
 
   const refresh = useCallback(async () => {
     if (!sessionUserId) return;
@@ -791,14 +1122,16 @@ export default function AdminWebDashboardScreen({
       }
       if (tab === 'web') await loadWebControl();
       if (tab === 'audit') await loadAudit();
+      if (tab === 'operations') await loadOperations();
       setLastRefreshAt(Date.now());
     } catch (e) {
-      setLoadError(e instanceof Error ? e.message : String(e));
-      Alert.alert('Load failed', e instanceof Error ? e.message : String(e));
+      const msg = humanizeCircleFetchError(e, t);
+      setLoadError(msg);
+      Alert.alert('Load failed', msg);
     } finally {
       setBusy(false);
     }
-  }, [sessionUserId, tab, loadDashboard, loadReports, loadUsers, loadContent, loadCircles, loadAudit, loadWebControl, loadCircleManagement, selectedCircleId]);
+  }, [sessionUserId, tab, loadDashboard, loadReports, loadUsers, loadContent, loadCircles, loadAudit, loadWebControl, loadCircleManagement, loadOperations, selectedCircleId, t]);
 
   useEffect(() => {
     if (authErr) return;
@@ -1013,8 +1346,16 @@ export default function AdminWebDashboardScreen({
 
   useEffect(() => {
     if (!routeTab) return;
+    if (routeTab === 'workstation' && !nativeBridgeReady) {
+      setTab('dashboard');
+      return;
+    }
+    if (routeTab === 'studio') {
+      setTab('studio');
+      return;
+    }
     setTab(routeTab);
-  }, [routeTab]);
+  }, [routeTab, nativeBridgeReady]);
 
   useEffect(() => {
     if (!routeCircleId) return;
@@ -1067,12 +1408,43 @@ export default function AdminWebDashboardScreen({
         nextTab === 'web'
           ? nextWebSection != null && String(nextWebSection).trim() !== ''
             ? String(nextWebSection).toLowerCase()
-            : 'release'
-          : 'release';
+            : 'hub'
+          : 'hub';
       const wslug = nextTab === 'web' ? (nextWebPostSlug ?? null) : null;
       onRouteTabChange?.(nextTab, nextCircleId, nextUsersSection, nextUserId, ws, wslug);
     },
     [onRouteTabChange]
+  );
+
+  const pickTabFromSideNav = useCallback(
+    (nextTab: AdminTab) => {
+      handleTabChange(
+        nextTab,
+        null,
+        nextTab === 'users' ? 'dashboard' : 'dashboard',
+        null,
+        nextTab === 'web' ? 'hub' : undefined,
+        undefined
+      );
+      if (!showPersistentSidebar) setSideDrawerOpen(false);
+    },
+    [handleTabChange, showPersistentSidebar]
+  );
+
+  const pickSectionFromSideNav = useCallback(
+    (section: AdminSection) => {
+      const nextTab = defaultTabForSection(section, nativeBridgeReady);
+      handleTabChange(
+        nextTab,
+        null,
+        nextTab === 'users' ? 'dashboard' : 'dashboard',
+        null,
+        nextTab === 'web' ? 'hub' : undefined,
+        undefined
+      );
+      if (!showPersistentSidebar) setSideDrawerOpen(false);
+    },
+    [handleTabChange, nativeBridgeReady, showPersistentSidebar]
   );
 
   const pickUsersSectionFromSideNav = useCallback(
@@ -1099,14 +1471,9 @@ export default function AdminWebDashboardScreen({
     if (Platform.OS !== 'web' || typeof window === 'undefined') return;
     const path = (window.location.pathname || '').replace(/\/+$/, '').toLowerCase();
     if (path === '/admin/web') {
-      window.history.replaceState({}, '', '/admin/web/release');
+      window.history.replaceState({}, '', '/admin/web/hub');
     }
   }, []);
-
-  const webPostBookmark =
-    Platform.OS === 'web' && typeof window !== 'undefined'
-      ? `${window.location.origin}/admin/web/posts/new`
-      : '';
 
   const handleCopyEmail = useCallback(async (email: string) => {
     const value = String(email || '').trim();
@@ -1286,7 +1653,7 @@ export default function AdminWebDashboardScreen({
 
   if (!ready) {
     return (
-      <View style={[styles.center, { backgroundColor: colors.bg }]}>
+      <View style={[styles.center, { backgroundColor: colors.bg, flex: 1 }]}>
         <ActivityIndicator color={colors.accent} />
       </View>
     );
@@ -1378,7 +1745,7 @@ export default function AdminWebDashboardScreen({
           <Text style={[styles.deniedTitle, { color: '#f8fafc' }]}>Admin access denied</Text>
           <Text style={[styles.deniedSubtitle, { color: '#fecaca' }]}>{authErr}</Text>
           <Pressable style={[styles.exitBtn, styles.deniedExitBtn]} onPress={onExit}>
-            <Text style={[styles.buttonText, styles.deniedExitText]}>Return to app</Text>
+            <Text style={[styles.buttonText, styles.deniedExitText]}>{adminDeniedExitLabel()}</Text>
           </Pressable>
         </Animated.View>
       </View>
@@ -1389,69 +1756,67 @@ export default function AdminWebDashboardScreen({
     <View style={[styles.root, { backgroundColor: colors.bg }]}>
       <View style={[styles.header, { borderBottomColor: colors.border }]}>
         <View style={styles.headerTopRow}>
-          <View style={styles.headerTitleRow}>
+          <View style={styles.headerBrandRow}>
             <Text style={[styles.title, { color: colors.text }]}>Circle Admin</Text>
             <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Refresh data"
               style={[styles.iconBtn, { backgroundColor: colors.cardSoft, borderColor: colors.border }]}
               onPress={() => void refresh()}
             >
               <RefreshCw size={14} color={colors.accentStrong} />
             </Pressable>
-            <View style={styles.inlineRow}>
-              <View style={styles.inlineRow}>
-                <ShieldCheck size={14} color={colors.ok} />
-                <Text style={[styles.small, { color: colors.text }]}>Live status: {busy ? 'syncing data' : 'connected'}</Text>
-              </View>
-              <View style={styles.inlineRow}>
-                <Clock3 size={13} color={colors.muted} />
-                <Text style={[styles.small, { color: colors.muted }]}>
-                  {lastRefreshAt ? `Last refresh ${fmt(lastRefreshAt)}` : 'Awaiting first sync'}
-                </Text>
-              </View>
-            </View>
           </View>
           <View style={styles.headerActions}>
-            {!showPersistentSidebar && (tab === 'users' || tab === 'web') ? (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={tab === 'web' ? 'Open web areas menu' : 'Open user areas menu'}
-                style={[styles.smallBtn, { backgroundColor: colors.card, borderColor: colors.border }]}
-                onPress={() => setSideDrawerOpen(true)}
-              >
-                <Menu size={18} color={colors.text} />
-              </Pressable>
-            ) : null}
             <Pressable
               style={[styles.smallBtn, { backgroundColor: colors.card, borderColor: colors.border, flexDirection: 'row', alignItems: 'center', gap: 6 }]}
               onPress={onExit}
             >
               <LogOut size={16} color={colors.danger} />
-              <Text style={[styles.small, { color: colors.danger, fontWeight: '800' }]}>Exit</Text>
+              <Text style={[styles.small, { color: colors.danger, fontWeight: '800' }]}>{adminHeaderExitLabel()}</Text>
             </Pressable>
           </View>
+        </View>
+        <View style={[styles.headerStatusStrip, { borderTopColor: colors.border }]}>
+          <View style={styles.inlineRow}>
+            <View style={[styles.statusDot, { backgroundColor: busy ? colors.amberBtn : colors.ok }]} />
+            <Text style={[styles.small, { color: colors.text }]}>
+              {busy ? 'Syncing…' : 'Connected'}
+            </Text>
+          </View>
+          <Text style={[styles.small, { color: colors.muted }]}>
+            {lastRefreshAt ? `Updated ${fmtCompact(lastRefreshAt)}` : 'Awaiting first sync'}
+          </Text>
         </View>
       </View>
 
       <View style={styles.workspace}>
-        {showPersistentSidebar && (tab === 'users' || tab === 'web') ? (
+        {showPersistentSidebar ? (
           <View style={[styles.sideRail, { borderRightColor: colors.border, backgroundColor: colors.card }]}>
             <AdminSidebarNav
               colors={colors}
               tab={tab}
+              onPickTab={pickTabFromSideNav}
               usersSection={usersSection}
               onPickUsersSection={pickUsersSectionFromSideNav}
-              webSection={routeWebSection || 'release'}
+              webSection={routeWebSection || 'hub'}
               webPostSlug={routeWebPostSlug ?? null}
               onPickWebSection={pickWebSectionFromSideNav}
               onExitApp={onExit}
               variant="rail"
               topInset={insets.top}
               bottomInset={insets.bottom}
+              includeWorkstation={nativeBridgeReady}
             />
           </View>
         ) : null}
         <View style={styles.mainColumn}>
           <View style={styles.bodyShell}>
+            <View style={[styles.breadcrumbBar, { backgroundColor: colors.cardSoft, borderBottomColor: colors.border }]}>
+              <Text style={[styles.breadcrumbText, { color: colors.muted }]} numberOfLines={1}>
+                {breadcrumb}
+              </Text>
+            </View>
             <ScrollView style={styles.bodyScroll} contentContainerStyle={styles.body} keyboardShouldPersistTaps="handled">
         {loadError ? (
           <EmptyStateCard title="Data sync warning" subtitle={loadError} colors={colors} />
@@ -1459,6 +1824,13 @@ export default function AdminWebDashboardScreen({
 
         {tab === 'dashboard' && (
           <View style={styles.grid}>
+            <SupportWaitingCarousel
+              items={waitingSupportQueue}
+              colors={colors}
+              onOpenChat={openAdminChatWithUser}
+              onViewAll={() => handleTabChange('users', null, 'help', null)}
+            />
+
             <View style={[styles.wideCard, { backgroundColor: colors.card, borderColor: colors.border }]}>
               <View style={styles.quickActionRow}>
                 <Text style={[styles.sectionTitle, { color: colors.text }]}>Operations command center</Text>
@@ -1568,6 +1940,10 @@ export default function AdminWebDashboardScreen({
             </View>
           </View>
         )}
+
+        {tab === 'studio' && sessionUserId ? (
+          <AdminStudioPanel sessionUserId={sessionUserId} colors={colors} onReload={refresh} />
+        ) : null}
 
         {tab === 'reports' && (
           <View style={styles.stack}>
@@ -2167,7 +2543,6 @@ export default function AdminWebDashboardScreen({
           <View style={styles.stack}>
             {!isCircleDetailPage ? (
               <>
-                <AdminPrivateCircleUpgradesPanel darkMode={darkMode} />
                 <Text style={[styles.panelLabel, { color: colors.muted }]}>Circle directory</Text>
                 <View style={[styles.quickActionBar, { backgroundColor: colors.card, borderColor: colors.border }]}>
                   <View style={styles.searchRow}>
@@ -2421,6 +2796,15 @@ export default function AdminWebDashboardScreen({
 
         {tab === 'web' && (
           <View style={styles.stack}>
+            {routeWebSection === 'hub' ? (
+              <AdminWebHubScreen
+                colors={colors}
+                webBlogPosts={webBlogPosts}
+                onOpenPosts={() => handleTabChange('web', null, 'dashboard', null, 'posts', null)}
+                onOpenNewPost={() => handleTabChange('web', null, 'dashboard', null, 'postNew', null)}
+                onOpenSection={(section) => handleTabChange('web', null, 'dashboard', null, section, null)}
+              />
+            ) : null}
             {ADMIN_WEB_DOWNLOAD_ROUTE_IDS.has(String(routeWebSection || '').toLowerCase()) ? (
               <AdminWebReleaseScreen
                 colors={colors}
@@ -2442,7 +2826,8 @@ export default function AdminWebDashboardScreen({
                 webBlogPosts={webBlogPosts}
                 webBlogSearch={webBlogSearch}
                 setWebBlogSearch={setWebBlogSearch}
-                webPostEditorUrl={webPostBookmark}
+                statusFilter={webBlogStatusFilter}
+                setStatusFilter={setWebBlogStatusFilter}
                 onOpenNewPost={() => handleTabChange('web', null, 'dashboard', null, 'postNew', null)}
                 onOpenPost={(slug) => handleTabChange('web', null, 'dashboard', null, 'postEdit', slug)}
                 onSearchSubmit={() => void refresh()}
@@ -2505,6 +2890,37 @@ export default function AdminWebDashboardScreen({
           </View>
         )}
 
+        {tab === 'mart' && sessionUserId ? (
+          <View style={{ gap: 12 }}>
+            <View style={[styles.stack, { backgroundColor: colors.card, borderColor: colors.border, borderWidth: 1, borderRadius: 12 }]}>
+              <AdminCircleCatalogPanel sessionUserId={sessionUserId} />
+            </View>
+            <View style={[styles.stack, { backgroundColor: colors.card, borderColor: colors.border, borderWidth: 1, borderRadius: 12 }]}>
+              <AdminMartPanel sessionUserId={sessionUserId} />
+            </View>
+          </View>
+        ) : null}
+
+        {tab === 'operations' && sessionUserId ? (
+          <AdminOperationsPanel
+            sessionUserId={sessionUserId}
+            isSuperAdmin={Boolean(adminMe?.isSuperAdmin || adminMe?.devMode)}
+            colors={colors}
+            systemHealth={systemHealth}
+            maintenance={maintenanceConfig}
+            featureFlagsJson={featureFlagsJson}
+            dropsLimitsJson={dropsLimitsJson}
+            onMaintenanceChange={setMaintenanceConfig}
+            onFeatureFlagsJsonChange={setFeatureFlagsJson}
+            onDropsLimitsJsonChange={setDropsLimitsJson}
+            onReload={loadOperations}
+          />
+        ) : null}
+
+        {tab === 'workstation' && nativeBridgeReady ? (
+          <AdminWorkstationPanel colors={colors} />
+        ) : null}
+
         {tab === 'audit' && (
           <View style={styles.stack}>
             <View style={[styles.quickActionBar, { backgroundColor: colors.card, borderColor: colors.border }]}>
@@ -2528,6 +2944,7 @@ export default function AdminWebDashboardScreen({
         )}
         </ScrollView>
 
+        {!showPersistentSidebar ? (
         <View
           style={[
             styles.bottomChrome,
@@ -2543,58 +2960,40 @@ export default function AdminWebDashboardScreen({
             onLayout={({ nativeEvent }) => setMainTabBarWidth(nativeEvent.layout.width)}
           >
             {(() => {
-              const mainTabItems = TABS.map((t) => {
-                const TabIcon = t.Icon;
-                const active = tab === t.id;
+              const mainTabItems = MOBILE_BOTTOM_NAV.map((slot) => {
+                const SlotIcon = slot.Icon;
+                const active = slot.sections.includes(activeSection);
                 return (
                   <Pressable
-                    key={`nav-${t.id}`}
+                    key={`nav-slot-${slot.slot}`}
                     accessibilityRole="button"
                     accessibilityState={{ selected: active }}
-                    onPress={() =>
-                      handleTabChange(
-                        t.id,
-                        null,
-                        t.id === 'users' ? 'dashboard' : 'dashboard',
-                        null,
-                        t.id === 'web' ? 'release' : undefined,
-                        undefined
-                      )
-                    }
+                    onPress={() => {
+                      if (slot.slot === 'more') setSideDrawerOpen(true);
+                      else pickSectionFromSideNav(slot.sections[0]);
+                    }}
                     style={[
                       styles.mainTabItem,
-                      useEqualMainTabs ? styles.mainTabItemEqual : styles.mainTabItemScroll,
-                      {
-                        backgroundColor: active ? 'rgba(37, 99, 235, 0.12)' : 'transparent',
-                        borderColor: active ? colors.accent : 'transparent',
-                      },
+                      styles.mainTabItemMobile,
+                      useEqualMainTabs ? styles.mainTabItemEqual : null,
+                      active ? { backgroundColor: 'rgba(37, 99, 235, 0.1)' } : null,
                     ]}
                   >
-                    <TabIcon size={16} color={active ? colors.accentStrong : colors.muted} />
+                    <SlotIcon size={22} color={active ? colors.accentStrong : colors.muted} />
                     <Text
-                      style={[styles.mainTabItemLabel, { color: active ? colors.accentStrong : colors.muted }]}
+                      style={[styles.mainTabItemLabelMobile, { color: active ? colors.accentStrong : colors.muted }]}
                       numberOfLines={1}
                     >
-                      {t.navLabel}
+                      {slot.label}
                     </Text>
                   </Pressable>
                 );
               });
-              return useEqualMainTabs ? (
-                <View style={styles.mainTabRowEqual}>{mainTabItems}</View>
-              ) : (
-                <ScrollView
-                  horizontal
-                  showsHorizontalScrollIndicator={false}
-                  bounces={false}
-                  contentContainerStyle={styles.mainTabRowScroll}
-                >
-                  {mainTabItems}
-                </ScrollView>
-              );
+              return <View style={styles.mainTabRowEqual}>{mainTabItems}</View>;
             })()}
           </View>
         </View>
+        ) : null}
           </View>
         </View>
       </View>
@@ -2607,9 +3006,10 @@ export default function AdminWebDashboardScreen({
             <AdminSidebarNav
               colors={colors}
               tab={tab}
+              onPickTab={pickTabFromSideNav}
               usersSection={usersSection}
               onPickUsersSection={pickUsersSectionFromSideNav}
-              webSection={routeWebSection || 'release'}
+              webSection={routeWebSection || 'hub'}
               webPostSlug={routeWebPostSlug ?? null}
               onPickWebSection={pickWebSectionFromSideNav}
               onExitApp={() => {
@@ -2620,6 +3020,7 @@ export default function AdminWebDashboardScreen({
               onDrawerClose={() => setSideDrawerOpen(false)}
               topInset={insets.top}
               bottomInset={insets.bottom}
+              includeWorkstation={nativeBridgeReady}
             />
             </View>
           </View>
@@ -2658,7 +3059,7 @@ const styles = StyleSheet.create({
   workspace: { flex: 1, flexDirection: 'row', minHeight: 0, minWidth: 0 },
   mainColumn: { flex: 1, minWidth: 0, minHeight: 0 },
   sideRail: {
-    width: 224,
+    width: 220,
     alignSelf: 'stretch',
     minHeight: 0,
     flexDirection: 'column',
@@ -2709,6 +3110,35 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  sideNavGroupLabel: {
+    fontSize: 10,
+    fontWeight: '800',
+    letterSpacing: 0.1,
+    textTransform: 'uppercase',
+    paddingHorizontal: 10,
+    paddingTop: 4,
+    paddingBottom: 2,
+  },
+  sideNavGroupDivider: {
+    borderTopWidth: StyleSheet.hairlineWidth,
+    marginTop: 6,
+    marginBottom: 2,
+    marginHorizontal: 4,
+  },
+  sideNavTreeRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    minHeight: 36,
+    paddingRight: 10,
+    paddingVertical: 6,
+    borderRadius: 8,
+  },
+  sideNavTreeLabel: {
+    flex: 1,
+    fontSize: 13,
+    lineHeight: 18,
+  },
   sideNavUsersBlock: { marginTop: 2, paddingTop: 8, borderTopWidth: StyleSheet.hairlineWidth, gap: 8 },
   sideNavUsersBlockRailTop: { marginTop: 0, paddingTop: 4, borderTopWidth: 0 },
   sideNavSubheading: {
@@ -2730,6 +3160,64 @@ const styles = StyleSheet.create({
     minHeight: 44,
     paddingRight: 12,
     paddingVertical: 2,
+    gap: 10,
+  },
+  supportCarouselShell: {
+    width: '100%',
+    borderRadius: 14,
+    borderWidth: StyleSheet.hairlineWidth,
+    padding: 14,
+  },
+  supportCarouselTrack: {
+    paddingTop: 12,
+    paddingBottom: 4,
+    paddingRight: 4,
+    gap: 12,
+  },
+  supportCarouselCard: {
+    width: 280,
+    borderRadius: 12,
+    borderWidth: StyleSheet.hairlineWidth,
+    padding: 14,
+    marginRight: 12,
+  },
+  supportCarouselCardTop: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  supportCarouselName: { fontSize: 16, fontWeight: '800', flex: 1 },
+  supportCarouselBadge: {
+    minWidth: 22,
+    height: 22,
+    borderRadius: 11,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 6,
+  },
+  supportCarouselBadgeText: { color: '#fff', fontSize: 11, fontWeight: '800' },
+  supportCarouselMetaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginTop: 10,
+  },
+  supportCarouselFlag: { width: 22, height: 16, borderRadius: 3 },
+  supportCarouselFlagFallback: {
+    width: 22,
+    height: 16,
+    borderRadius: 3,
+    borderWidth: StyleSheet.hairlineWidth,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  supportCarouselIssueLabel: {
+    marginTop: 10,
+    fontSize: 10,
+    fontWeight: '700',
+    letterSpacing: 0.06,
+    textTransform: 'uppercase',
   },
   sideNavMenuAccent: {
     alignSelf: 'stretch',
@@ -2785,7 +3273,24 @@ const styles = StyleSheet.create({
   },
   mainTabItemScroll: { minWidth: 56 },
   mainTabItemEqual: { flex: 1, minWidth: 0 },
+  mainTabItemMobile: {
+    borderWidth: 0,
+    paddingVertical: 8,
+    gap: 4,
+  },
   mainTabItemLabel: { fontSize: 9, fontWeight: '800' },
+  mainTabItemLabelMobile: { fontSize: 11, fontWeight: '700' },
+  sectionQuickRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
+  sectionQuickCard: {
+    flexGrow: 1,
+    flexBasis: 140,
+    minWidth: 120,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 10,
+    padding: 12,
+    gap: 8,
+  },
+  sectionQuickLabel: { fontSize: 13, fontWeight: '700' },
   center: { flex: 1, alignItems: 'center', justifyContent: 'center' },
   deniedScreen: {
     position: 'relative',
@@ -2849,6 +3354,36 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+  },
+  headerBrandRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    flex: 1,
+    minWidth: 0,
+  },
+  headerStatusStrip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    borderTopWidth: StyleSheet.hairlineWidth,
+    paddingTop: 8,
+    gap: 8,
+  },
+  statusDot: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+  },
+  breadcrumbBar: {
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+  },
+  breadcrumbText: {
+    fontSize: 12,
+    fontWeight: '600',
+    letterSpacing: 0.02,
   },
   headerTitleRow: {
     flexDirection: 'row',

@@ -21,6 +21,11 @@ const PRESERVE_EXACT_MESSAGE = new Set<string>([
 const OVERRIDES: Record<string, string> = {
   server_error: 'Something went wrong on our end. Please try again in a moment.',
   not_found: "We couldn't find that resource on the server.",
+  mart_api_missing:
+    'Mini-circles need the latest Circle API. Run npm run dev:mobile on your PC, then reload the app.',
+  mart_install_bad_response: 'Could not finish installing this mini-circle. Try again.',
+  no_install: 'Install Saved Messages from Mart first (Mart tab → Get), then try again.',
+  mart_save_messages_unavailable: 'Saved Messages is not available yet. Open Mart and tap Get first.',
   read_summary_route_missing:
     'Read receipts need a newer Circle API. Restart the API server (port 3004) and reload the app.',
   not_member: "You're not a member of this circle.",
@@ -34,6 +39,8 @@ const OVERRIDES: Record<string, string> = {
   blocked: 'This chat is not available because one of you has blocked the other.',
   posting_forbidden: 'You cannot post in this circle.',
   cooldown: 'Please wait a moment before trying again.',
+  slug_unavailable: 'That handle was taken while publishing. Pick a different @handle.circle.',
+  limit_reached: 'You have reached the maximum number of Circles you can create.',
   https_required: 'This server requires HTTPS for that action.',
   socket_unavailable: 'Live updates are temporarily unavailable. Try again shortly.',
   cannot_ring_self: 'You cannot call yourself.',

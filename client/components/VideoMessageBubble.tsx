@@ -11,10 +11,15 @@ import {
 } from 'react-native';
 
 import { replyHapticLight } from '../lib/haptics';
-import { safeStopExpoVideo } from '../lib/safeExpoAudio';
+import {
+  registerExpoVideo,
+  unregisterExpoVideo,
+} from '../lib/safeExpoAudio';
 import { Video, ResizeMode } from '../lib/expoAv';
 import { CHAT_BUBBLE } from '../lib/chatBubbleTheme';
 import { sanitizePublicMediaUrl } from '../lib/sanitizeMediaUrl';
+import { MessageReceiptTicksWrap } from '@/src/chat-kit/bubbles/MessageReceiptTicks';
+import type { OutgoingReceiptStatus } from '@/src/chats/utils/chatMessageMerge';
 
 const DEFAULT_MAX_W = 260;
 const DEFAULT_MAX_H = 280;
@@ -54,7 +59,8 @@ type Props = {
   sendingOverlay?: boolean;
   timeOverlay?: string;
   timeOverlayVariant?: 'incoming' | 'outgoing';
-  receiptDotColor?: string;
+  receiptStatus?: OutgoingReceiptStatus;
+  darkMode?: boolean;
 };
 
 function VideoMessageBubbleInner({
@@ -66,11 +72,13 @@ function VideoMessageBubbleInner({
   sendingOverlay = false,
   timeOverlay,
   timeOverlayVariant = 'incoming',
-  receiptDotColor,
+  receiptStatus,
+  darkMode = false,
 }: Props) {
   const safeUri = useMemo(() => sanitizePublicMediaUrl(uri) || uri, [uri]);
   const [error, setError] = useState(false);
   const videoRef = useRef<InstanceType<typeof Video> | null>(null);
+  const [playerActive, setPlayerActive] = useState(false);
   const [loaded, setLoaded] = useState(false);
   const [playing, setPlaying] = useState(false);
   const [durationMs, setDurationMs] = useState<number | undefined>(undefined);
@@ -81,10 +89,28 @@ function VideoMessageBubbleInner({
   );
 
   useEffect(() => {
-    return () => {
-      void safeStopExpoVideo(videoRef.current);
-    };
+    setPlayerActive(false);
+    setLoaded(false);
+    setPlaying(false);
+    setError(false);
   }, [safeUri]);
+
+  useEffect(() => {
+    if (!playerActive || Platform.OS === 'web') return;
+    const video = videoRef.current;
+    if (!video) return;
+    registerExpoVideo(video);
+    return () => {
+      unregisterExpoVideo(video);
+    };
+  }, [playerActive, safeUri]);
+
+  useEffect(() => {
+    if (!playerActive) return;
+    void videoRef.current?.playAsync().catch(() => {
+      /* play can race unload */
+    });
+  }, [playerActive, safeUri]);
 
   const outgoing = timeOverlayVariant === 'outgoing';
 
@@ -101,17 +127,20 @@ function VideoMessageBubbleInner({
     }
   }, []);
 
-  const onPlayPress = useCallback(async () => {
+  const onPlayPress = useCallback(() => {
     replyHapticLight();
-    try {
-      await videoRef.current?.playAsync();
-    } catch {
-      /* play can race unload */
+    if (!playerActive) {
+      setPlayerActive(true);
+      return;
     }
-  }, []);
+    void videoRef.current?.playAsync().catch(() => {
+      /* play can race unload */
+    });
+  }, [playerActive]);
 
-  const showPlayGate = loaded && !playing && !sendingOverlay && !error;
-  const showLoading = !loaded && !error && !sendingOverlay;
+  const showPoster = !playerActive && !sendingOverlay && !error;
+  const showPlayGate = playerActive && loaded && !playing && !sendingOverlay && !error;
+  const showLoading = playerActive && !loaded && !error && !sendingOverlay;
   const durationLabel = formatClock(durationMs);
 
   if (!safeUri || error) {
@@ -135,18 +164,42 @@ function VideoMessageBubbleInner({
   return (
     <View style={[styles.outer, { width: boxW, height: boxH }]}>
       <View style={styles.innerClip}>
-        <Video
-          ref={videoRef}
-          source={{ uri: safeUri }}
-          style={styles.video}
-          useNativeControls
-          resizeMode={ResizeMode.CONTAIN}
-          isLooping={false}
-          shouldPlay={false}
-          onPlaybackStatusUpdate={onPlaybackStatusUpdate}
-          onError={() => setError(true)}
-          accessibilityLabel="Chat video"
-        />
+        {playerActive ? (
+          <Video
+            ref={videoRef}
+            source={{ uri: safeUri }}
+            style={styles.video}
+            useNativeControls
+            resizeMode={ResizeMode.CONTAIN}
+            isLooping={false}
+            shouldPlay={false}
+            onPlaybackStatusUpdate={onPlaybackStatusUpdate}
+            onError={() => setError(true)}
+            accessibilityLabel="Chat video"
+          />
+        ) : (
+          <View style={styles.poster} accessibilityLabel="Chat video">
+            <Film color="#94a3b8" size={36} strokeWidth={2} />
+          </View>
+        )}
+
+        {showPoster ? (
+          <>
+            <View style={styles.pauseScrim} pointerEvents="none" />
+            <Pressable
+              style={styles.playHit}
+              onPress={onPlayPress}
+              accessibilityRole="button"
+              accessibilityLabel="Play video"
+            >
+              <View style={styles.playFabOuter}>
+                <View style={styles.playFab}>
+                  <Play color="#f8fafc" size={30} strokeWidth={2.25} style={{ marginLeft: 4 }} />
+                </View>
+              </View>
+            </Pressable>
+          </>
+        ) : null}
 
         {showLoading ? (
           <View style={styles.loadingLayer} pointerEvents="none">
@@ -190,9 +243,6 @@ function VideoMessageBubbleInner({
           ]}
           pointerEvents="none"
         >
-          {receiptDotColor ? (
-            <View style={[styles.receiptDot, { backgroundColor: receiptDotColor }]} />
-          ) : null}
           <Text
             style={[
               styles.timeChipText,
@@ -201,6 +251,9 @@ function VideoMessageBubbleInner({
           >
             {timeOverlay}
           </Text>
+          {receiptStatus ? (
+            <MessageReceiptTicksWrap status={receiptStatus} darkMode={darkMode} size={12} />
+          ) : null}
         </View>
       ) : null}
     </View>
@@ -221,6 +274,12 @@ const styles = StyleSheet.create({
     borderRadius: R,
     overflow: 'hidden',
     backgroundColor: 'transparent',
+  },
+  poster: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: '#0f172a',
   },
   video: {
     width: '100%',

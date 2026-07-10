@@ -130,7 +130,33 @@ async function getUserGroupContext(viewerUserId, chatId) {
       LIMIT 1`,
     [uid, cid]
   );
-  if (!row) return null;
+  if (!row) {
+    const officialBroadcastService = require('./officialBroadcastService');
+    if (await officialBroadcastService.isOfficialBroadcastChannelChat(cid)) {
+      const member = await one(
+        'SELECT 1 AS x FROM chat_members WHERE chat_id = ? AND user_id = ? LIMIT 1',
+        [cid, uid]
+      );
+      if (!member) {
+        await officialBroadcastService.ensureOfficialBroadcastMember(uid);
+      }
+      const channel = await officialBroadcastService.openOfficialBroadcastChannel(uid);
+      const cntRow = await one('SELECT COUNT(*)::bigint AS c FROM chat_members WHERE chat_id = ?', [
+        cid,
+      ]);
+      return {
+        groupId: officialBroadcastService.OFFICIAL_BROADCAST_PC_ID,
+        chatId: cid,
+        title: String(channel.title || 'Circle Official'),
+        memberCount: Number(cntRow?.c || 0),
+        isMember: true,
+        isCreator: false,
+        creatorUserId: officialBroadcastService.CIRCLE_OFFICIAL_USER_ID,
+        isOfficialBroadcast: true,
+      };
+    }
+    return null;
+  }
   const creatorId = row.creator_user_id != null ? String(row.creator_user_id).trim() : '';
   return {
     groupId: String(row.group_id),

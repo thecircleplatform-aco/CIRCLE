@@ -6,14 +6,52 @@ export const TILE_SIZE = 256;
 
 /** Matches tile base so hairline gaps between pattern repeats are invisible. */
 /**
- * Light chat wallpaper — soft Telegram-style wash in Circle brand blue (#229ED9 family).
- * `top` is the solid fallback; `bottom` is used for the vertical SVG gradient under doodles.
+ * Circle chat wallpaper — soft blue → teal-green (brand palette, not Telegram meadow).
  */
 export const CHAT_WALLPAPER_GRADIENT = {
-  top: '#EBF7FD',
-  bottom: '#D6EBF7',
+  top: '#e8f4fc',
+  bottom: '#8ec4b8',
+  diagonal: true,
+  stops: [
+    { offset: '0%', color: '#eef6fc' },
+    { offset: '18%', color: '#dceef8' },
+    { offset: '38%', color: '#c8e6f0' },
+    { offset: '55%', color: '#b8e0d8' },
+    { offset: '72%', color: '#a8d8cc' },
+    { offset: '88%', color: '#98d0c0' },
+    { offset: '100%', color: '#8ec4b8' },
+  ],
+  radials: [
+    { id: 'chatWallBlue', cx: '12%', cy: '8%', r: '62%', color: '#229ED9', opacity: 0.14 },
+    { id: 'chatWallTeal', cx: '88%', cy: '92%', r: '68%', color: '#34d399', opacity: 0.16 },
+  ],
 };
 export const CHAT_TILE_BASE_COLOR = CHAT_WALLPAPER_GRADIENT.top;
+
+/**
+ * Dark chat wallpaper — same blue → teal-green flow as light, at low luminance + brand radials.
+ */
+export const CHAT_WALLPAPER_GRADIENT_DARK = {
+  top: '#0e1219',
+  bottom: '#0a1614',
+  diagonal: true,
+  stops: [
+    { offset: '0%', color: '#0e1219' },
+    { offset: '18%', color: '#0f141c' },
+    { offset: '38%', color: '#101820' },
+    { offset: '55%', color: '#0f1b19' },
+    { offset: '72%', color: '#0e1917' },
+    { offset: '88%', color: '#0c1715' },
+    { offset: '100%', color: '#0a1614' },
+  ],
+  radials: [
+    { id: 'chatWallBlue', cx: '12%', cy: '8%', r: '62%', color: '#229ED9', opacity: 0.22 },
+    { id: 'chatWallTeal', cx: '88%', cy: '92%', r: '68%', color: '#34d399', opacity: 0.18 },
+  ],
+};
+export const CHAT_TILE_DARK_BASE_COLOR = CHAT_WALLPAPER_GRADIENT_DARK.top;
+
+export const CHAT_DOODLE_DARK_ASSET = require('./chatdoodle-dark.svg');
 
 /** Used until the file loads, or if loading fails. */
 export const FALLBACK_TILE_INNER_XML = `

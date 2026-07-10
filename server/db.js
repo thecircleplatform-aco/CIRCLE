@@ -63,6 +63,10 @@ function isTransientPgError(err) {
  */
 function prepareSqliteSql(sql) {
   let sqliteSql = toSQLite(sql).trim();
+  // PostgreSQL DELETE … USING (dedupe) — no-op on fresh Studio sandbox SQLite.
+  if (/^\s*DELETE\b/i.test(sqliteSql) && /\bUSING\b/i.test(sqliteSql)) {
+    return null;
+  }
   const alterIfNotExists = sqliteSql.match(
     /^ALTER\s+TABLE\s+(\w+)\s+ADD\s+COLUMN\s+IF\s+NOT\s+EXISTS\s+/i
   );
@@ -303,6 +307,16 @@ async function runSQLiteMigrations() {
   `);
   sqliteDb.exec(`CREATE INDEX IF NOT EXISTS idx_messages_chat_id ON messages (chat_id)`);
   sqliteDb.exec(`CREATE INDEX IF NOT EXISTS idx_messages_created_at ON messages (created_at)`);
+  sqliteDb.exec(`
+    CREATE TABLE IF NOT EXISTS message_user_hides (
+      message_id TEXT NOT NULL,
+      chat_id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      hidden_by TEXT NOT NULL,
+      hidden_at INTEGER NOT NULL,
+      PRIMARY KEY (message_id, user_id)
+    )
+  `);
   if (!sqliteColumnExists(sqliteDb, 'messages', 'view_count')) {
     sqliteDb.exec(`ALTER TABLE messages ADD COLUMN view_count INTEGER NOT NULL DEFAULT 0`);
   }
@@ -310,6 +324,7 @@ async function runSQLiteMigrations() {
     ['type', "TEXT NOT NULL DEFAULT 'text'"],
     ['status', "TEXT NOT NULL DEFAULT 'sent'"],
     ['ghost_public', 'INTEGER NOT NULL DEFAULT 0'],
+    ['recall_payload', 'TEXT'],
   ]) {
     if (!sqliteColumnExists(sqliteDb, 'messages', col)) {
       sqliteDb.exec(`ALTER TABLE messages ADD COLUMN ${col} ${type}`);
@@ -473,7 +488,7 @@ async function runSQLiteMigrations() {
       platform_liability_pct INTEGER NOT NULL DEFAULT 50,
       admin_liability_pct INTEGER NOT NULL DEFAULT 50,
       signed_by_founder TEXT NOT NULL DEFAULT 'Nikil Nikesh',
-      signed_by_cofounder TEXT NOT NULL DEFAULT 'Zhang Jing-Ru',
+      signed_by_cofounder TEXT NOT NULL DEFAULT 'Nikil Nikesh',
       signature_hash TEXT,
       approved_at INTEGER,
       approved_by_user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
@@ -535,6 +550,18 @@ async function runSQLiteMigrations() {
     )
   `);
   sqliteDb.exec(`CREATE INDEX IF NOT EXISTS idx_qr_login_challenges_user ON qr_login_challenges(user_id)`);
+
+  sqliteDb.exec(`
+    CREATE TABLE IF NOT EXISTS qr_desktop_pairings (
+      id TEXT PRIMARY KEY,
+      user_id TEXT,
+      created_at INTEGER NOT NULL,
+      expires_at INTEGER NOT NULL,
+      consumed_at INTEGER,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    )
+  `);
+  sqliteDb.exec(`CREATE INDEX IF NOT EXISTS idx_qr_desktop_pairings_user ON qr_desktop_pairings(user_id)`);
 
   sqliteDb.exec(`
     CREATE TABLE IF NOT EXISTS private_circles (
@@ -680,17 +707,26 @@ async function runSQLiteMigrations() {
 
 /** Dev SQLite fallback: one migration pass only (avoid runSQLiteMigrations + runMigrations duplicate DDL). */
 async function initSqliteDevOnly() {
-  const dataDir = path.join(__dirname, 'data');
+  const studioSandbox = String(process.env.STUDIO_SANDBOX || '') === '1';
+  const dataDir = studioSandbox
+    ? path.join(__dirname, '..', 'Studio', '.data')
+    : path.join(__dirname, 'data');
   if (!fs.existsSync(dataDir)) {
     fs.mkdirSync(dataDir, { recursive: true });
   }
-  const dbPath = path.join(dataDir, 'circle.sqlite');
+  const dbPath = path.join(dataDir, studioSandbox ? 'sandbox.db' : 'circle.sqlite');
   const Database = require('better-sqlite3');
   sqliteDb = new Database(dbPath);
   sqliteDb.pragma('journal_mode = WAL');
   isSQLite = true;
-  await runMigrations();
-  console.log('[sqlite] Database ready at', dbPath);
+  if (studioSandbox) {
+    const { initStudioSandboxSchema } = require('./studio/sandboxDb');
+    initStudioSandboxSchema(sqliteDb);
+    console.log('[sqlite] Studio sandbox schema ready at', dbPath);
+  } else {
+    await runMigrations();
+    console.log('[sqlite] Database ready at', dbPath);
+  }
   return { mode: 'sqlite', db: sqliteDb };
 }
 
@@ -851,6 +887,8 @@ async function runMigrations() {
   await q(`ALTER TABLE messages ADD COLUMN IF NOT EXISTS moderation_kind TEXT`);
   await q(`ALTER TABLE messages ADD COLUMN IF NOT EXISTS moderated_by TEXT`);
   await q(`ALTER TABLE messages ADD COLUMN IF NOT EXISTS view_count BIGINT NOT NULL DEFAULT 0`);
+  await q(`ALTER TABLE messages ADD COLUMN IF NOT EXISTS edited_at BIGINT`);
+  await q(`ALTER TABLE messages ADD COLUMN IF NOT EXISTS recall_payload TEXT`);
 
   await q(`
     CREATE TABLE IF NOT EXISTS chat_message_views (
@@ -863,6 +901,20 @@ async function runMigrations() {
   `);
   await q(
     `CREATE INDEX IF NOT EXISTS idx_chat_message_views_message ON chat_message_views (message_id)`
+  );
+
+  await q(`
+    CREATE TABLE IF NOT EXISTS message_user_hides (
+      message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+      chat_id TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      hidden_by TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      hidden_at BIGINT NOT NULL,
+      PRIMARY KEY (message_id, user_id)
+    )
+  `);
+  await q(
+    `CREATE INDEX IF NOT EXISTS idx_message_user_hides_viewer ON message_user_hides (chat_id, user_id, message_id)`
   );
 
   await q(`
@@ -954,6 +1006,17 @@ async function runMigrations() {
     )
   `);
   await q(`CREATE INDEX IF NOT EXISTS idx_qr_login_challenges_user ON qr_login_challenges(user_id)`);
+
+  await q(`
+    CREATE TABLE IF NOT EXISTS qr_desktop_pairings (
+      id TEXT PRIMARY KEY,
+      user_id TEXT REFERENCES users(id) ON DELETE CASCADE,
+      created_at BIGINT NOT NULL,
+      expires_at BIGINT NOT NULL,
+      consumed_at BIGINT
+    )
+  `);
+  await q(`CREATE INDEX IF NOT EXISTS idx_qr_desktop_pairings_user ON qr_desktop_pairings(user_id)`);
 
   await q(`
     CREATE TABLE IF NOT EXISTS circles (
@@ -1139,7 +1202,7 @@ async function runMigrations() {
       platform_liability_pct INTEGER NOT NULL DEFAULT 50,
       admin_liability_pct INTEGER NOT NULL DEFAULT 50,
       signed_by_founder TEXT NOT NULL DEFAULT 'Nikil Nikesh',
-      signed_by_cofounder TEXT NOT NULL DEFAULT 'Zhang Jing-Ru',
+      signed_by_cofounder TEXT NOT NULL DEFAULT 'Nikil Nikesh',
       signature_hash TEXT,
       approved_at BIGINT,
       approved_by_user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
@@ -1477,6 +1540,35 @@ async function runMigrations() {
   await q(`ALTER TABLE posts ADD COLUMN IF NOT EXISTS ai_risk_score DOUBLE PRECISION NOT NULL DEFAULT 0`);
   await q(`ALTER TABLE posts ADD COLUMN IF NOT EXISTS video_duration_ms INTEGER`);
   await q(`ALTER TABLE posts ADD COLUMN IF NOT EXISTS updated_at BIGINT`);
+  await q(`ALTER TABLE posts ADD COLUMN IF NOT EXISTS audience_mode TEXT NOT NULL DEFAULT 'everyone'`);
+  await q(`ALTER TABLE posts ADD COLUMN IF NOT EXISTS audience_pool TEXT NOT NULL DEFAULT 'circle_members'`);
+  await q(`ALTER TABLE posts ADD COLUMN IF NOT EXISTS audience_filters_json TEXT NOT NULL DEFAULT '{}'`);
+  await q(`ALTER TABLE posts ADD COLUMN IF NOT EXISTS audience_ai_json TEXT NOT NULL DEFAULT '{}'`);
+  await q(`ALTER TABLE posts ADD COLUMN IF NOT EXISTS composer_tags_json TEXT NOT NULL DEFAULT '[]'`);
+  await q(`
+    CREATE TABLE IF NOT EXISTS post_audience_candidates (
+      post_id TEXT NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      score DOUBLE PRECISION NOT NULL DEFAULT 0,
+      reason_json TEXT NOT NULL DEFAULT '{}',
+      created_at BIGINT NOT NULL,
+      PRIMARY KEY (post_id, user_id)
+    )
+  `);
+  await q(`CREATE INDEX IF NOT EXISTS idx_post_audience_candidates_user ON post_audience_candidates (user_id, post_id)`);
+  await q(`ALTER TABLE posts ADD COLUMN IF NOT EXISTS audience_matched_views BIGINT NOT NULL DEFAULT 0`);
+  await q(`ALTER TABLE posts ADD COLUMN IF NOT EXISTS audience_other_views BIGINT NOT NULL DEFAULT 0`);
+  await q(`
+    CREATE TABLE IF NOT EXISTS drop_audience_presets (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      label TEXT NOT NULL,
+      payload_json TEXT NOT NULL DEFAULT '{}',
+      created_at BIGINT NOT NULL,
+      updated_at BIGINT NOT NULL
+    )
+  `);
+  await q(`CREATE INDEX IF NOT EXISTS idx_drop_audience_presets_user ON drop_audience_presets (user_id, updated_at DESC)`);
   await q(`ALTER TABLE users ADD COLUMN IF NOT EXISTS posting_muted_until BIGINT NOT NULL DEFAULT 0`);
   await q(`ALTER TABLE users ADD COLUMN IF NOT EXISTS creator_verified SMALLINT NOT NULL DEFAULT 0`);
   await q(`ALTER TABLE users ADD COLUMN IF NOT EXISTS profile_banner_url TEXT`);
@@ -1976,6 +2068,12 @@ async function runMigrations() {
   await q(`ALTER TABLE cms_blog_posts ADD COLUMN IF NOT EXISTS cover_image_url TEXT`);
   await q(
     `ALTER TABLE cms_blog_posts ADD COLUMN IF NOT EXISTS app_whats_new SMALLINT NOT NULL DEFAULT 0`
+  );
+  await q(
+    `ALTER TABLE cms_blog_posts ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'published'`
+  );
+  await q(
+    `UPDATE cms_blog_posts SET status = 'published' WHERE status IS NULL OR TRIM(status) = ''`
   );
 
   await q(`

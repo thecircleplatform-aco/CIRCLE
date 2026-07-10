@@ -9,6 +9,11 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { useAuthStore } from '../hooks/useAuthStore';
 import { postDeviceObservationBestEffort } from '../lib/deviceObservation';
 import { syncExpoPushTokenWithServer } from '../lib/circlePush';
+import { startBadgeCountSync } from '../lib/circleBadge';
+import { flushMessageOutbox, registerCircleBackgroundSync } from '../lib/circleBackgroundSync';
+import { useMessageOutboxStore } from '../lib/messageOutbox';
+import { isOfflineSnapshot, useNetworkSnapshot } from '../lib/circleNetwork';
+import { OfflineBanner } from './OfflineBanner';
 import BottomNavBar from './navigation/BottomNavBar';
 import { useShellTheme } from '../contexts/ShellThemeContext';
 import CircleInfoScreen from '../screens/CircleInfoScreen';
@@ -17,18 +22,26 @@ import {
   getNavigationState,
   setActiveTab,
   setBadges,
+  clearExploreCircleFocus,
   useNavigationStore,
   type NavTabId,
 } from '../hooks/useNavigationStore';
-import { isDropsNewPath, shellPathForTab } from '../lib/chatRoute';
+import { isDropsNewPath, shellPathForTab, chatPathForRoute, parseChatRoute, parseMessageThreadRoute, parseOpenCircleId, parseShellTabFromAnyPath, type ParsedChatRoute } from '../lib/chatRoute';
+import { shouldUseDesktopChatsSplit } from '../lib/desktopChatsLayout';
+import DesktopChatListColumn from './chats/DesktopChatListColumn';
+import DesktopMainStage from './chats/DesktopMainStage';
+import DesktopColumnResizeHandle from './desktop/DesktopColumnResizeHandle';
+import { useDesktopColumnWidths } from '../hooks/useDesktopColumnWidths';
+import type { OpenChatAtMessagePayload } from '../screens/mart/SaveMessageCircleScreen';
+import type { ChatScreenProps } from '../screens/ChatScreen';
 import type { CircleInfoPreview } from '../lib/circleInfoPreview';
 import DmIncomingVoiceCallOverlay from './DmIncomingVoiceCallOverlay';
-import DropsScreen from '../src/drops/screens/DropsScreen';
-import ExploreScreen from '../src/explore/screens/ExploreScreen';
-import ChatsScreen from '../src/chats/screens/ChatsScreen';
-import RoomsScreen from '../src/rooms/screens/RoomsScreen';
+import DropsScreen from '../screens/tabs/DropsScreen';
+import ExploreScreen from '../screens/tabs/ExploreScreen';
+import ChatsScreen from '../screens/tabs/ChatsScreen';
+import MartScreen from '../screens/tabs/MartScreen';
 import ProfileScreen from '../screens/tabs/ProfileScreen';
-import { UserProfileScreenCaptureGuard } from './UserProfileScreenCaptureGuard';
+import { PublicCircleScreenCaptureAllow } from './explore/PublicCircleScreenCaptureAllow';
 import { GuideProvider } from '../contexts/GuideContext';
 
 type Props = {
@@ -40,11 +53,21 @@ type Props = {
   onBeginNewAccount?: () => void | Promise<void>;
   /** Opens AI Support outside the tab shell (full screen; web uses `/ai-support`). */
   onOpenAiSupportFullScreen: () => void;
+  /** Opens a Mart AI mini-circle in the standard chat thread (`mode: ai`). */
+  onOpenAiAssistantChat?: (targetId: string) => void;
+  /** Mart-only full-screen mini-circle (e.g. Rivenn canvas — not chat). */
+  onOpenMiniCircle?: (kind: import('../lib/circleCatalogApi').CircleCatalogKind) => void;
   onOpenNoteComposer?: () => void;
   onOpenFriendsNotesFeed?: () => void;
+  onOpenMessageThread?: ChatScreenProps['onOpenMessageThread'];
+  onOpenChatAtMessage?: (payload: OpenChatAtMessagePayload) => void;
+  onOpenSavedMessagesCircle?: () => void;
+  onOpenMart?: () => void;
 };
 
-const TABS: NavTabId[] = ['drops', 'explore', 'chats', 'rooms', 'you'];
+const TABS: NavTabId[] = ['drops', 'explore', 'chats', 'mart', 'you'];
+
+type DesktopRightPane = 'chat' | 'tab';
 
 export default function AppShell({
   onOpenCircle,
@@ -53,17 +76,26 @@ export default function AppShell({
   onSignOut,
   onBeginNewAccount,
   onOpenAiSupportFullScreen,
+  onOpenAiAssistantChat,
+  onOpenMiniCircle,
   onOpenNoteComposer,
   onOpenFriendsNotesFeed,
+  onOpenMessageThread,
+  onOpenChatAtMessage,
+  onOpenSavedMessagesCircle,
+  onOpenMart,
 }: Props) {
   const { session } = useAuthStore();
   const { theme } = useShellTheme();
-  const { activeTab, badges, immersiveVoiceCall, shellBottomNavHidden } = useNavigationStore();
-  const hideTabChromeForVoiceCall = immersiveVoiceCall && activeTab === 'rooms';
-  /** Native: only mount tabs the user has opened (default shell used to mount all five at once). */
+  const { activeTab, badges, immersiveVoiceCall, shellBottomNavHidden, exploreCircleFocusSeq, exploreCircleFocusSlug } =
+    useNavigationStore();
+  const hideTabChromeForVoiceCall = immersiveVoiceCall;
+  /** Native: only mount tabs the user has opened; Explore stays mounted for instant Circles layout. */
   const [tabsEverMounted, setTabsEverMounted] = useState<Set<NavTabId>>(() => {
     const t = getNavigationState().activeTab;
-    return new Set<NavTabId>(TABS.includes(t) ? [t] : ['chats']);
+    const initial = new Set<NavTabId>(TABS.includes(t) ? [t] : ['chats']);
+    initial.add('explore');
+    return initial;
   });
   const [keyboardVisible, setKeyboardVisible] = useState(false);
   const [circleInfoNav, setCircleInfoNav] = useState<{
@@ -73,10 +105,46 @@ export default function AppShell({
   const openCircleInfo = useCallback((slug: string, preview?: CircleInfoPreview) => {
     setCircleInfoNav({ slug, preview });
   }, []);
+
+  useEffect(() => {
+    if (!exploreCircleFocusSeq || !exploreCircleFocusSlug) return;
+    openCircleInfo(exploreCircleFocusSlug);
+    clearExploreCircleFocus();
+  }, [exploreCircleFocusSeq, exploreCircleFocusSlug, openCircleInfo]);
+
+  const openExploreCircleFromMart = useCallback(
+    (slug: string) => {
+      setActiveTab('explore');
+      openCircleInfo(slug);
+      if (Platform.OS === 'web' && typeof window !== 'undefined') {
+        const path = shellPathForTab('explore');
+        if (window.location.pathname !== path) window.history.pushState({}, '', path);
+      }
+    },
+    [openCircleInfo]
+  );
   const [e2eeInfoOpen, setE2eeInfoOpen] = useState(false);
   const [openCreatorStudioSeq, setOpenCreatorStudioSeq] = useState(0);
   const { width } = useWindowDimensions();
   const desktopSidebar = Platform.OS === 'web' && width >= 1024;
+  const desktopChatsSplit = shouldUseDesktopChatsSplit(width);
+  const resizableDesktopColumns = desktopChatsSplit && Platform.OS === 'web';
+  const {
+    navRailWidth,
+    chatListWidth,
+    resizeNavRailBy,
+    resizeChatListBy,
+  } = useDesktopColumnWidths(resizableDesktopColumns);
+  const [splitChatRoute, setSplitChatRoute] = useState<ParsedChatRoute | null>(() => {
+    if (!shouldUseDesktopChatsSplit()) return null;
+    if (Platform.OS !== 'web' || typeof window === 'undefined') return null;
+    return parseChatRoute(window.location.pathname);
+  });
+  const [desktopRightPane, setDesktopRightPane] = useState<DesktopRightPane>(() => {
+    if (!shouldUseDesktopChatsSplit()) return 'tab';
+    if (Platform.OS !== 'web' || typeof window === 'undefined') return 'tab';
+    return parseChatRoute(window.location.pathname) ? 'chat' : 'tab';
+  });
   const [webPathname, setWebPathname] = useState(() =>
     Platform.OS === 'web' && typeof window !== 'undefined' ? window.location.pathname : ''
   );
@@ -90,9 +158,6 @@ export default function AppShell({
     };
   }, []);
 
-  useEffect(() => {
-    setBadges({ roomsLive: true });
-  }, []);
 
   useEffect(() => {
     setTabsEverMounted((prev) => {
@@ -115,10 +180,27 @@ export default function AppShell({
     const token = session?.accessToken?.trim();
     if (!token) return;
     const sub = AppState.addEventListener('change', (state) => {
-      if (state === 'active') void syncExpoPushTokenWithServer(token);
+      if (state === 'active') {
+        void syncExpoPushTokenWithServer(token);
+        void flushMessageOutbox(token);
+      }
     });
     return () => sub.remove();
   }, [session?.accessToken]);
+
+  useEffect(() => {
+    void useMessageOutboxStore.getState().hydrate();
+    const stopBadge = startBadgeCountSync();
+    void registerCircleBackgroundSync();
+    return stopBadge;
+  }, []);
+
+  const net = useNetworkSnapshot();
+  useEffect(() => {
+    const token = session?.accessToken?.trim();
+    if (!token || isOfflineSnapshot(net)) return;
+    void flushMessageOutbox(token);
+  }, [net.isConnected, net.isInternetReachable, session?.accessToken]);
 
   useEffect(() => {
     const uid = session?.userId?.trim();
@@ -149,15 +231,71 @@ export default function AppShell({
     };
   }, []);
 
+  useEffect(() => {
+    if (!desktopChatsSplit) return;
+    const threadRoute = parseMessageThreadRoute(webPathname);
+    if (threadRoute) {
+      setSplitChatRoute({ mode: threadRoute.mode, targetId: threadRoute.targetId });
+      setDesktopRightPane('chat');
+      return;
+    }
+    const parsed = parseChatRoute(webPathname);
+    if (parsed) {
+      setSplitChatRoute(parsed);
+      setDesktopRightPane('chat');
+      return;
+    }
+    if (parseShellTabFromAnyPath(webPathname)) {
+      setDesktopRightPane('tab');
+    }
+  }, [webPathname, desktopChatsSplit]);
+
+  const clearSplitChat = useCallback(() => {
+    setSplitChatRoute(null);
+    if (Platform.OS === 'web' && typeof window !== 'undefined') {
+      const path = shellPathForTab('chats');
+      if (window.location.pathname !== path) window.history.pushState({}, '', path);
+    }
+  }, []);
+
+  const openChatInDesktopPane = useCallback((route: ParsedChatRoute) => {
+    setSplitChatRoute(route);
+    setDesktopRightPane('chat');
+    if (Platform.OS === 'web' && typeof window !== 'undefined') {
+      const path = chatPathForRoute(route);
+      if (window.location.pathname !== path) window.history.pushState({}, '', path);
+    }
+  }, []);
+
+  const handleOpenCircleFromShell = useCallback(
+    (id: string) => {
+      if (id.startsWith('private-circle:') || id.startsWith('mini:')) {
+        onOpenCircle(id);
+        return;
+      }
+      const route = parseOpenCircleId(id);
+      if (!route) return;
+      if (desktopChatsSplit) {
+        openChatInDesktopPane(route);
+        return;
+      }
+      onOpenCircle(id);
+    },
+    [desktopChatsSplit, onOpenCircle, openChatInDesktopPane]
+  );
+
   const openE2eeInfo = useCallback(() => setE2eeInfoOpen(true), []);
 
   const onSelectTab = useCallback((tab: NavTabId) => {
     setActiveTab(tab);
+    if (desktopChatsSplit) {
+      setDesktopRightPane(tab === 'chats' ? 'chat' : 'tab');
+    }
     if (Platform.OS === 'web' && typeof window !== 'undefined') {
       const path = shellPathForTab(tab);
       if (window.location.pathname !== path) window.history.pushState({}, '', path);
     }
-  }, []);
+  }, [desktopChatsSplit]);
 
   const renderTab = useCallback(
     (tab: NavTabId) => {
@@ -170,10 +308,12 @@ export default function AppShell({
             <ExploreScreen
               isTabActive={isTabActive}
               webPathname={Platform.OS === 'web' ? webPathname : undefined}
-              onOpenCircle={onOpenCircle}
+              onOpenCircle={desktopChatsSplit ? handleOpenCircleFromShell : onOpenCircle}
               onOpenCircleInfo={openCircleInfo}
               onOpenUserProfile={onOpenUserProfile}
-              onOpenDirectMessage={(peerUserId) => onOpenCircle(`dm:${peerUserId}`)}
+              onOpenDirectMessage={(peerUserId) =>
+                desktopChatsSplit ? handleOpenCircleFromShell(`dm:${peerUserId}`) : onOpenCircle(`dm:${peerUserId}`)
+              }
               onOpenCreatorStudio={() => {
                 setActiveTab('you');
                 setOpenCreatorStudioSeq((n) => n + 1);
@@ -185,11 +325,12 @@ export default function AppShell({
             />
           );
         case 'chats':
+          if (desktopChatsSplit) return null;
           return (
             <ChatsScreen
               isTabActive={isTabActive}
               webPathname={Platform.OS === 'web' ? webPathname : undefined}
-              onOpenChat={onOpenCircle}
+              onOpenChat={handleOpenCircleFromShell}
               onOpenCircleInfo={openCircleInfo}
               onOpenUserProfile={onOpenUserProfile}
               onOpenReportUser={onOpenReportUser}
@@ -197,14 +338,31 @@ export default function AppShell({
               onOpenNoteComposer={onOpenNoteComposer}
             />
           );
-        case 'rooms':
-          return <RoomsScreen onOpenCircleChat={onOpenCircle} />;
+        case 'mart':
+          return (
+            <MartScreen
+              isTabActive={isTabActive}
+              onOpenChatAtMessage={onOpenChatAtMessage}
+              onOpenPrivateCircle={(pcId) => onOpenCircle(`private-circle:${pcId}`)}
+              onOpenAiSupport={onOpenAiSupportFullScreen}
+              onOpenAiAssistantChat={onOpenAiAssistantChat}
+              onOpenMiniCircle={onOpenMiniCircle}
+              onOpenExploreCircle={openExploreCircleFromMart}
+              onOpenChat={(id) => {
+                if (desktopChatsSplit) handleOpenCircleFromShell(id);
+                else onOpenCircle(id);
+              }}
+              onOpenUserProfile={onOpenUserProfile}
+            />
+          );
         case 'you':
           return (
             <ProfileScreen
               onSignOut={onSignOut}
               onBeginNewAccount={onBeginNewAccount}
-              onOpenAdminLiveChat={() => onOpenCircle('dm:support:me')}
+              onOpenAdminLiveChat={() =>
+                desktopChatsSplit ? handleOpenCircleFromShell('dm:support:me') : onOpenCircle('dm:support:me')
+              }
               onOpenAiSupportFullScreen={onOpenAiSupportFullScreen}
               onOpenUserProfile={onOpenUserProfile}
               onOpenNoteComposer={onOpenNoteComposer}
@@ -219,16 +377,28 @@ export default function AppShell({
     [
       activeTab,
       onOpenAiSupportFullScreen,
+      onOpenAiAssistantChat,
+      onOpenMiniCircle,
       onOpenCircle,
+      handleOpenCircleFromShell,
       onOpenNoteComposer,
       onOpenReportUser,
       onOpenUserProfile,
       onOpenFriendsNotesFeed,
+      onOpenMessageThread,
+      onOpenChatAtMessage,
+      onOpenSavedMessagesCircle,
+      onOpenMart,
       onSignOut,
       onBeginNewAccount,
       openE2eeInfo,
       openCreatorStudioSeq,
       webPathname,
+      desktopChatsSplit,
+      splitChatRoute,
+      clearSplitChat,
+      desktopRightPane,
+      theme.mode,
     ]
   );
 
@@ -246,6 +416,77 @@ export default function AppShell({
   const onYouTab = activeTab === 'you';
   const showGlobalBottomNav = chromeVisible && !onYouTab;
 
+  const showDesktopChatList = desktopChatsSplit && !dropsNewMode && !hideTabChromeForVoiceCall;
+  const showChatInMainPane = desktopChatsSplit && desktopRightPane === 'chat' && !showCircleInfoPage;
+
+  const chatListColumn = showDesktopChatList ? (
+    <DesktopChatListColumn
+      width={chatListWidth}
+      webPathname={Platform.OS === 'web' ? webPathname : undefined}
+      onOpenChat={handleOpenCircleFromShell}
+      onOpenCircleInfo={openCircleInfo}
+      onOpenUserProfile={onOpenUserProfile}
+      onOpenReportUser={onOpenReportUser}
+      onOpenE2eeInfo={openE2eeInfo}
+      onOpenNoteComposer={onOpenNoteComposer}
+    />
+  ) : null;
+
+  const showSidebarWithResize =
+    desktopSidebar && !dropsNewMode && !hideTabChromeForVoiceCall && resizableDesktopColumns;
+  const showSidebarPlain =
+    desktopSidebar && !dropsNewMode && !hideTabChromeForVoiceCall && !resizableDesktopColumns;
+
+  const mainStageContent =
+    showCircleInfoPage && circleInfoNav ? (
+      <>
+        <PublicCircleScreenCaptureAllow active />
+        <CircleInfoScreen
+        key={`circle-info-${circleInfoNav.slug}`}
+        circleSlug={circleInfoNav.slug}
+        initialPreview={circleInfoNav.preview}
+        onClose={() => setCircleInfoNav(null)}
+        onOpenCircle={(id) => {
+          setCircleInfoNav(null);
+          if (desktopChatsSplit) handleOpenCircleFromShell(id);
+          else onOpenCircle(id);
+        }}
+        presentation={circleInfoPresentation}
+      />
+      </>
+    ) : Platform.OS === 'web' ? (
+      TABS.filter((tab) => tab !== 'chats' || !desktopChatsSplit).map((tab) =>
+        tabsEverMounted.has(tab) ? (
+          preferStaticScreenEnter() ? (
+            <View
+              key={tab}
+              style={[styles.webTabPane, activeTab !== tab && styles.webHiddenTab]}
+              pointerEvents={activeTab === tab ? 'auto' : 'none'}
+            >
+              {renderTab(tab)}
+            </View>
+          ) : (
+            <Animated.View
+              key={tab}
+              entering={premiumEnter.fade}
+              style={[styles.webTabPane, activeTab !== tab && styles.webHiddenTab]}
+              pointerEvents={activeTab === tab ? 'auto' : 'none'}
+            >
+              {renderTab(tab)}
+            </Animated.View>
+          )
+        ) : null
+      )
+    ) : (
+      TABS.map((tab) =>
+        tabsEverMounted.has(tab) ? (
+          <TabPane key={tab} visible={activeTab === tab}>
+            {renderTab(tab)}
+          </TabPane>
+        ) : null
+      )
+    );
+
   return (
     <GuideProvider>
     <SafeAreaView
@@ -261,7 +502,19 @@ export default function AppShell({
       }
     >
       <View style={[styles.shell, desktopSidebar && styles.shellDesktop]}>
-        {desktopSidebar && !dropsNewMode && !hideTabChromeForVoiceCall ? (
+        <OfflineBanner />
+        {showSidebarWithResize ? (
+          <>
+            <BottomNavBar
+              variant="sidebar"
+              activeTab={activeTab}
+              badges={badges}
+              onSelectTab={onSelectTab}
+              sidebarWidth={navRailWidth}
+            />
+            <DesktopColumnResizeHandle onDrag={resizeNavRailBy} />
+          </>
+        ) : showSidebarPlain ? (
           <BottomNavBar
             variant="sidebar"
             activeTab={activeTab}
@@ -270,52 +523,34 @@ export default function AppShell({
           />
         ) : null}
 
-        <View style={styles.stage}>
-          {showCircleInfoPage && circleInfoNav ? (
-            <CircleInfoScreen
-              key={`circle-info-${circleInfoNav.slug}`}
-              circleSlug={circleInfoNav.slug}
-              initialPreview={circleInfoNav.preview}
-              onClose={() => setCircleInfoNav(null)}
-              onOpenCircle={(id) => {
-                setCircleInfoNav(null);
-                onOpenCircle(id);
-              }}
-              presentation={circleInfoPresentation}
-            />
-          ) : Platform.OS === 'web' ? (
-            TABS.map((tab) =>
-              tabsEverMounted.has(tab) ? (
-                preferStaticScreenEnter() ? (
-                  <View
-                    key={tab}
-                    style={[styles.webTabPane, activeTab !== tab && styles.webHiddenTab]}
-                    pointerEvents={activeTab === tab ? 'auto' : 'none'}
-                  >
-                    {renderTab(tab)}
-                  </View>
-                ) : (
-                  <Animated.View
-                    key={tab}
-                    entering={premiumEnter.fade}
-                    style={[styles.webTabPane, activeTab !== tab && styles.webHiddenTab]}
-                    pointerEvents={activeTab === tab ? 'auto' : 'none'}
-                  >
-                    {renderTab(tab)}
-                  </Animated.View>
-                )
-              ) : null
-            )
-          ) : (
-            TABS.map((tab) =>
-              tabsEverMounted.has(tab) ? (
-                <TabPane key={tab} visible={activeTab === tab}>
-                  {renderTab(tab)}
-                </TabPane>
-              ) : null
-            )
-          )}
-        </View>
+        {showDesktopChatList && resizableDesktopColumns ? (
+          <>
+            {chatListColumn}
+            <DesktopColumnResizeHandle onDrag={resizeChatListBy} />
+          </>
+        ) : (
+          chatListColumn
+        )}
+
+        {desktopChatsSplit ? (
+          <DesktopMainStage
+            showChat={showChatInMainPane}
+            selectedRoute={splitChatRoute}
+            onClearChatSelection={clearSplitChat}
+            chatProps={{
+              darkMode: theme.mode === 'dark',
+              onOpenUserProfile,
+              onOpenReportUser,
+              onOpenMessageThread,
+              onOpenSavedMessagesCircle,
+              onOpenMart,
+            }}
+          >
+            {mainStageContent}
+          </DesktopMainStage>
+        ) : (
+          <View style={styles.stage}>{mainStageContent}</View>
+        )}
 
         {showGlobalBottomNav ? (
           <View

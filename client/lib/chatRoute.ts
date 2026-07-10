@@ -4,7 +4,7 @@ import type { NavTabId } from '../hooks/useNavigationStore';
 export type ChatMode = 'dm' | 'circle' | 'group' | 'ai' | 'privateCircle';
 
 /** Bottom-nav shell routes (must stay out of `parseChatRoute` single-segment circle slugs). */
-const SHELL_TAB_SEGMENTS = new Set<string>(['drops', 'explore', 'chats', 'rooms', 'you']);
+const SHELL_TAB_SEGMENTS = new Set<string>(['drops', 'explore', 'chats', 'mart', 'you']);
 
 export type ParsedChatRoute = {
   mode: ChatMode;
@@ -35,6 +35,16 @@ export function isAdminWebPath(pathname: string): boolean {
 /** Circles Explore hub (web); maps to the `explore` tab + full-screen hub UI. */
 export const MART_PATH = '/mart';
 
+export function martListingPath(listingId: string): string {
+  return `/mart/listing/${encodeURIComponent(listingId)}`;
+}
+
+export function parseMartListingRoute(pathname: string): string | null {
+  const path = String(pathname || '/').replace(/\/+$/, '') || '/';
+  const m = path.match(/^\/mart\/listing\/([^/]+)$/i);
+  return m ? decodeURIComponent(m[1]) : null;
+}
+
 export function isMartExplorePath(pathname: string): boolean {
   const raw = String(pathname || '/').trim();
   const path = raw.replace(/\/+$/, '') || '/';
@@ -54,6 +64,18 @@ export const CHATS_LIST_PATH_PEOPLE = '/chats/people';
 export const CHATS_LIST_PATH_PERSONAL = '/chats/personal';
 
 export type ChatsListSegment = 'circles' | 'people' | 'private';
+
+/** WebView2 / static export often loads `/index.html` — must not parse as a circle slug. */
+export function normalizeWebLocationPath(pathname: string): string {
+  const raw = String(pathname || '/').trim() || '/';
+  const lower = raw.toLowerCase();
+  if (lower === '/index.html') return '/';
+  if (lower.endsWith('/index.html')) {
+    const base = raw.slice(0, -'/index.html'.length);
+    return base || '/';
+  }
+  return raw;
+}
 
 export function chatsListPath(segment: ChatsListSegment): string {
   if (segment === 'private') return CHATS_LIST_PATH_PERSONAL;
@@ -140,7 +162,7 @@ export function parseShellTabPath(pathname: string): NavTabId | null {
   if (isDropsNewPath(path)) return 'drops';
   if (path === SAVED_DROPS_PATH) return 'you';
   if (path === '/' || path === '') return null;
-  if (isMartExplorePath(path)) return 'explore';
+  if (isMartExplorePath(path)) return 'mart';
   const m = path.match(/^\/([^/]+)$/);
   if (!m) return null;
   const seg = decodeURIComponent(m[1]).toLowerCase();
@@ -154,7 +176,7 @@ export function parseShellTabFromAnyPath(pathname: string): NavTabId | null {
   if (isDropsNewPath(path)) return 'drops';
   if (path === SAVED_DROPS_PATH) return 'you';
   if (path === '/' || path === '') return null;
-  if (isMartExplorePath(path)) return 'explore';
+  if (isMartExplorePath(path)) return 'mart';
   const m = path.match(/^\/([^/]+)(?:\/.*)?$/);
   if (!m) return null;
   const seg = decodeURIComponent(m[1]).toLowerCase();
@@ -163,7 +185,7 @@ export function parseShellTabFromAnyPath(pathname: string): NavTabId | null {
 }
 
 export function parseChatRoute(pathname: string): ParsedChatRoute | null {
-  const path = pathname.replace(/\/$/, '') || '/';
+  const path = normalizeWebLocationPath(pathname).replace(/\/$/, '') || '/';
   const reserved = new Set([
     'login',
     'signin',
@@ -185,6 +207,7 @@ export function parseChatRoute(pathname: string): ParsedChatRoute | null {
     'mart',
     'admin',
     'private-circle',
+    'index.html',
   ]);
   /** `/chats/circles` etc. are shell list routes, not circle slugs. */
   if (parseChatsListPath(path) != null) return null;
@@ -255,6 +278,15 @@ export function chatPathForRoute(route: ParsedChatRoute): string {
   return `/chat/${encodeURIComponent(route.targetId)}`;
 }
 
+/** `AppShell` / list rows pass `dm:`, `group:`, or raw circle id/slug. */
+export function parseOpenCircleId(id: string): ParsedChatRoute | null {
+  const raw = String(id || '').trim();
+  if (!raw || raw.startsWith('private-circle:') || raw.startsWith('mini:')) return null;
+  if (raw.startsWith('dm:')) return { mode: 'dm', targetId: raw.slice(3) };
+  if (raw.startsWith('group:')) return { mode: 'group', targetId: raw.slice(6) };
+  return { mode: 'circle', targetId: raw };
+}
+
 const THREAD_ROUTE_RESERVED = new Set([
   'login',
   'signin',
@@ -322,7 +354,7 @@ export function messageThreadPath(route: ParsedChatRoute, messageId: string): st
 /** Read initial route on web; native always uses defaults until navigation is wired. */
 export function readInitialChatRoute(): ParsedChatRoute {
   if (Platform.OS === 'web' && typeof window !== 'undefined') {
-    const parsed = parseChatRoute(window.location.pathname);
+    const parsed = parseChatRoute(normalizeWebLocationPath(window.location.pathname));
     if (parsed) return parsed;
   }
   return { mode: 'circle', targetId: 'main' };

@@ -27,6 +27,7 @@ import { resolveCircleAvatarUrl } from '../lib/circleAvatarUrl';
 import { circleInviteLink } from '../lib/circleShareLink';
 import { CircleProfileBody } from '../components/CircleProfileBody';
 import { useAuthStore } from '../hooks/useAuthStore';
+import { CircleLiveRoomPanel } from '../src/rooms';
 import type { CircleInfoPreview } from '../lib/circleInfoPreview';
 import { fetchCircleContextCached } from '../lib/circleInfoPreview';
 import { ensureSession } from '../lib/circleSession';
@@ -90,6 +91,7 @@ function CircleInfoBody({ circleSlug, initialPreview, onClose }: BodyProps) {
   const [iconUrl, setIconUrl] = useState<string | null>(seeded?.iconUrl ?? null);
   const [isMember, setIsMember] = useState(seeded?.isMember ?? false);
   const [slug, setSlug] = useState(seeded?.slug || circleSlug);
+  const [circleId, setCircleId] = useState('');
   const [rulesText, setRulesText] = useState<string | null>(seeded?.rulesText ?? null);
   const [bannerUrl, setBannerUrl] = useState<string | null>(seeded?.bannerUrl ?? null);
   const [tab, setTab] = useState<CircleInfoTab>('about');
@@ -112,6 +114,7 @@ function CircleInfoBody({ circleSlug, initialPreview, onClose }: BodyProps) {
       if (!userId) throw new Error('Sign in to view circle info.');
       const ctx = await fetchCircleContextCached(userId, circleSlug);
       setTitle(ctx.title || 'Circle');
+      setCircleId(ctx.circleId || circleSlug);
       setMemberCount(ctx.memberCount);
       setIconUrl(
         resolveCircleAvatarUrl({
@@ -258,6 +261,8 @@ function CircleInfoBody({ circleSlug, initialPreview, onClose }: BodyProps) {
               </Text>
             ) : null}
           </View>
+
+          <CircleLiveRoomPanel circleId={circleId || slug || circleSlug} circleTitle={title} isMember={isMember} />
 
           <Text style={[styles.sectionTitle, { color: theme.textSecondary }]}>Invite</Text>
           <View style={[styles.card, { backgroundColor: theme.surface, borderColor: theme.borderSubtle }]}>

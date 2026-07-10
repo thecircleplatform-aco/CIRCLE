@@ -1,5 +1,6 @@
 import { sessionHeaders } from '../circleSession';
 import { circleApiBaseUrl } from '../circleApiEnv';
+import { withCircleApiLocalFallback } from '../circleApiFetch';
 import { apiErrorOrHttpFallback } from '../apiUserFacingError';
 import { fetchWithTimeout, isNetworkFetchError, readJsonObjectSafe } from '../httpJson';
 import type {
@@ -39,19 +40,22 @@ export async function listPrivateCirclesApi(
   userId: string,
   opts?: { limit?: number }
 ): Promise<PrivateCircleSummary[]> {
-  const api = circleApiBaseUrl();
   const params = new URLSearchParams();
   if (opts?.limit) params.set('limit', String(opts.limit));
   const qs = params.toString();
-  const res = await fetch(`${api}/api/private-circles${qs ? `?${qs}` : ''}`, {
-    headers: sessionHeaders(userId),
+  const path = `/api/private-circles${qs ? `?${qs}` : ''}`;
+
+  return withCircleApiLocalFallback(async (api) => {
+    const res = await fetch(`${api}${path}`, {
+      headers: sessionHeaders(userId),
+    });
+    const data = await readJsonObjectSafe(res, 'private_circles_list');
+    if (!res.ok) {
+      throw new Error(apiErrorOrHttpFallback(typeof data.error === 'string' ? data.error : undefined, `list HTTP ${res.status}`));
+    }
+    const rows = Array.isArray(data.circles) ? data.circles : [];
+    return rows.map((r) => mapSummary(r as Record<string, unknown>));
   });
-  const data = await readJsonObjectSafe(res, 'private_circles_list');
-  if (!res.ok) {
-    throw new Error(apiErrorOrHttpFallback(typeof data.error === 'string' ? data.error : undefined, `list HTTP ${res.status}`));
-  }
-  const rows = Array.isArray(data.circles) ? data.circles : [];
-  return rows.map((r) => mapSummary(r as Record<string, unknown>));
 }
 
 export async function discoverPublicPrivateCirclesApi(

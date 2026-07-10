@@ -1,3 +1,5 @@
+import { Platform } from 'react-native';
+
 import { circleApiBaseUrl } from './circleApiEnv';
 
 export type PresignPayload = {
@@ -5,6 +7,26 @@ export type PresignPayload = {
   publicUrl: string;
   proxyUploadUrl?: string;
 };
+
+type WireBody = ArrayBuffer | Blob | Uint8Array;
+
+/**
+ * React Native cannot construct `new Blob([ArrayBuffer])` — doing so throws
+ * "Creating blobs from ArrayBuffer and ArrayBufferView are not supported".
+ */
+function wireBodyForUpload(body: ArrayBuffer | Blob, contentType: string): WireBody {
+  if (body instanceof Blob) return body;
+  if (Platform.OS === 'web') {
+    return new Blob([body], { type: contentType });
+  }
+  return body;
+}
+
+function wireByteLength(body: WireBody): number {
+  if (body instanceof Blob) return body.size;
+  if (body instanceof ArrayBuffer) return body.byteLength;
+  return body.byteLength;
+}
 
 /**
  * Presign builds `proxyUploadUrl` with `PUBLIC_API_URL` or the request Host. If that drifts from the
@@ -36,8 +58,8 @@ export async function uploadBytesAfterPresign(
   }
 ): Promise<{ publicUrl: string }> {
   const proxyUrl = normalizeR2ProxyUploadUrl(circleApiBaseUrl(), presign.proxyUploadUrl)?.trim();
-  const asBlob = body instanceof Blob ? body : new Blob([body], { type: contentType });
-  const totalBytes = asBlob.size || (body instanceof ArrayBuffer ? body.byteLength : 0);
+  const wireBody = wireBodyForUpload(body, contentType);
+  const totalBytes = wireByteLength(wireBody);
 
   const uploadWithXhr = (url: string, method: 'POST' | 'PUT') =>
     new Promise<void>((resolve, reject) => {
@@ -58,7 +80,7 @@ export async function uploadBytesAfterPresign(
         }
         reject(new Error(xhr.responseText || `upload HTTP ${xhr.status}`));
       };
-      xhr.send(asBlob);
+      xhr.send(wireBody as Blob);
     });
 
   if (proxyUrl) {
@@ -69,7 +91,7 @@ export async function uploadBytesAfterPresign(
     const res = await fetch(proxyUrl, {
       method: 'POST',
       headers: { 'Content-Type': contentType },
-      body,
+      body: wireBody as BodyInit,
     });
     if (!res.ok) {
       const t = await res.text();
@@ -91,7 +113,7 @@ export async function uploadBytesAfterPresign(
   const put = await fetch(presign.uploadUrl, {
     method: 'PUT',
     headers: { 'Content-Type': contentType },
-    body,
+    body: wireBody as BodyInit,
   });
   if (!put.ok) {
     throw new Error(`R2 PUT failed: ${put.status}`);

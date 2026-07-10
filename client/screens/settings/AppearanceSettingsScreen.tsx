@@ -1,12 +1,13 @@
 import { StatusBar } from 'expo-status-bar';
-import { Moon, Palette, Sun } from 'lucide-react-native';
-import React from 'react';
-import { ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
+import { Monitor, Moon, Palette, Sun } from 'lucide-react-native';
+import React, { useMemo } from 'react';
+import { ScrollView, StyleSheet, Text, View, useColorScheme } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { SegmentTabs } from '../../components/SegmentTabs';
 import SettingsScreenShell from '../../components/settings/SettingsScreenShell';
 import { useAppUiLocale } from '../../contexts/AppUiLocaleContext';
-import { useShellTheme } from '../../contexts/ShellThemeContext';
+import { useShellTheme, type ThemePreference } from '../../contexts/ShellThemeContext';
 import { SCREEN_PAD_H } from '../../lib/shellLayout';
 
 type Props = {
@@ -14,10 +15,29 @@ type Props = {
 };
 
 export default function AppearanceSettingsScreen({ onBack }: Props) {
-  const { mode, theme, toggleTheme } = useShellTheme();
+  const { mode, themePreference, theme, setThemePreference } = useShellTheme();
   const { t } = useAppUiLocale();
   const insets = useSafeAreaInsets();
+  const systemScheme = useColorScheme();
   const isDark = mode === 'dark';
+
+  const segmentOptions = useMemo(
+    () => [
+      { key: 'system' as const, label: t('settings.themeSystem') },
+      { key: 'light' as const, label: t('profile.themeLight') },
+      { key: 'dark' as const, label: t('profile.themeDark') },
+    ],
+    [t]
+  );
+
+  const subtitle = useMemo(() => {
+    if (themePreference === 'system') {
+      const resolved =
+        (systemScheme ?? mode) === 'dark' ? t('profile.themeDark') : t('profile.themeLight');
+      return `${t('settings.themeSystemFollows')} · ${resolved}`;
+    }
+    return themePreference === 'dark' ? t('profile.themeDark') : t('profile.themeLight');
+  }, [mode, systemScheme, t, themePreference]);
 
   return (
     <View style={styles.flex}>
@@ -43,20 +63,22 @@ export default function AppearanceSettingsScreen({ onBack }: Props) {
               </View>
               <View style={styles.rowText}>
                 <Text style={[styles.rowTitle, { color: theme.text }]}>{t('profile.theme')}</Text>
-                <Text style={[styles.rowSub, { color: theme.textMuted }]}>
-                  {isDark ? t('profile.themeDark') : t('profile.themeLight')}
-                </Text>
+                <Text style={[styles.rowSub, { color: theme.textMuted }]}>{subtitle}</Text>
               </View>
-              <Switch
-                value={isDark}
-                onValueChange={toggleTheme}
-                thumbColor={isDark ? '#e0f2fe' : '#f8fafc'}
-                trackColor={{ false: '#cbd5e1', true: theme.accent }}
-                accessibilityLabel={t('profile.theme')}
+            </View>
+
+            <View style={styles.segmentWrap}>
+              <SegmentTabs
+                value={themePreference}
+                options={segmentOptions}
+                onChange={(next) => setThemePreference(next)}
               />
             </View>
+
             <View style={[styles.hintRow, { borderTopColor: theme.borderSubtle }]}>
-              {isDark ? (
+              {themePreference === 'system' ? (
+                <Monitor size={16} color={theme.textMuted} strokeWidth={2} />
+              ) : isDark ? (
                 <Moon size={16} color={theme.textMuted} strokeWidth={2} />
               ) : (
                 <Sun size={16} color="#d97706" strokeWidth={2} />
@@ -93,8 +115,13 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     paddingHorizontal: 14,
-    paddingVertical: 14,
+    paddingTop: 14,
+    paddingBottom: 10,
     gap: 12,
+  },
+  segmentWrap: {
+    paddingHorizontal: 14,
+    paddingBottom: 14,
   },
   iconWrap: {
     width: 40,

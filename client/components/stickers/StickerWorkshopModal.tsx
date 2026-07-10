@@ -40,6 +40,8 @@ type Props = {
   onClose: () => void;
   darkMode?: boolean;
   onPacksChanged?: () => void;
+  /** Pre-selected asset from the sticker panel (photo or short video). */
+  bootstrap?: { uri: string; kind: 'image' | 'video' } | null;
 };
 
 const PREVIEW_BOX = 280;
@@ -84,7 +86,13 @@ function safeSquareCropForExport(
   return { originX, originY, side };
 }
 
-export function StickerWorkshopModal({ visible, onClose, darkMode = false, onPacksChanged }: Props) {
+export function StickerWorkshopModal({
+  visible,
+  onClose,
+  darkMode = false,
+  onPacksChanged,
+  bootstrap = null,
+}: Props) {
   const insets = useSafeAreaInsets();
   const { width: winW } = useWindowDimensions();
   const palette = useMemo(
@@ -137,6 +145,40 @@ export function StickerWorkshopModal({ visible, onClose, darkMode = false, onPac
     if (!visible) return;
     void refresh();
   }, [visible, refresh]);
+
+  useEffect(() => {
+    if (!visible || !bootstrap?.uri) return;
+    if (bootstrap.kind === 'video') {
+      Alert.alert(
+        'Short video',
+        'Video clips open in the builder — crop a square frame from your clip when video export is ready. For now, pick a still image in Build.'
+      );
+      setSection('build');
+      return;
+    }
+    const uri = bootstrap.uri;
+    setPickUri(uri);
+    setStickerName('');
+    setShowInChatPicker(false);
+    setSection('build');
+    void (async () => {
+      await new Promise<void>((resolve) => {
+        Image.getSize(
+          uri,
+          (w, h) => {
+            setPickIw(w);
+            setPickIh(h);
+            resolve();
+          },
+          () => {
+            setPickIw(512);
+            setPickIh(512);
+            resolve();
+          }
+        );
+      });
+    })();
+  }, [visible, bootstrap]);
 
   useEffect(() => {
     iwSv.value = pickIw;

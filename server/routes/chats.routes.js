@@ -4,6 +4,8 @@ const circleSpaceService = require('../circleSpaceService');
 const messageService = require('../messageService');
 const dmPrefsService = require('../dmPrefsService');
 const notificationService = require('../notificationService');
+const aiAssistantService = require('../aiAssistantService');
+const officialBroadcastService = require('../officialBroadcastService');
 
 function createChatsRouter({ getCircleSocketIo = () => null } = {}) {
   const r = express.Router();
@@ -15,6 +17,13 @@ r.post('/dm/open', requireAuth(), async (req, res) => {
     if (typeof peer === 'string' && peer.startsWith('support:')) {
       const supportTarget = peer.slice('support:'.length).trim();
       const out = await circleSpaceService.openOrCreateSupportThread(req.circleUserId, supportTarget);
+      return res.status(200).json({ ok: true, ...out });
+    }
+    if (
+      String(peer || '').trim() === officialBroadcastService.CIRCLE_OFFICIAL_USER_ID &&
+      req.circleUserId !== officialBroadcastService.CIRCLE_OFFICIAL_USER_ID
+    ) {
+      const out = await officialBroadcastService.ensureOfficialBroadcastInbox(req.circleUserId);
       return res.status(200).json({ ok: true, ...out });
     }
     const out = await circleSpaceService.openOrCreateDm(req.circleUserId, peer);
@@ -48,6 +57,180 @@ r.post('/support/open', requireAuth(), async (req, res) => {
     if (e.code === 'PEER_NOT_FOUND') return res.status(404).json({ ok: false, error: 'peer_not_found' });
     if (e.code === 'FORBIDDEN') return res.status(403).json({ ok: false, error: 'forbidden' });
     console.error('[support open]', e);
+    res.status(500).json({ ok: false, error: 'server_error' });
+  }
+});
+
+r.post('/ai-assistant/ensure', requireAuth(), async (req, res) => {
+  try {
+    const kind = (req.body || {}).kind ?? (req.body || {}).targetId ?? (req.body || {}).target;
+    const out = await aiAssistantService.ensureAssistantChat(req.circleUserId, kind);
+    res.status(200).json({ ok: true, ...out });
+  } catch (e) {
+    if (e.code === 'BAD_REQUEST' || e.message === 'bad_assistant_target') {
+      return res.status(400).json({ ok: false, error: 'bad_assistant_target' });
+    }
+    if (e.code === 'UNAUTHORIZED') {
+      return res.status(401).json({ ok: false, error: 'unauthorized' });
+    }
+    console.error('[ai-assistant ensure]', e);
+    res.status(500).json({ ok: false, error: 'server_error' });
+  }
+});
+
+r.get('/official-broadcast/compose-chat', requireAuth(), async (req, res) => {
+  try {
+    const canCompose = await officialBroadcastService.canComposeBroadcast(req.circleUserId);
+    if (!canCompose) {
+      return res.status(403).json({ ok: false, error: 'forbidden' });
+    }
+    const chatId = await officialBroadcastService.ensureOfficialComposeLogChat();
+    res.status(200).json({
+      ok: true,
+      chatId,
+      peerUserId: officialBroadcastService.CIRCLE_OFFICIAL_USER_ID,
+      peerDisplayName: 'Circle Official',
+      title: 'Circle Official',
+    });
+  } catch (e) {
+    console.error('[official-broadcast compose-chat]', e);
+    res.status(500).json({ ok: false, error: 'server_error' });
+  }
+});
+
+r.post('/official-broadcast/ensure', requireAuth(), async (req, res) => {
+  try {
+    const out = await officialBroadcastService.getOfficialBroadcastListRow(req.circleUserId);
+    res.status(200).json({ ok: true, ...out });
+  } catch (e) {
+    if (e.code === 'UNAUTHORIZED') {
+      return res.status(401).json({ ok: false, error: 'unauthorized' });
+    }
+    console.error('[official-broadcast ensure]', e);
+    res.status(500).json({ ok: false, error: 'server_error' });
+  }
+});
+
+r.get('/official-broadcast/compose-access', requireAuth(), async (req, res) => {
+  try {
+    const canCompose = await officialBroadcastService.canComposeBroadcast(req.circleUserId);
+    res.status(200).json({
+      ok: true,
+      canCompose,
+      isOfficialAccount: req.circleUserId === officialBroadcastService.CIRCLE_OFFICIAL_USER_ID,
+    });
+  } catch (e) {
+    console.error('[official-broadcast compose-access]', e);
+    res.status(500).json({ ok: false, error: 'server_error' });
+  }
+});
+
+r.post('/official-broadcast/send', requireAuth(), async (req, res) => {
+  try {
+    const payload = req.body || {};
+    const body = payload.body && typeof payload.body === 'object' ? payload.body : payload;
+    const userIds = Array.isArray(payload.userIds) ? payload.userIds : undefined;
+    const out = await officialBroadcastService.broadcastMessage({
+      senderId: req.circleUserId,
+      body,
+      userIds,
+    });
+    res.status(200).json(out);
+  } catch (e) {
+    if (e.code === 'FORBIDDEN') {
+      return res.status(403).json({ ok: false, error: 'forbidden' });
+    }
+    if (e.code === 'BAD_REQUEST') {
+      return res.status(400).json({ ok: false, error: 'bad_request' });
+    }
+    console.error('[official-broadcast send]', e);
+    res.status(500).json({ ok: false, error: 'server_error' });
+  }
+});
+
+r.get('/official-broadcast/feedback/:messageId', requireAuth(), async (req, res) => {
+  try {
+    const messageId = String(req.params.messageId || '').trim();
+    const out = await officialBroadcastService.getAnnouncementFeedback(req.circleUserId, messageId);
+    res.status(200).json({ ok: true, ...out });
+  } catch (e) {
+    console.error('[official-broadcast feedback get]', e);
+    res.status(500).json({ ok: false, error: 'server_error' });
+  }
+});
+
+r.post('/official-broadcast/feedback', requireAuth(), async (req, res) => {
+  try {
+    const body = req.body || {};
+    const messageId = String(body.messageId || '').trim();
+    const rating = String(body.rating || '').trim();
+    const feedbackText = typeof body.feedbackText === 'string' ? body.feedbackText : '';
+    const out = await officialBroadcastService.upsertAnnouncementFeedback(
+      req.circleUserId,
+      messageId,
+      rating,
+      feedbackText
+    );
+    res.status(200).json(out);
+  } catch (e) {
+    if (e.code === 'BAD_REQUEST') {
+      return res.status(400).json({ ok: false, error: 'bad_request' });
+    }
+    if (e.code === 'NOT_FOUND') {
+      return res.status(404).json({ ok: false, error: 'not_found' });
+    }
+    console.error('[official-broadcast feedback post]', e);
+    res.status(500).json({ ok: false, error: 'server_error' });
+  }
+});
+
+r.delete('/official-broadcast/posts/:messageId', requireAuth(), async (req, res) => {
+  try {
+    const messageId = String(req.params.messageId || '').trim();
+    const out = await officialBroadcastService.hardDeleteOfficialAnnouncement(
+      req.circleUserId,
+      messageId
+    );
+    getCircleSocketIo()
+      ?.to(`chat:${out.chatId}`)
+      .emit('message_purged', { chatId: out.chatId, messageId: out.messageId });
+    res.status(200).json(out);
+  } catch (e) {
+    if (e.code === 'FORBIDDEN') {
+      return res.status(403).json({ ok: false, error: 'forbidden' });
+    }
+    if (e.code === 'NOT_FOUND') {
+      return res.status(404).json({ ok: false, error: 'not_found' });
+    }
+    console.error('[official-broadcast post delete]', e);
+    res.status(500).json({ ok: false, error: 'server_error' });
+  }
+});
+
+r.patch('/official-broadcast/posts/:messageId', requireAuth(), async (req, res) => {
+  try {
+    const messageId = String(req.params.messageId || '').trim();
+    const text = typeof req.body?.text === 'string' ? req.body.text : '';
+    const out = await officialBroadcastService.editOfficialAnnouncementText(
+      req.circleUserId,
+      messageId,
+      text
+    );
+    if (out.message) {
+      getCircleSocketIo()?.to(`chat:${out.chatId}`).emit('receive_message', out.message);
+    }
+    res.status(200).json(out);
+  } catch (e) {
+    if (e.code === 'FORBIDDEN') {
+      return res.status(403).json({ ok: false, error: 'forbidden' });
+    }
+    if (e.code === 'NOT_FOUND') {
+      return res.status(404).json({ ok: false, error: 'not_found' });
+    }
+    if (e.code === 'BAD_REQUEST' || e.code === 'EDIT_UNSUPPORTED') {
+      return res.status(400).json({ ok: false, error: String(e.code).toLowerCase() });
+    }
+    console.error('[official-broadcast post edit]', e);
     res.status(500).json({ ok: false, error: 'server_error' });
   }
 });
@@ -363,10 +546,7 @@ r.get('/chats/:chatId/messages/:messageId/discussion-session', requireAuth(), as
   }
 });
 
-app.post(
-  '/api/chats/:chatId/messages/:messageId/discussion-session/close',
-  requireAuth(),
-  async (req, res) => {
+r.post('/chats/:chatId/messages/:messageId/discussion-session/close', requireAuth(), async (req, res) => {
     const { chatId, messageId } = req.params;
     try {
       const out = await messageService.closeDiscussionSession({
@@ -385,8 +565,7 @@ app.post(
       console.error('[discussion-session-close]', e);
       return res.status(500).json({ ok: false, error: 'server_error' });
     }
-  }
-);
+});
 
 r.get('/chats/:chatId/messages/:messageId/thread', requireAuth(), async (req, res) => {
   const { chatId, messageId } = req.params;

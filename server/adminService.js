@@ -4,6 +4,8 @@ const { one, many, q } = require('./db');
 const { getServerEnv } = require('./envConfig');
 const r2Presign = require('./r2Presign');
 const { allocateCircleId } = require('./circleId');
+const circleRegistryService = require('./circleRegistryService');
+const circleSpaceService = require('./circleSpaceService');
 
 function now() {
   return Date.now();
@@ -67,16 +69,24 @@ function canAccessByAllowlist(email) {
   return allow.includes(String(email).toLowerCase());
 }
 
+function isAdminDevMode() {
+  return Boolean(getServerEnv().adminDevMode);
+}
+
 async function isAdminUser(userId) {
+  if (!userId) return false;
   const ctx = await getUserAuthContext(userId);
   if (!ctx) return false;
+  if (isAdminDevMode()) return true;
   if (canAccessByAllowlist(ctx.email)) return true;
   return ctx.roles.includes('admin') || ctx.roles.includes('superadmin');
 }
 
 async function isSuperAdminUser(userId) {
+  if (!userId) return false;
   const ctx = await getUserAuthContext(userId);
   if (!ctx) return false;
+  if (isAdminDevMode()) return true;
   if (canAccessByAllowlist(ctx.email)) return true;
   return ctx.roles.includes('superadmin');
 }
@@ -178,6 +188,7 @@ async function listSupportQueueAdmin({ limit = 80 } = {}) {
         st.chat_id,
         st.user_id,
         u.display_name,
+        u.country,
         st.updated_at,
         COALESCE(
           (
@@ -218,6 +229,7 @@ async function listSupportQueueAdmin({ limit = 80 } = {}) {
     userId: String(r.user_id),
     displayName: String(r.display_name || 'Circle user'),
     chatId: String(r.chat_id),
+    country: r.country != null ? String(r.country) : null,
     lastActivityAt: Number(r.updated_at || 0),
     lastMessageText: String(r.last_message_text || ''),
     unreadCount: Number(r.pending_user_messages || 0),
@@ -637,6 +649,167 @@ async function createCircleAsCreator({ actorUserId, id, slug, title, sortOrder, 
     );
   }
   return created;
+}
+
+const STUDIO_PUBLIC_RESERVED_SLUGS = new Set([
+  'admin',
+  'circle',
+  'studio',
+  'support',
+  'help',
+  'api',
+  'ghost',
+  'rivenn',
+  'explore',
+  'mart',
+  'chats',
+  'main',
+]);
+
+function mapWizardSafetyToAge(safety) {
+  if (safety === '18plus') return '18plus';
+  if (safety === 'mature') return 'mature';
+  return 'none';
+}
+
+async function isCircleSlugAvailable(slugRaw) {
+  const slug = normalizeCircleSlug(slugRaw);
+  if (!slug || slug.length < 3) {
+    return { ok: false, reason: 'Handle must be at least 3 characters.' };
+  }
+  if (STUDIO_PUBLIC_RESERVED_SLUGS.has(slug)) {
+    return { ok: false, reason: 'That handle is reserved on Circle.' };
+  }
+  const taken = await one('SELECT 1 AS ok FROM circles WHERE slug = ? LIMIT 1', [slug]);
+  if (taken) {
+    return { ok: false, reason: `@${slug}.circle is already taken.` };
+  }
+  return { ok: true, slug };
+}
+
+async function countUserAdminCircles(userId) {
+  const row = await one(
+    `SELECT COUNT(*)::bigint AS c FROM circle_admin_bindings WHERE user_id = ?`,
+    [userId]
+  );
+  return Number(row?.c || 0);
+}
+
+async function listUserAdminCircles(actorUserId, { limit = 80 } = {}) {
+  const cap = Math.max(1, Math.min(Number(limit) || 80, 150));
+  return many(
+    `SELECT c.id, c.slug, c.title, c.chat_id, c.sort_order, c.icon_url, c.banner_url, c.rules_text, c.member_count, c.created_at,
+            cab.badge_label, cab.created_at AS assigned_at
+       FROM circle_admin_bindings cab
+       JOIN circles c ON c.id = cab.circle_id
+      WHERE cab.user_id = ?
+      ORDER BY cab.created_at DESC
+      LIMIT ?`,
+    [actorUserId, cap]
+  );
+}
+
+async function publishPublicCircleFromStudio({
+  actorUserId,
+  slug,
+  name,
+  info,
+  about,
+  iconUrl,
+  safety = 'standard',
+  ghostEnabled = true,
+}) {
+  const check = await isCircleSlugAvailable(slug);
+  if (!check.ok) {
+    const safeSlug = normalizeCircleSlug(slug);
+    const existing = await one(
+      `SELECT c.id, c.slug, c.title, c.chat_id, c.sort_order, c.icon_url, c.banner_url, c.rules_text, c.member_count, c.created_at
+         FROM circles c
+         INNER JOIN circle_admin_bindings cab ON cab.circle_id = c.id
+        WHERE c.slug = ? AND cab.user_id = ?
+        LIMIT 1`,
+      [safeSlug, actorUserId]
+    );
+    if (existing) return existing;
+    const err = new Error('SLUG_UNAVAILABLE');
+    err.code = 'SLUG_UNAVAILABLE';
+    err.reason = check.reason;
+    throw err;
+  }
+  const owned = await countUserAdminCircles(actorUserId);
+  if (owned >= 20) {
+    const err = new Error('LIMIT_REACHED');
+    err.code = 'LIMIT_REACHED';
+    throw err;
+  }
+
+  const safeSlug = check.slug;
+  const infoLine = String(info || '').trim();
+  const aboutText = String(about || '').trim();
+  const rulesText = [infoLine, aboutText].filter(Boolean).join('\n\n').slice(0, 4000) || null;
+
+  const created = await createCircleAdmin({
+    id: safeSlug,
+    slug: safeSlug,
+    title: normalizeCircleTitle(name || safeSlug),
+    iconUrl: iconUrl || null,
+    rulesText,
+  });
+  const circleId = String(created?.id || '').trim();
+  if (!circleId) {
+    const err = new Error('CREATE_FAILED');
+    err.code = 'CREATE_FAILED';
+    throw err;
+  }
+
+  await circleRegistryService.ensureRegistryForCircle(circleId, {
+    ownerUserId: actorUserId,
+    ageRestriction: mapWizardSafetyToAge(safety),
+  });
+
+  await q(
+    `INSERT INTO circle_admin_bindings (circle_id, user_id, badge_label, granted_by_user_id, created_at)
+     VALUES (?, ?, 'Founder', ?, ?)
+     ON CONFLICT (circle_id, user_id) DO UPDATE SET badge_label = EXCLUDED.badge_label`,
+    [circleId, actorUserId, actorUserId, now()]
+  );
+
+  const circleCertificateLetterService = require('./circleCertificateLetterService');
+  const letterBody = await circleCertificateLetterService.generateStudioCertificateLetter({
+    name: normalizeCircleTitle(name || safeSlug),
+    slug: safeSlug,
+    info: infoLine,
+    about: aboutText,
+    safety,
+    ghostEnabled,
+  });
+
+  const certificate = await circleRegistryService.issueCertificate({
+    circleId,
+    status: 'approved',
+    actorUserId,
+    reviewNotes: ghostEnabled ? 'Public Circle Studio · Ghost enabled' : 'Public Circle Studio',
+    signedByFounder: 'ACO Network',
+    signedByCofounder: 'Circle Platform',
+    platformLiabilityPct: 0,
+    adminLiabilityPct: 0,
+    letterBodyJson: letterBody,
+  });
+
+  await circleSpaceService.joinCircle(actorUserId, circleId);
+
+  try {
+    const circleCatalogService = require('./circleCatalogService');
+    await circleCatalogService.ensureCircleDropsManagerInstall(actorUserId, {
+      circleId,
+      slug: safeSlug,
+      title: normalizeCircleTitle(name || safeSlug),
+    });
+  } catch (e) {
+    console.warn('[circle drops manager install]', e?.message || e);
+  }
+
+  return { ...created, certificate };
 }
 
 async function listCreatorAssignedCircles(actorUserId, { limit = 80 } = {}) {
@@ -1695,11 +1868,19 @@ function isReleaseNotesCategory(category) {
   return false;
 }
 
+function normalizeBlogStatus(raw) {
+  const s = String(raw || 'published').trim().toLowerCase();
+  return s === 'draft' ? 'draft' : 'published';
+}
+
+const CMS_BLOG_POST_SELECT = `slug, title, published_at, updated_at, category, excerpt, featured, dek, body_json, body_html, cover_image_url, app_whats_new, status`;
+
 async function getCmsBundle() {
   const [blogRows, installmentRows, helpRows] = await Promise.all([
     many(
-      `SELECT slug, title, published_at, updated_at, category, excerpt, featured, dek, body_json, body_html, cover_image_url, app_whats_new
+      `SELECT ${CMS_BLOG_POST_SELECT}
        FROM cms_blog_posts
+       WHERE COALESCE(status, 'published') = 'published'
        ORDER BY published_at DESC`
     ),
     many(`SELECT id, title, description, months FROM cms_installments ORDER BY months ASC`),
@@ -1746,8 +1927,8 @@ async function replaceCmsBundle(payload) {
       const safeHtml = sanitizeBlogHtml(p.bodyHtml || '');
       const coverImageUrl = p.coverImageUrl ? String(p.coverImageUrl).trim() : null;
       await q(
-        `INSERT INTO cms_blog_posts (slug, title, published_at, updated_at, category, excerpt, featured, dek, body_json, body_html, cover_image_url, app_whats_new)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO cms_blog_posts (slug, title, published_at, updated_at, category, excerpt, featured, dek, body_json, body_html, cover_image_url, app_whats_new, status)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           String(p.slug || '').trim(),
           String(p.title || '').trim(),
@@ -1761,6 +1942,7 @@ async function replaceCmsBundle(payload) {
           safeHtml,
           coverImageUrl,
           p.appWhatsNew ? 1 : 0,
+          normalizeBlogStatus(p.status),
         ]
       );
     }
@@ -1787,25 +1969,28 @@ async function replaceCmsBundle(payload) {
   }
 }
 
-async function listCmsBlogPostsAdmin({ search = '', limit = 100 } = {}) {
+async function listCmsBlogPostsAdmin({ search = '', status = '', limit = 100 } = {}) {
   const cap = Math.max(1, Math.min(Number(limit) || 100, 250));
   const qSearch = String(search || '').trim().toLowerCase();
-  if (!qSearch) {
-    return many(
-      `SELECT slug, title, published_at, updated_at, category, excerpt, featured, dek, body_json, body_html, cover_image_url, app_whats_new
-       FROM cms_blog_posts
-       ORDER BY published_at DESC
-       LIMIT ?`,
-      [cap]
-    );
+  const statusFilter = normalizeBlogStatus(status) === 'draft' && status ? 'draft' : status === 'published' ? 'published' : '';
+  const clauses = [];
+  const params = [];
+  if (qSearch) {
+    clauses.push(`(LOWER(title) LIKE ? OR LOWER(slug) LIKE ? OR LOWER(category) LIKE ?)`);
+    params.push(`%${qSearch}%`, `%${qSearch}%`, `%${qSearch}%`);
   }
+  if (statusFilter) {
+    clauses.push(`COALESCE(status, 'published') = ?`);
+    params.push(statusFilter);
+  }
+  const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
   return many(
-    `SELECT slug, title, published_at, updated_at, category, excerpt, featured, dek, body_json, body_html, cover_image_url, app_whats_new
+    `SELECT ${CMS_BLOG_POST_SELECT}
      FROM cms_blog_posts
-     WHERE LOWER(title) LIKE ? OR LOWER(slug) LIKE ? OR LOWER(category) LIKE ?
-     ORDER BY published_at DESC
+     ${where}
+     ORDER BY COALESCE(updated_at, published_at) DESC
      LIMIT ?`,
-    [`%${qSearch}%`, `%${qSearch}%`, `%${qSearch}%`, cap]
+    [...params, cap]
   );
 }
 
@@ -1827,14 +2012,17 @@ async function createCmsBlogPostAdmin(payload) {
   const bodyHtml = sanitizeBlogHtml(payload?.bodyHtml || '');
   const excerpt = String(payload?.excerpt || '').trim() || htmlToExcerpt(bodyHtml);
   const coverImageUrl = payload?.coverImageUrl ? String(payload.coverImageUrl).trim() : null;
+  const status = normalizeBlogStatus(payload?.status);
+  const publishNow = payload?.publish === true || status === 'published';
+  const publishedAt = publishNow ? nowTs : 0;
 
   await q(
-    `INSERT INTO cms_blog_posts (slug, title, published_at, updated_at, category, excerpt, featured, dek, body_json, body_html, cover_image_url, app_whats_new)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO cms_blog_posts (slug, title, published_at, updated_at, category, excerpt, featured, dek, body_json, body_html, cover_image_url, app_whats_new, status)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       slug,
       title,
-      nowTs,
+      publishedAt,
       null,
       String(payload?.category || 'company').trim() || 'company',
       excerpt,
@@ -1844,10 +2032,11 @@ async function createCmsBlogPostAdmin(payload) {
       bodyHtml,
       coverImageUrl,
       payload?.appWhatsNew ? 1 : 0,
+      publishNow ? 'published' : 'draft',
     ]
   );
   return one(
-    `SELECT slug, title, published_at, updated_at, category, excerpt, featured, dek, body_json, body_html, cover_image_url, app_whats_new
+    `SELECT ${CMS_BLOG_POST_SELECT}
      FROM cms_blog_posts
      WHERE slug = ?
      LIMIT 1`,
@@ -1878,13 +2067,28 @@ async function updateCmsBlogPostAdmin(slug, payload) {
   const nextAppWhatsNew =
     payload?.appWhatsNew !== undefined ? (payload.appWhatsNew ? 1 : 0) : Number(row.app_whats_new || 0);
 
+  let nextStatus =
+    payload?.status !== undefined
+      ? normalizeBlogStatus(payload.status)
+      : normalizeBlogStatus(row.status);
+  if (payload?.publish === true) nextStatus = 'published';
+
+  let nextPublishedAt = Number(row.published_at || 0);
+  if (nextStatus === 'published' && nextPublishedAt <= 0) {
+    nextPublishedAt = Date.now();
+  }
+  if (nextStatus === 'draft') {
+    nextPublishedAt = 0;
+  }
+
   await q(
     `UPDATE cms_blog_posts
-     SET slug = ?, title = ?, updated_at = ?, category = ?, excerpt = ?, featured = ?, dek = ?, body_html = ?, cover_image_url = ?, app_whats_new = ?
+     SET slug = ?, title = ?, published_at = ?, updated_at = ?, category = ?, excerpt = ?, featured = ?, dek = ?, body_html = ?, cover_image_url = ?, app_whats_new = ?, status = ?
      WHERE slug = ?`,
     [
       nextSlug,
       payload?.title !== undefined ? String(payload.title || '').trim() : String(row.title || ''),
+      nextPublishedAt,
       Date.now(),
       payload?.category !== undefined ? String(payload.category || 'company').trim() || 'company' : String(row.category || 'company'),
       excerpt,
@@ -1893,11 +2097,12 @@ async function updateCmsBlogPostAdmin(slug, payload) {
       bodyHtml,
       coverImageUrl,
       nextAppWhatsNew,
+      nextStatus,
       slug,
     ]
   );
   return one(
-    `SELECT slug, title, published_at, updated_at, category, excerpt, featured, dek, body_json, body_html, cover_image_url, app_whats_new
+    `SELECT ${CMS_BLOG_POST_SELECT}
      FROM cms_blog_posts
      WHERE slug = ?
      LIMIT 1`,
@@ -1918,6 +2123,7 @@ async function listPublicWhatsNewPosts({ limit = 40 } = {}) {
   const rows = await many(
     `SELECT slug, title, excerpt, published_at, category, app_whats_new
      FROM cms_blog_posts
+     WHERE COALESCE(status, 'published') = 'published'
      ORDER BY published_at DESC
      LIMIT 250`
   );
@@ -1944,6 +2150,7 @@ async function listPublicWhatsNewPosts({ limit = 40 } = {}) {
 module.exports = {
   canAccessByAllowlist,
   getUserAuthContext,
+  isAdminDevMode,
   isAdminUser,
   isSuperAdminUser,
   userSegmentWhere,
@@ -1952,6 +2159,9 @@ module.exports = {
   listCirclesAdmin,
   createCircleAdmin,
   createCircleAsCreator,
+  isCircleSlugAvailable,
+  publishPublicCircleFromStudio,
+  listUserAdminCircles,
   updateCircleAdmin,
   updateAssignedCircleAsCreator,
   deleteCircleAdmin,

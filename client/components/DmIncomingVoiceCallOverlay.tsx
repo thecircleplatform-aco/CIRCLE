@@ -3,11 +3,9 @@ import { Modal, Platform, Pressable, StyleSheet, Text, View, Vibration } from 'r
 import {
   clearIncomingDmVoiceInvite,
   requestDmCalleeJoinMeeting,
-  setActiveTab,
   useNavigationStore,
 } from '../hooks/useNavigationStore';
 import { useAppUiLocale } from '../contexts/AppUiLocaleContext';
-import { shellPathForTab } from '../lib/chatRoute';
 import { useShellTheme } from '../contexts/ShellThemeContext';
 
 export default function DmIncomingVoiceCallOverlay() {
@@ -49,11 +47,6 @@ export default function DmIncomingVoiceCallOverlay() {
               onPress={() => {
                 const mid = inv.meetingId;
                 clearIncomingDmVoiceInvite();
-                setActiveTab('rooms');
-                if (Platform.OS === 'web' && typeof window !== 'undefined') {
-                  const path = shellPathForTab('rooms');
-                  if (window.location.pathname !== path) window.history.pushState({}, '', path);
-                }
                 requestDmCalleeJoinMeeting(mid);
               }}
               accessibilityRole="button"

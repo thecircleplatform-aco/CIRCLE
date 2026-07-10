@@ -1,4 +1,10 @@
 import React, { useMemo } from 'react';
+
+import {
+  layoutActionMenuNearBubble,
+  type BubbleAnchorRect,
+  type BubbleSide,
+} from '../src/chat-kit/popover/messagePopoverLayout';
 import {
   Modal,
   Platform,
@@ -10,10 +16,14 @@ import {
 } from 'react-native';
 import {
   Copy,
+  Download,
   Flag,
+  ImageDown,
   Languages,
+  Link2,
   Mic,
   Reply,
+  Share2,
   SmilePlus,
   Trash2,
   UserRound,
@@ -24,6 +34,8 @@ export type MessageMenuItem = {
   key: string;
   label: string;
   destructive?: boolean;
+  /** When true, tapping runs onPress without dismissing the toolbox (drill-down menus). */
+  keepPopoverOpen?: boolean;
   onPress: () => void;
 };
 
@@ -33,6 +45,8 @@ type Props = {
   anchorY: number;
   items: MessageMenuItem[];
   onClose: () => void;
+  bubbleRect?: BubbleAnchorRect | null;
+  bubbleSide?: BubbleSide;
 };
 
 const MENU_MIN_WIDTH = 216;
@@ -54,10 +68,22 @@ function menuIconForKey(key: string): React.ComponentType<{ size: number; color:
       return SmilePlus;
     case 'copy':
       return Copy;
+    case 'copy_link':
+      return Link2;
     case 'reply':
       return Reply;
+    case 'save_to_gallery':
+      return ImageDown;
+    case 'save_to_downloads':
+      return Download;
+    case 'share':
+      return Share2;
     case 'translate':
+    case 'translate_pick_lang':
       return Languages;
+    case 'delete':
+    case 'delete_for_me':
+    case 'delete_for_specific':
     case 'delete_everyone':
       return Trash2;
     case 'report':
@@ -87,11 +113,26 @@ function estimateMenuHeight(items: MessageMenuItem[]): number {
   return h;
 }
 
-export function MessageContextMenu({ visible, anchorX, anchorY, items, onClose }: Props) {
+export function MessageContextMenu({
+  visible,
+  anchorX,
+  anchorY,
+  items,
+  onClose,
+  bubbleRect,
+  bubbleSide = 'incoming',
+}: Props) {
   const { width: winW, height: winH } = useWindowDimensions();
   const estH = useMemo(() => estimateMenuHeight(items), [items]);
-  const left = Math.max(8, Math.min(anchorX, winW - MENU_MAX_WIDTH - 8));
-  const top = Math.max(8, Math.min(anchorY, winH - estH - 16));
+  const { left, top } = useMemo(() => {
+    if (bubbleRect && bubbleRect.width > 0 && bubbleRect.height > 0) {
+      return layoutActionMenuNearBubble(bubbleRect, bubbleSide, winW, winH, estH);
+    }
+    return {
+      left: Math.max(8, Math.min(anchorX, winW - MENU_MAX_WIDTH - 8)),
+      top: Math.max(8, Math.min(anchorY, winH - estH - 16)),
+    };
+  }, [anchorX, anchorY, bubbleRect, bubbleSide, estH, winW, winH]);
 
   return (
     <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>

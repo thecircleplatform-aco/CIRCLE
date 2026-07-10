@@ -110,19 +110,8 @@ export function MobileDevTools() {
 
   if (!devEnabled()) return null;
 
-  const fabBottom = Math.max(insets.bottom, 12) + 72;
-
   return (
     <>
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel="Open developer tools"
-        onPress={() => setOpen(true)}
-        style={[styles.fab, { bottom: fabBottom }]}
-      >
-        <Text style={styles.fabText}>DEV</Text>
-      </Pressable>
-
       <Modal visible={open} animationType="slide" transparent onRequestClose={() => setOpen(false)}>
         <Pressable style={styles.backdrop} onPress={() => setOpen(false)}>
           <Pressable

@@ -1,0 +1,1 @@
+# Circle Admin Secure — stdlib-only server (serve.py). No pip deps required for v1.

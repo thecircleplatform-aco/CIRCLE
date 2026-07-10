@@ -49,6 +49,7 @@ type Props = {
   profileOccupation?: string;
   profileRelationship?: string;
   profileWebsite?: string;
+  age?: number | null;
   onBack: () => void;
   onSave: (next: UpdateAccountProfileBody) => Promise<void>;
   /** When true, hides top chrome (used inside You profile shell). */
@@ -210,6 +211,7 @@ export default function EditProfileScreen({
   profileOccupation = '',
   profileRelationship = '',
   profileWebsite = '',
+  age = null,
   onBack,
   onSave,
   embedded = false,
@@ -229,6 +231,7 @@ export default function EditProfileScreen({
   const [occ, setOcc] = useState(profileOccupation);
   const [rel, setRel] = useState(profileRelationship);
   const [web, setWeb] = useState(profileWebsite);
+  const [ageText, setAgeText] = useState(age != null ? String(age) : '');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [coverUploading, setCoverUploading] = useState(false);
@@ -250,6 +253,7 @@ export default function EditProfileScreen({
     setOcc(profileOccupation);
     setRel(profileRelationship);
     setWeb(profileWebsite);
+    setAgeText(age != null ? String(age) : '');
   }, [
     displayName,
     bio,
@@ -262,6 +266,7 @@ export default function EditProfileScreen({
     profileOccupation,
     profileRelationship,
     profileWebsite,
+    age,
   ]);
 
   const submit = async () => {
@@ -277,10 +282,14 @@ export default function EditProfileScreen({
     }
     setSaving(true);
     try {
+      const ageNum = ageText.trim() ? Number(ageText.trim()) : null;
+      const normalizedAge =
+        ageNum != null && Number.isFinite(ageNum) && ageNum >= 13 && ageNum <= 120 ? Math.round(ageNum) : null;
       await onSave({
         displayName: name.trim(),
         bio: bioText.trim(),
         avatarUrl,
+        age: normalizedAge,
         profileBannerUrl: banner.trim() || null,
         profileAccent: accentTrim || null,
         profileLocation: loc.trim(),
@@ -561,6 +570,15 @@ export default function EditProfileScreen({
         {/* Personal Details */}
         <SectionCard theme={theme} delay={200} embedded={embedded}>
           <SectionTitle icon={Briefcase} title="Personal Details" theme={theme} embedded={embedded} />
+          <InputField
+            label="Age"
+            value={ageText}
+            onChangeText={setAgeText}
+            placeholder="13–120"
+            theme={theme}
+            embedded={embedded}
+            editable={!saving}
+          />
           <InputField
             label="Occupation"
             value={occ}

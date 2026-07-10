@@ -1,69 +1,74 @@
-import React, { useState } from 'react';
-import { Globe } from 'lucide-react-native';
+import React from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
-import { useShellTheme } from '../../contexts/ShellThemeContext';
 
 type Props = {
-  translatedText: string;
-  originalText?: string;
-  outgoing: boolean;
+  showingOriginal: boolean;
   languageLabel?: string;
+  isOutgoing: boolean;
+  metaColor: string;
+  dividerColor: string;
+  onToggle: () => void;
 };
 
-/** Inline translation block attached below bubble content (tap to toggle original). */
+/** In-bubble translation divider + tap-to-swap toggle. */
 export function ChatTranslationFooter({
-  translatedText,
-  originalText,
-  outgoing,
+  showingOriginal,
   languageLabel,
+  isOutgoing,
+  metaColor,
+  dividerColor,
+  onToggle,
 }: Props) {
-  const { theme } = useShellTheme();
-  const [showOriginal, setShowOriginal] = useState(false);
-  const canToggle = Boolean(originalText?.trim());
-  const display = showOriginal && originalText ? originalText : translatedText;
-
-  if (!translatedText.trim()) return null;
+  const label = showingOriginal
+    ? languageLabel
+      ? `View translation · ${languageLabel}`
+      : 'View translation'
+    : 'Show original';
 
   return (
-    <Pressable
-      onPress={canToggle ? () => setShowOriginal((v) => !v) : undefined}
-      disabled={!canToggle}
-      style={[
-        styles.wrap,
-        {
-          backgroundColor: theme.chatTranslationBg,
-          borderColor: theme.chatTranslationBorder,
-        },
-        outgoing ? styles.wrapOutgoing : styles.wrapIncoming,
-      ]}
-      accessibilityRole="button"
-      accessibilityLabel={showOriginal ? 'Show translation' : 'Show original'}
-    >
-      <View style={styles.header}>
-        <Globe size={12} color={theme.accent} strokeWidth={2.2} />
-        <Text style={[styles.kicker, { color: theme.accent }]}>
-          {showOriginal ? 'Original' : languageLabel ? `Translated · ${languageLabel}` : 'Translated'}
+    <View style={styles.block}>
+      <View style={[styles.divider, { backgroundColor: dividerColor }]} />
+      <Pressable
+        onPress={onToggle}
+        hitSlop={6}
+        style={[styles.toggle, isOutgoing ? styles.toggleOutgoing : styles.toggleIncoming]}
+        accessibilityRole="button"
+        accessibilityLabel={label}
+      >
+        <Text style={[styles.label, { color: metaColor }]} numberOfLines={1}>
+          {label}
         </Text>
-      </View>
-      <Text style={[styles.body, { color: theme.chatTranslationText }]} numberOfLines={12}>
-        {display}
-      </Text>
-    </Pressable>
+      </Pressable>
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
-  wrap: {
-    marginTop: 4,
-    borderRadius: 10,
-    borderWidth: StyleSheet.hairlineWidth,
-    paddingHorizontal: 10,
-    paddingVertical: 7,
-    maxWidth: '100%',
+  block: {
+    alignSelf: 'stretch',
+    width: '100%',
+    marginTop: 2,
   },
-  wrapIncoming: { alignSelf: 'flex-start' },
-  wrapOutgoing: { alignSelf: 'flex-end' },
-  header: { flexDirection: 'row', alignItems: 'center', gap: 5, marginBottom: 4 },
-  kicker: { fontSize: 11, fontWeight: '700', letterSpacing: 0.1 },
-  body: { fontSize: 14, lineHeight: 20, fontWeight: '500' },
+  divider: {
+    height: StyleSheet.hairlineWidth,
+    alignSelf: 'stretch',
+    opacity: 0.35,
+    marginBottom: 6,
+  },
+  toggle: {
+    alignSelf: 'flex-start',
+  },
+  toggleIncoming: {
+    alignSelf: 'flex-start',
+  },
+  toggleOutgoing: {
+    alignSelf: 'flex-start',
+  },
+  label: {
+    fontSize: 11,
+    lineHeight: 14,
+    fontWeight: '600',
+    opacity: 0.88,
+    letterSpacing: 0.02,
+  },
 });

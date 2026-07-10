@@ -128,6 +128,7 @@ async function register({
   mobileFingerprint,
   gender,
   country,
+  age,
 }) {
   const emailNorm = String(email || '').trim().toLowerCase();
   const name = String(displayName || '').trim().slice(0, 64);
@@ -155,6 +156,9 @@ async function register({
   }
   const normalizedGender = normalizeGender(gender, 'other');
   const normalizedCountry = typeof country === 'string' ? country.trim().slice(0, 96) : '';
+  const ageNum = Number(age);
+  const normalizedAge =
+    Number.isFinite(ageNum) && ageNum >= 13 && ageNum <= 120 ? Math.round(ageNum) : null;
 
   const dup = await one('SELECT id FROM users WHERE email = ?', [emailNorm]);
   if (dup) {
@@ -185,8 +189,8 @@ async function register({
     `INSERT INTO users (
       id, display_name, created_at, circle_id, email, password_hash, is_verified,
       mobile_fingerprint, email_verify_token, email_verify_expires,
-      account_status, profile_completed, onboarding_completed, gender, country
-    ) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, 'active', 1, 0, ?, ?)`,
+      account_status, profile_completed, onboarding_completed, gender, country, age
+    ) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, 'active', 1, 0, ?, ?, ?)`,
     [
       userId,
       name,
@@ -199,12 +203,18 @@ async function register({
       verifyExpires,
       normalizedGender,
       normalizedCountry || null,
+      normalizedAge,
     ]
   );
 
   const session = await messageService.bootstrapSession({ userId, displayName: name });
   const { refreshRaw } = await issueRefreshPair(userId);
   const accessToken = signAccess(userId);
+
+  const officialBroadcastService = require('./officialBroadcastService');
+  void officialBroadcastService
+    .ensureOfficialBroadcastMember(userId)
+    .catch((err) => console.error('[auth] official broadcast join', err));
 
   const verifyUrl = `${publicBaseUrl()}/api/auth/verify-email?token=${encodeURIComponent(verifyToken)}`;
   void mailService
@@ -458,7 +468,7 @@ function normalizeGender(value, fallback = 'other') {
 async function getAccountCenter(userId) {
   const row = await one(
     `SELECT
-      id, display_name, circle_id, email, is_verified, avatar_url, bio, gender,
+      id, display_name, circle_id, email, is_verified, avatar_url, bio, gender, age,
       who_can_message, who_can_invite, profile_visibility, read_receipts,
       notify_messages, notify_circle_activity, notify_voice_reminders, notify_mentions, notify_email,
       profile_banner_url, profile_accent, profile_location, profile_languages, profile_interests,
@@ -487,6 +497,7 @@ async function getAccountCenter(userId) {
       avatarUrl: row.avatar_url || null,
       bio: row.bio || '',
       gender: normalizeGender(row.gender, 'other'),
+      age: row.age != null ? Number(row.age) : null,
       profileBannerUrl: row.profile_banner_url || null,
       profileAccent: row.profile_accent || null,
       profileLocation: row.profile_location || '',
@@ -692,6 +703,7 @@ async function updateExtendedProfile(userId, body) {
     profileRelationship,
     profileWebsite,
     profilePrivacy,
+    age,
   } = body || {};
   const nextName =
     typeof displayName === 'string' && displayName.trim().length >= 2
@@ -711,6 +723,11 @@ async function updateExtendedProfile(userId, body) {
     nextAvatar = row.avatar_url.trim().slice(0, 2048);
   }
   const nextGender = normalizeGender(gender, normalizeGender(row.gender, 'other'));
+  let nextAge = row.age != null ? Number(row.age) : null;
+  if (age !== undefined) {
+    const ageNum = Number(age);
+    nextAge = Number.isFinite(ageNum) && ageNum >= 13 && ageNum <= 120 ? Math.round(ageNum) : null;
+  }
 
   const coalesceCol = (incoming, col, max) =>
     incoming !== undefined ? sliceStr(incoming, max) ?? '' : String(row[col] || '').slice(0, max);
@@ -745,7 +762,7 @@ async function updateExtendedProfile(userId, body) {
 
   await q(
     `UPDATE users SET
-        display_name = ?, bio = ?, avatar_url = ?, gender = ?,
+        display_name = ?, bio = ?, avatar_url = ?, gender = ?, age = ?,
         profile_banner_url = ?, profile_accent = ?,
         profile_location = ?, profile_languages = ?, profile_interests = ?, profile_purpose = ?,
         profile_occupation = ?, profile_relationship = ?, profile_website = ?,
@@ -756,6 +773,7 @@ async function updateExtendedProfile(userId, body) {
       nextBio,
       nextAvatar,
       nextGender,
+      nextAge,
       nextBanner,
       nextAccent,
       nextLoc,
@@ -775,6 +793,7 @@ async function updateExtendedProfile(userId, body) {
     bio: nextBio,
     avatarUrl: nextAvatar,
     gender: nextGender,
+    age: nextAge,
     profileBannerUrl: nextBanner,
     profileAccent: nextAccent,
     profileLocation: nextLoc,
@@ -1036,6 +1055,86 @@ async function redeemQrLoginChallenge(challengeId) {
   return bundle;
 }
 
+/** Desktop sign-in: PC shows QR, phone approves while signed in. */
+async function createDesktopQrLoginPairing() {
+  const id = crypto.randomUUID();
+  const now = Date.now();
+  const expiresAt = now + QR_LOGIN_TTL_MS;
+  await q(
+    `INSERT INTO qr_desktop_pairings (id, user_id, created_at, expires_at, consumed_at) VALUES (?, NULL, ?, ?, NULL)`,
+    [id, now, expiresAt]
+  );
+  return { challengeId: id, expiresAt };
+}
+
+async function approveDesktopQrLoginPairing(challengeId, userId) {
+  const cid = String(challengeId || '').trim();
+  const uid = String(userId || '').trim();
+  if (!cid || !uid) {
+    const e = new Error('BAD_REQUEST');
+    e.code = 'BAD_REQUEST';
+    throw e;
+  }
+  const row = await one('SELECT * FROM qr_desktop_pairings WHERE id = ?', [cid]);
+  if (!row) {
+    const e = new Error('QR_NOT_FOUND');
+    e.code = 'QR_NOT_FOUND';
+    throw e;
+  }
+  if (row.consumed_at != null) {
+    const e = new Error('QR_USED');
+    e.code = 'QR_USED';
+    throw e;
+  }
+  const now = Date.now();
+  if (Number(row.expires_at) < now) {
+    const e = new Error('QR_EXPIRED');
+    e.code = 'QR_EXPIRED';
+    throw e;
+  }
+  if (row.user_id && String(row.user_id) !== uid) {
+    const e = new Error('QR_USED');
+    e.code = 'QR_USED';
+    throw e;
+  }
+  if (!row.user_id) {
+    await q('UPDATE qr_desktop_pairings SET user_id = ? WHERE id = ?', [uid, cid]);
+  }
+  return { ok: true, challengeId: cid, expiresAt: Number(row.expires_at) };
+}
+
+async function pollDesktopQrLoginPairing(challengeId) {
+  const cid = String(challengeId || '').trim();
+  if (!cid) {
+    const e = new Error('BAD_REQUEST');
+    e.code = 'BAD_REQUEST';
+    throw e;
+  }
+  const row = await one('SELECT * FROM qr_desktop_pairings WHERE id = ?', [cid]);
+  if (!row) {
+    const e = new Error('QR_NOT_FOUND');
+    e.code = 'QR_NOT_FOUND';
+    throw e;
+  }
+  if (row.consumed_at != null) {
+    const e = new Error('QR_USED');
+    e.code = 'QR_USED';
+    throw e;
+  }
+  const now = Date.now();
+  if (Number(row.expires_at) < now) {
+    const e = new Error('QR_EXPIRED');
+    e.code = 'QR_EXPIRED';
+    throw e;
+  }
+  if (!row.user_id) {
+    return { pending: true, expiresAt: Number(row.expires_at) };
+  }
+  const bundle = await buildAuthBundleForUser(row.user_id);
+  await q('UPDATE qr_desktop_pairings SET consumed_at = ? WHERE id = ?', [now, cid]);
+  return { pending: false, ...bundle };
+}
+
 const ACCOUNT_DELETION_GRACE_MS = 30 * 24 * 60 * 60 * 1000;
 
 function readAccountDeletedAt(row) {
@@ -1292,6 +1391,9 @@ module.exports = {
   revokeSession,
   createQrLoginChallenge,
   redeemQrLoginChallenge,
+  createDesktopQrLoginPairing,
+  approveDesktopQrLoginPairing,
+  pollDesktopQrLoginPairing,
   deleteAccount,
   restoreDeletedAccount,
   signAccess,

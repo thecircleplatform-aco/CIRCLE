@@ -5,6 +5,10 @@ import type { AppUiLang } from './appUiLang';
 import { mapLocaleTagToAppUiLang } from './appUiLang';
 
 const STORAGE_KEY = 'circle_app_ui_lang_v1';
+const AUTO_LOCALE_FLAG_KEY = 'circle_app_ui_lang_auto_v1';
+
+/** Greater China region codes → Simplified Chinese UI. */
+const ZH_REGION_CODES = new Set(['CN', 'HK', 'MO', 'TW']);
 
 export function readDeviceLanguageTag(): string {
   try {
@@ -24,8 +28,43 @@ export function readDeviceLanguageTag(): string {
   }
 }
 
+export function readDeviceRegionCode(): string | null {
+  try {
+    const list = Localization.getLocales?.();
+    const code = list?.[0]?.regionCode;
+    if (code && typeof code === 'string') return code.trim().toUpperCase();
+  } catch {
+    /* optional native module */
+  }
+  return null;
+}
+
+export function inferAppUiLangFromDeviceAndRegion(): AppUiLang {
+  const tagLang = mapLocaleTagToAppUiLang(readDeviceLanguageTag());
+  if (tagLang !== 'en') return tagLang;
+  const region = readDeviceRegionCode();
+  if (region && ZH_REGION_CODES.has(region)) return 'zh';
+  return 'en';
+}
+
 export function inferAppUiLangFromDevice(): AppUiLang {
-  return mapLocaleTagToAppUiLang(readDeviceLanguageTag());
+  return inferAppUiLangFromDeviceAndRegion();
+}
+
+export async function loadAutoLocaleApplied(): Promise<boolean> {
+  try {
+    return (await AsyncStorage.getItem(AUTO_LOCALE_FLAG_KEY)) === 'applied';
+  } catch {
+    return false;
+  }
+}
+
+export async function markAutoLocaleApplied(): Promise<void> {
+  try {
+    await AsyncStorage.setItem(AUTO_LOCALE_FLAG_KEY, 'applied');
+  } catch {
+    /* */
+  }
 }
 
 export async function loadStoredAppUiLang(): Promise<AppUiLang | null> {

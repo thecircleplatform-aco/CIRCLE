@@ -17,7 +17,9 @@ import {
 import { ArrowLeft, ImagePlus, Send } from 'lucide-react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useShellTheme } from '../contexts/ShellThemeContext';
-import { bubbleMaxLayoutWidth, CHAT_BUBBLE } from '../lib/chatBubbleTheme';
+import { TextBubble } from '../components/chat/TextBubble';
+import { ChatBubbleWithTail } from '../src/chat-kit/bubbles/ChatBubbleWithTail';
+import { bubbleMaxLayoutWidth, chatBubbleFromTheme, CHAT_BUBBLE, formatBubbleTime } from '../lib/chatBubbleTheme';
 import { aiCompanionGeminiStreamRequest, type AiGeminiHistoryTurn } from '../lib/aiCompanionApi';
 import { encodeImageUriForGemini } from '../lib/aiCompanionImageEncode';
 import {
@@ -123,6 +125,7 @@ export default function AiCompanionChatScreen({ sessionId, onBack }: AiCompanion
   const { theme } = useShellTheme();
   const { width: windowWidth } = useWindowDimensions();
   const bubbleMax = useMemo(() => bubbleMaxLayoutWidth(windowWidth), [windowWidth]);
+  const bubbleTokens = useMemo(() => chatBubbleFromTheme(theme), [theme]);
 
   const [userId, setUserId] = useState<string | null>(null);
   const [messages, setMessages] = useState<AiStoredMessage[]>([]);
@@ -271,9 +274,37 @@ export default function AiCompanionChatScreen({ sessionId, onBack }: AiCompanion
   const renderItem = useCallback(
     ({ item }: { item: AiStoredMessage }) => {
       const outgoing = item.role === 'user';
-      const bg = outgoing ? CHAT_BUBBLE.outgoingBg : theme.surface2;
-      const border = outgoing ? CHAT_BUBBLE.outgoingBorder : theme.borderSubtle;
-      const fg = outgoing ? CHAT_BUBBLE.textOutgoing : theme.text;
+      const time = formatBubbleTime(new Date(item.createdAt));
+
+      if (item.role === 'assistant' && item.kind === 'text') {
+        return (
+          <View style={[styles.row, styles.rowIncoming, { paddingHorizontal: 12 }]}>
+            <ChatBubbleWithTail
+              side="incoming"
+              backgroundColor={bubbleTokens.incomingBg}
+              borderColor={bubbleTokens.incomingBorder}
+              maxWidth={bubbleMax}
+            >
+              <TextBubble
+                text={item.text}
+                time={time}
+                isOutgoing={false}
+                showInlineMeta
+                textStyle={{ color: bubbleTokens.textIncoming, fontSize: 15, lineHeight: 21 }}
+                metaIncomingColor={bubbleTokens.metaIncoming}
+                metaOutgoingColor={bubbleTokens.metaOutgoing}
+              />
+            </ChatBubbleWithTail>
+          </View>
+        );
+      }
+
+      const caption =
+        item.role === 'user' && item.kind === 'text'
+          ? item.text
+          : item.role === 'user' && item.kind === 'image' && item.caption
+            ? item.caption
+            : '';
 
       return (
         <View
@@ -283,17 +314,12 @@ export default function AiCompanionChatScreen({ sessionId, onBack }: AiCompanion
             { paddingHorizontal: 12 },
           ]}
         >
-          <View
-            style={{
-              maxWidth: bubbleMax,
-              borderRadius: CHAT_BUBBLE.radius,
-              borderWidth: StyleSheet.hairlineWidth,
-              borderColor: border,
-              backgroundColor: bg,
-              paddingHorizontal: CHAT_BUBBLE.padH,
-              paddingVertical: CHAT_BUBBLE.padV,
-              gap: 6,
-            }}
+          <ChatBubbleWithTail
+            side="outgoing"
+            backgroundColor={bubbleTokens.outgoingBg}
+            borderColor={bubbleTokens.outgoingBorder}
+            maxWidth={bubbleMax}
+            flush={item.kind === 'image'}
           >
             {item.kind === 'image' ? (
               <Image
@@ -307,22 +333,27 @@ export default function AiCompanionChatScreen({ sessionId, onBack }: AiCompanion
                 resizeMode="cover"
               />
             ) : null}
-            {item.role === 'user' && item.kind === 'text' ? (
-              <Text style={{ color: fg, fontSize: 15, fontWeight: '600', lineHeight: 21 }}>{item.text}</Text>
+            {caption ? (
+              <TextBubble
+                text={caption}
+                time={time}
+                isOutgoing
+                showInlineMeta={item.kind === 'text'}
+                textStyle={{
+                  color: bubbleTokens.textOutgoing,
+                  fontSize: 15,
+                  fontWeight: '600',
+                  lineHeight: 21,
+                }}
+                metaIncomingColor={bubbleTokens.metaIncoming}
+                metaOutgoingColor={bubbleTokens.metaOutgoing}
+              />
             ) : null}
-            {item.role === 'user' && item.kind === 'image' && item.caption ? (
-              <Text style={{ color: fg, fontSize: 15, fontWeight: '600', lineHeight: 21 }}>{item.caption}</Text>
-            ) : null}
-            {item.role === 'assistant' && item.kind === 'text' ? (
-              <Text style={{ color: theme.text, fontSize: 15, fontWeight: '600', lineHeight: 21 }}>
-                {item.text}
-              </Text>
-            ) : null}
-          </View>
+          </ChatBubbleWithTail>
         </View>
       );
     },
-    [bubbleMax, theme.surface2, theme.borderSubtle, theme.text, theme.surface]
+    [bubbleMax, bubbleTokens, theme.surface]
   );
 
   return (

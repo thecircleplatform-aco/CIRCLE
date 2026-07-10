@@ -13,6 +13,7 @@
     <link rel="manifest" href="/manifest.webmanifest" />
     <script src="/boot-theme.js"></script>
     <link rel="stylesheet" href="/loading-shell.css" />
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Color+Emoji&display=swap" />
     <title>Circle</title>
     <style>
       html,
@@ -87,12 +88,39 @@
           max-width: 100vw;
         }
       }
+      /* RN Web / WebView2: prevent black or yellow boxes inside styled text fields */
+      #root input,
+      #root textarea {
+        background-color: transparent !important;
+        border: none !important;
+        outline: none !important;
+        outline-style: none !important;
+        outline-width: 0 !important;
+        box-shadow: none !important;
+        -webkit-appearance: none;
+        appearance: none;
+      }
+      #root input:focus,
+      #root textarea:focus {
+        outline: none !important;
+        box-shadow: none !important;
+      }
+      #root input:-webkit-autofill,
+      #root input:-webkit-autofill:hover,
+      #root input:-webkit-autofill:focus,
+      #root textarea:-webkit-autofill {
+        -webkit-text-fill-color: inherit !important;
+        caret-color: inherit;
+        transition: background-color 99999s ease-out 0s;
+        box-shadow: 0 0 0 1000px transparent inset !important;
+      }
     </style>
   </head>
   <body>
     <div id="circle-web-boot-splash" aria-hidden="true">
       <div class="circle-web-boot-main">
         <div class="circle-web-boot-logo-wrap">
+          <div class="circle-web-boot-logo-mist" aria-hidden="true"></div>
           <img
             class="circle-web-boot-logo"
             src="/circle-icon.svg"

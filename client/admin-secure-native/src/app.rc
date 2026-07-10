@@ -1,0 +1,3 @@
+#include "resource.h"
+
+IDI_CIRCLE_ADMIN_SECURE ICON "..\\resources\\icon.ico"

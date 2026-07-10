@@ -339,7 +339,7 @@ export function ChatCircleQuickMenuModal({
                       </View>
                     ) : discussions.length === 0 ? (
                       <Text style={[styles.discussionEmpty, { color: palette.subtle }]}>
-                        No timed side threads right now. Quote a message and send /eddie open discussion to
+                        No timed side threads right now. Quote a message and send /Rivenn open discussion to
                         start one.
                       </Text>
                     ) : (

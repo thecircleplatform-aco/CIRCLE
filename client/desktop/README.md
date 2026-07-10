@@ -40,4 +40,5 @@ npm run desktop
 ## Updates
 
 - **UI/features:** deploy web (`npm run deploy:fly:web`) — desktop users get changes on next app open (no new `.exe` required if you use the Fly URL).
+- **Bundled UI:** `npm run desktop:bundle` then relaunch, or set `CIRCLE_DESKTOP_BUNDLED=1` for local bundle.
 - **Electron shell only:** rebuild `npm run desktop:dist`.

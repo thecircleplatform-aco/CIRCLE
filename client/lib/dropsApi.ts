@@ -1,6 +1,13 @@
 import { sessionHeaders } from './circleSession';
 import { apiErrorOrHttpFallback } from './apiUserFacingError';
 import { circleApiBaseUrl, localCircleApiFallbackCandidates } from './circleApiEnv';
+import type {
+  DropAudienceAiMeta,
+  DropAudienceFilters,
+  DropAudienceMode,
+  DropAudiencePool,
+  DropAudiencePreview,
+} from './dropAudienceTypes';
 
 export type DropFeedMode = 'for_you' | 'circling' | 'following' | 'latest' | 'trending';
 
@@ -163,6 +170,34 @@ export type CreateDropBody = {
   languageCode?: string;
   postType?: DropPostType;
   payload?: DropPostPayload;
+  audienceMode?: DropAudienceMode;
+  audiencePool?: DropAudiencePool;
+  audienceFilters?: DropAudienceFilters;
+  audienceAi?: DropAudienceAiMeta;
+  composerTags?: string[];
+};
+
+export type DropAudiencePreviewBody = {
+  circleId: string | null;
+  audienceMode?: DropAudienceMode;
+  audiencePool?: DropAudiencePool;
+  audienceFilters?: DropAudienceFilters;
+  caption?: string;
+  composerTags?: string[];
+};
+
+export type DropAudienceSuggestBody = {
+  circleId: string | null;
+  caption?: string;
+  composerTags?: string[];
+};
+
+export type DropAudienceSuggestResult = {
+  suggestedMode: DropAudienceMode;
+  audienceFilters: DropAudienceFilters;
+  rationale: string;
+  aiSuggested: boolean;
+  preview: DropAudiencePreview;
 };
 
 function isNetworkLikeError(message: string): boolean {
@@ -188,6 +223,124 @@ async function postWithLocalFallback(userId: string, path: string, body: unknown
   }
   if (lastError instanceof Error) throw lastError;
   throw new Error('network_unreachable');
+}
+
+export async function previewDropAudienceApi(
+  userId: string,
+  body: DropAudiencePreviewBody
+): Promise<DropAudiencePreview> {
+  const res = await postWithLocalFallback(userId, '/api/drops/audience/preview', body);
+  const data = asObj(await res.json().catch(() => ({})));
+  if (!res.ok) {
+    throw new Error(
+      apiErrorOrHttpFallback(typeof data.error === 'string' ? data.error : undefined, `audience_preview HTTP ${res.status}`)
+    );
+  }
+  return {
+    eligibleCount: Number(data.eligibleCount ?? 0),
+    totalPool: Number(data.totalPool ?? 0),
+    sampleUsers: Array.isArray(data.sampleUsers)
+      ? data.sampleUsers.map((u) => {
+          const row = asObj(u);
+          return {
+            userId: String(row.userId ?? ''),
+            displayName: String(row.displayName ?? 'Circle user'),
+            avatarUrl: row.avatarUrl != null ? String(row.avatarUrl) : null,
+            country: row.country != null ? String(row.country) : null,
+            gender: row.gender != null ? String(row.gender) : null,
+            age: row.age != null ? Number(row.age) : null,
+            score: Number(row.score ?? 0),
+            matchReasons: Array.isArray(row.matchReasons) ? row.matchReasons.map((r) => String(r)) : [],
+          };
+        })
+      : [],
+    topMatchReason: data.topMatchReason != null ? String(data.topMatchReason) : null,
+    mode: (data.mode === 'restrict' || data.mode === 'promote' ? data.mode : 'everyone') as DropAudienceMode,
+    pool: (data.pool === 'followers' || data.pool === 'platform' ? data.pool : 'circle_members') as DropAudiencePool,
+  };
+}
+
+export async function suggestDropAudienceApi(
+  userId: string,
+  body: DropAudienceSuggestBody
+): Promise<DropAudienceSuggestResult> {
+  const res = await postWithLocalFallback(userId, '/api/drops/audience/suggest', body);
+  const data = asObj(await res.json().catch(() => ({})));
+  if (!res.ok) {
+    throw new Error(
+      apiErrorOrHttpFallback(typeof data.error === 'string' ? data.error : undefined, `audience_suggest HTTP ${res.status}`)
+    );
+  }
+  const previewRaw = asObj(data.preview);
+  const preview: DropAudiencePreview = {
+    eligibleCount: Number(previewRaw.eligibleCount ?? 0),
+    totalPool: Number(previewRaw.totalPool ?? 0),
+    sampleUsers: Array.isArray(previewRaw.sampleUsers)
+      ? previewRaw.sampleUsers.map((u) => {
+          const row = asObj(u);
+          return {
+            userId: String(row.userId ?? ''),
+            displayName: String(row.displayName ?? 'Circle user'),
+            avatarUrl: row.avatarUrl != null ? String(row.avatarUrl) : null,
+            country: row.country != null ? String(row.country) : null,
+            gender: row.gender != null ? String(row.gender) : null,
+            age: row.age != null ? Number(row.age) : null,
+            score: Number(row.score ?? 0),
+            matchReasons: Array.isArray(row.matchReasons) ? row.matchReasons.map((r) => String(r)) : [],
+          };
+        })
+      : [],
+    topMatchReason: previewRaw.topMatchReason != null ? String(previewRaw.topMatchReason) : null,
+    mode: (previewRaw.mode === 'restrict' || previewRaw.mode === 'promote' ? previewRaw.mode : 'everyone') as DropAudienceMode,
+    pool: (previewRaw.pool === 'followers' || previewRaw.pool === 'platform'
+      ? previewRaw.pool
+      : 'circle_members') as DropAudiencePool,
+  };
+  return {
+    suggestedMode: (data.suggestedMode === 'restrict' || data.suggestedMode === 'promote'
+      ? data.suggestedMode
+      : 'promote') as DropAudienceMode,
+    audienceFilters: asObj(data.audienceFilters) as DropAudienceFilters,
+    rationale: String(data.rationale ?? ''),
+    aiSuggested: Boolean(data.aiSuggested),
+    preview,
+  };
+}
+
+export type DropAudiencePreset = {
+  id: string;
+  label: string;
+  payload: {
+    mode?: DropAudienceMode;
+    pool?: DropAudiencePool;
+    filters?: DropAudienceFilters;
+  };
+};
+
+export async function listDropAudiencePresetsApi(userId: string): Promise<DropAudiencePreset[]> {
+  const api = circleApiBaseUrl();
+  const res = await fetch(`${api}/api/drops/audience/presets`, { headers: sessionHeaders(userId) });
+  const data = asObj(await res.json().catch(() => ({})));
+  if (!res.ok) throw new Error(apiErrorOrHttpFallback(typeof data.error === 'string' ? data.error : undefined, `presets HTTP ${res.status}`));
+  const items = Array.isArray(data.items) ? data.items : [];
+  return items.map((row) => {
+    const r = asObj(row);
+    return {
+      id: String(r.id ?? ''),
+      label: String(r.label ?? 'Preset'),
+      payload: asObj(r.payload) as DropAudiencePreset['payload'],
+    };
+  });
+}
+
+export async function saveDropAudiencePresetApi(
+  userId: string,
+  body: { id?: string; label: string; payload: DropAudiencePreset['payload'] }
+): Promise<{ id: string; label: string }> {
+  const res = await postWithLocalFallback(userId, '/api/drops/audience/presets', body);
+  const data = asObj(await res.json().catch(() => ({})));
+  if (!res.ok) throw new Error(apiErrorOrHttpFallback(typeof data.error === 'string' ? data.error : undefined, `presets_save HTTP ${res.status}`));
+  return { id: String(data.id ?? ''), label: String(data.label ?? body.label) };
 }
 
 export async function createDropApi(userId: string, body: CreateDropBody): Promise<{ postId: string }> {

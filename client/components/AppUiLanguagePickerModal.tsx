@@ -80,6 +80,7 @@ export default function AppUiLanguagePickerModal({ visible, onClose, onSelect }:
                 </Pressable>
               );
             })}
+            <Text style={[styles.footerHint, { color: theme.textMuted }]}>{t('settings.localeAutoHint')}</Text>
           </ScrollView>
         </Pressable>
       </Pressable>
@@ -120,4 +121,12 @@ const styles = StyleSheet.create({
   },
   optionLabel: { fontSize: 16, fontWeight: '700' },
   check: { fontSize: 18, fontWeight: '900' },
+  footerHint: {
+    fontSize: 12,
+    lineHeight: 17,
+    fontWeight: '500',
+    paddingHorizontal: 18,
+    paddingTop: 12,
+    paddingBottom: 8,
+  },
 });

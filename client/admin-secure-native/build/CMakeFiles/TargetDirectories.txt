@@ -1,0 +1,3 @@
+C:/Users/Dell/CIRCLE-EXPO/client/admin-secure-native/build/CMakeFiles/CircleAdminSecure.dir
+C:/Users/Dell/CIRCLE-EXPO/client/admin-secure-native/build/CMakeFiles/ALL_BUILD.dir
+C:/Users/Dell/CIRCLE-EXPO/client/admin-secure-native/build/CMakeFiles/ZERO_CHECK.dir

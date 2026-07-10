@@ -1,19 +1,9 @@
-# Status page assets
+# Status page static fallback
 
-## Your mascot (production)
+**Canonical brand files:** `brand/` at the repo root.
 
-Drop your image here as **`mascot.png`** (square, ~512×512 or larger).  
-It replaces the demo and is served at `/status-assets/mascot.png`.
+The API serves `/status-assets/*` from `brand/` first, then this folder.
 
-Also supported: `mascot.webp`, `mascot.svg`, `mascot.gif`, `mascot.jpg`
+For Fly deploys, `npm run brand:sync` copies mascots here before `fly deploy` (see `scripts/fly-deploy.ps1`).
 
-Or set a CDN URL in server `.env`:
-
-```
-CIRCLE_STATUS_MASCOT_URL=https://your-cdn.example/mascot.png
-```
-
-## Demo image (bundled)
-
-**`mascot-demo.png`** is the default Circle icon preview shown until you add `mascot.png`.  
-Do not delete it unless you always ship a custom `mascot.*` file.
+Optional override: `CIRCLE_STATUS_MASCOT_URL`

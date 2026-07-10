@@ -1,6 +1,6 @@
 import { Platform } from 'react-native';
 
-import { circleApiBaseUrl, showCircleApiDevHintsInUi } from './circleApiEnv';
+import { circleApiBaseUrl, isNativeDesktopWeb, showCircleApiDevHintsInUi } from './circleApiEnv';
 
 /**
  * Turns browser/native low-level fetch failures into actionable UI copy (CORS vs wrong API vs offline).
@@ -14,6 +14,10 @@ export function humanizeCircleFetchError(e: unknown, t: (key: string) => string)
   if (!isNet) return m;
 
   const devHints = showCircleApiDevHintsInUi();
+
+  if (Platform.OS === 'web' && typeof window !== 'undefined' && isNativeDesktopWeb()) {
+    return t('auth.login.error.networkDesktop');
+  }
 
   if (Platform.OS === 'web' && typeof window !== 'undefined') {
     if (window.location.hostname === '127.0.0.1') {

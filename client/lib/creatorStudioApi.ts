@@ -2,6 +2,7 @@ import { sessionHeaders } from './circleSession';
 import { circleApiBaseUrl } from './circleApiEnv';
 import { apiErrorOrHttpFallback } from './apiUserFacingError';
 import { readJsonObjectSafe } from './httpJson';
+import type { CircleCertificateInfo } from './circleSpacesApi';
 
 export type CreatorStudioApplication = {
   id: string;
@@ -87,9 +88,15 @@ async function studioFetch(
   });
   const data = await readJsonObjectSafe(res, label);
   if (!res.ok) {
-    throw new Error(
-      apiErrorOrHttpFallback(typeof data.error === 'string' ? data.error : undefined, `${label} HTTP ${res.status}`)
-    );
+    const code = typeof data.error === 'string' ? data.error : undefined;
+    const reason = typeof data.reason === 'string' ? data.reason : undefined;
+    const err = new Error(apiErrorOrHttpFallback(code, `${label} HTTP ${res.status}`)) as Error & {
+      code?: string;
+      reason?: string;
+    };
+    err.code = code;
+    err.reason = reason;
+    throw err;
   }
   return data;
 }
@@ -190,6 +197,86 @@ export async function submitCreatorStudioApplication(
 export async function fetchCreatorStudioCircles(sessionUserId: string): Promise<CreatorStudioCircle[]> {
   const data = await studioFetch(sessionUserId, '/api/creator-studio/circles', undefined, 'creator_studio_circles');
   return Array.isArray(data.circles) ? (data.circles as CreatorStudioCircle[]) : [];
+}
+
+export async function fetchMyStudioCircles(sessionUserId: string): Promise<CreatorStudioCircle[]> {
+  const data = await studioFetch(sessionUserId, '/api/creator-studio/my-circles', undefined, 'creator_studio_my_circles');
+  return Array.isArray(data.circles) ? (data.circles as CreatorStudioCircle[]) : [];
+}
+
+export async function checkCircleHandleAvailability(
+  sessionUserId: string,
+  slug: string
+): Promise<{ ok: boolean; slug?: string; reason?: string }> {
+  const safe = encodeURIComponent(slug.trim());
+  const data = await studioFetch(
+    sessionUserId,
+    `/api/circles/handles/check?slug=${safe}`,
+    undefined,
+    'circle_handle_check'
+  );
+  return {
+    ok: Boolean(data.ok),
+    slug: typeof data.slug === 'string' ? data.slug : undefined,
+    reason: typeof data.reason === 'string' ? data.reason : undefined,
+  };
+}
+
+export async function publishPublicCircleFromStudio(
+  sessionUserId: string,
+  payload: {
+    slug: string;
+    name: string;
+    info?: string;
+    about?: string;
+    iconUrl?: string | null;
+    safety?: string;
+    ghostEnabled?: boolean;
+  }
+): Promise<{ circle: CreatorStudioCircle | null; certificate: CircleCertificateInfo | null }> {
+  const data = await studioFetch(
+    sessionUserId,
+    '/api/creator-studio/public-circles/publish',
+    { method: 'POST', body: JSON.stringify(payload) },
+    'creator_studio_publish'
+  );
+  const certRaw = data.certificate as Record<string, unknown> | null | undefined;
+  const certificate: CircleCertificateInfo | null = certRaw
+    ? {
+        id: String(certRaw.id ?? ''),
+        status: (certRaw.status as CircleCertificateInfo['status']) || 'approved',
+        licenseNumber: certRaw.licenseNumber != null ? String(certRaw.licenseNumber) : null,
+        issuedBy: String(certRaw.issuedBy ?? 'ACO Network · Circle Platform'),
+        issuerMotherNetwork: String(certRaw.issuerMotherNetwork ?? 'ACO'),
+        issuerPlatform: String(certRaw.issuerPlatform ?? 'Circle'),
+        platformLiabilityPct: Number(certRaw.platformLiabilityPct ?? 0),
+        adminLiabilityPct: Number(certRaw.adminLiabilityPct ?? 0),
+        approvedAt: certRaw.approvedAt != null ? Number(certRaw.approvedAt) : null,
+        signedByFounder: String(certRaw.signedByFounder ?? 'ACO Network'),
+        signedByCofounder: String(certRaw.signedByCofounder ?? 'Circle Platform'),
+        signatureHash: certRaw.signatureHash != null ? String(certRaw.signatureHash) : null,
+        letterPreview: String(certRaw.letterPreview ?? ''),
+        letterBody:
+          certRaw.letterBody && typeof certRaw.letterBody === 'object'
+            ? {
+                headline: String((certRaw.letterBody as Record<string, unknown>).headline ?? ''),
+                summary: String((certRaw.letterBody as Record<string, unknown>).summary ?? ''),
+                paragraphs: Array.isArray((certRaw.letterBody as Record<string, unknown>).paragraphs)
+                  ? ((certRaw.letterBody as Record<string, unknown>).paragraphs as unknown[]).map((p) => String(p))
+                  : [],
+                tags: Array.isArray((certRaw.letterBody as Record<string, unknown>).tags)
+                  ? ((certRaw.letterBody as Record<string, unknown>).tags as unknown[]).map((t) => String(t))
+                  : [],
+                aiGenerated: Boolean((certRaw.letterBody as Record<string, unknown>).aiGenerated),
+              }
+            : null,
+        reviewNotes: certRaw.reviewNotes != null ? String(certRaw.reviewNotes) : null,
+      }
+    : null;
+  return {
+    circle: (data.circle || null) as CreatorStudioCircle | null,
+    certificate,
+  };
 }
 
 export async function createCreatorStudioCircle(

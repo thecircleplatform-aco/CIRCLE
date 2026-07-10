@@ -16,3 +16,5 @@ export {
   purchaseFeatureLicense,
   revenueCatIntegrationNote,
 } from './services/entitlements';
+
+export { useEntitlements } from './hooks/useEntitlements';

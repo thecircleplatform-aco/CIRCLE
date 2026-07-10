@@ -60,12 +60,21 @@ function CertificateSeal({ size = 72 }: { size?: number }) {
 
 function CertificateDocument({ circleTitle, certificate, ageRestriction, securityLevel, compact }: CertFrameProps) {
   const { t } = useAppUiLocale();
-  const plat = certificate.platformLiabilityPct;
-  const admin = certificate.adminLiabilityPct;
   const hashShort = certificate.signatureHash
     ? `${certificate.signatureHash.slice(0, 14)}…${certificate.signatureHash.slice(-10)}`
     : '—';
   const approved = formatDate(certificate.approvedAt);
+  const letterBody = certificate.letterBody;
+  const certTitle = letterBody?.headline || 'Certificate of Authorization';
+  const summary =
+    letterBody?.summary ||
+    t('explore.circles.certificate.bodyIntro')
+      .replace('{circle}', circleTitle)
+      .replace('{license}', certificate.licenseNumber || '—');
+  const paragraphs =
+    letterBody?.paragraphs?.length && letterBody.paragraphs.length > 0
+      ? letterBody.paragraphs
+      : [summary];
 
   return (
     <View style={certStyles.doc}>
@@ -77,7 +86,7 @@ function CertificateDocument({ circleTitle, certificate, ageRestriction, securit
 
           <View style={certStyles.headerBlock}>
             <Text style={certStyles.eyebrow}>ACO Network · Circle Platform</Text>
-            <Text style={[certStyles.certTitle, compact && { fontSize: 16 }]}>Certificate of Authorization</Text>
+            <Text style={[certStyles.certTitle, compact && { fontSize: 16 }]}>{certTitle}</Text>
             <View style={certStyles.ornamentRow}>
               <View style={certStyles.ornamentLine} />
               <View style={certStyles.ornamentDiamond} />
@@ -96,12 +105,20 @@ function CertificateDocument({ circleTitle, certificate, ageRestriction, securit
             This is to certify that the public circle known as
           </Text>
           <Text style={[certStyles.circleName, compact && { fontSize: 17 }]}>{circleTitle}</Text>
-          {!compact ? (
-            <Text style={certStyles.bodyText}>
-              {t('explore.circles.certificate.bodyIntro')
-                .replace('{circle}', circleTitle)
-                .replace('{license}', certificate.licenseNumber || '—')}
+          {paragraphs.map((para, idx) => (
+            <Text key={`cert-para-${idx}`} style={certStyles.bodyText}>
+              {para}
             </Text>
+          ))}
+
+          {letterBody?.tags?.length ? (
+            <View style={certStyles.tagRow}>
+              {letterBody.tags.map((tag) => (
+                <View key={tag} style={certStyles.tagChip}>
+                  <Text style={certStyles.tagText}>{tag}</Text>
+                </View>
+              ))}
+            </View>
           ) : null}
 
           <View style={certStyles.metaGrid}>
@@ -123,34 +140,17 @@ function CertificateDocument({ circleTitle, certificate, ageRestriction, securit
             {t('explore.circles.certificate.bodyIssuedBy').replace('{issuer}', certificate.issuedBy)}
           </Text>
 
-          <View style={certStyles.liabilityRow}>
-            <View style={certStyles.liabilityCell}>
-              <Text style={certStyles.liabilityPct}>{plat}%</Text>
-              <Text style={certStyles.liabilityWho}>Circle platform</Text>
-            </View>
-            <View style={certStyles.liabilityDivider} />
-            <View style={certStyles.liabilityCell}>
-              <Text style={certStyles.liabilityPct}>{admin}%</Text>
-              <Text style={certStyles.liabilityWho}>Circle administrators</Text>
-            </View>
-          </View>
-          <Text style={certStyles.liabilityNote}>
-            {t('explore.circles.certificate.bodyLiability')
-              .replace('{platform}', String(plat))
-              .replace('{admin}', String(admin))}
-          </Text>
-
           <View style={certStyles.footerRow}>
             <View style={certStyles.signCol}>
-              <Text style={certStyles.signName}>{certificate.signedByFounder}</Text>
+              <Text style={certStyles.signName}>ACO Network</Text>
               <View style={certStyles.signLine} />
-              <Text style={certStyles.signRole}>{t('explore.circles.certificate.founderRole')}</Text>
+              <Text style={certStyles.signRole}>Issuing authority</Text>
             </View>
             {!compact ? <CertificateSeal size={compact ? 56 : 80} /> : null}
             <View style={certStyles.signCol}>
-              <Text style={certStyles.signName}>{certificate.signedByCofounder}</Text>
+              <Text style={certStyles.signName}>Circle Platform</Text>
               <View style={certStyles.signLine} />
-              <Text style={certStyles.signRole}>{t('explore.circles.certificate.cofounderRole')}</Text>
+              <Text style={certStyles.signRole}>Platform release</Text>
             </View>
           </View>
 
@@ -379,6 +379,28 @@ const certStyles = StyleSheet.create({
     textAlign: 'center',
     zIndex: 1,
   },
+  tagRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'center',
+    gap: 6,
+    zIndex: 1,
+  },
+  tagChip: {
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: 'rgba(154, 103, 0, 0.45)',
+    backgroundColor: PARCHMENT_DEEP,
+    borderRadius: 999,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+  },
+  tagText: {
+    fontSize: 9,
+    fontWeight: '800',
+    letterSpacing: 0.4,
+    textTransform: 'uppercase',
+    color: INK_MUTED,
+  },
   metaGrid: {
     flexDirection: 'row',
     flexWrap: 'wrap',
@@ -412,25 +434,6 @@ const certStyles = StyleSheet.create({
   issuedBy: {
     fontSize: 11,
     fontWeight: '600',
-    color: INK_MUTED,
-    textAlign: 'center',
-    zIndex: 1,
-  },
-  liabilityRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    borderWidth: 1,
-    borderColor: GOLD,
-    backgroundColor: PARCHMENT_DEEP,
-    zIndex: 1,
-  },
-  liabilityCell: { flex: 1, paddingVertical: 10, alignItems: 'center', gap: 2 },
-  liabilityDivider: { width: 1, alignSelf: 'stretch', backgroundColor: GOLD },
-  liabilityPct: { fontSize: 18, fontWeight: '800', color: NAVY },
-  liabilityWho: { fontSize: 9, fontWeight: '700', letterSpacing: 0.6, textTransform: 'uppercase', color: INK_MUTED },
-  liabilityNote: {
-    fontSize: 10,
-    lineHeight: 14,
     color: INK_MUTED,
     textAlign: 'center',
     zIndex: 1,

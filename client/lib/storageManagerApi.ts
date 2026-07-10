@@ -20,7 +20,13 @@ export async function clearAppCacheData(): Promise<void> {
   let searchKeys: string[] = [];
   try {
     const all = await AsyncStorage.getAllKeys();
-    searchKeys = all.filter((k) => k.startsWith('circle:drops:search-history:'));
+    searchKeys = all.filter(
+      (k) =>
+        k.startsWith('circle:drops:search-history:') ||
+        k.startsWith('circle:chats-list:v1:') ||
+        k.startsWith('circle:chat-messages:v1:') ||
+        k.startsWith('circle:explore-discover:v1:')
+    );
   } catch {
     searchKeys = [];
   }

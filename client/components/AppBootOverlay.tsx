@@ -16,7 +16,7 @@ export default function AppBootOverlay() {
       style={styles.wrap}
       pointerEvents="auto"
     >
-      <CircleBootSplash mode={mode} showVersion showProgress />
+      <CircleBootSplash mode={mode} showVersion showProgress={false} />
     </Animated.View>
   );
 }

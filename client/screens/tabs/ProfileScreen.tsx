@@ -67,6 +67,7 @@ import {
   setShellBottomNavHidden,
   setYouSubPageDepth,
 } from '../../hooks/useNavigationStore';
+import { shouldUseDesktopChatsSplit } from '../../lib/desktopChatsLayout';
 import { shellScrollPaddingBottom } from '../../lib/shellLayout';
 import { getRefreshTokenSessionId, loadStoredAuth, saveAuthBundle, setMemoryAccessToken } from '../../lib/circleSession';
 import { compressAndUploadPickedImage, pickImageAsset } from '../../lib/imageSend';
@@ -83,6 +84,7 @@ import AppearanceSettingsScreen from '../settings/AppearanceSettingsScreen';
 import ChatAppearanceSettingsScreen from '../settings/ChatAppearanceSettingsScreen';
 import SecureChatSettingsScreen from '../settings/SecureChatSettingsScreen';
 import NotificationsScreen from '../settings/NotificationsScreen';
+import PhoneContactsScreen from '../settings/PhoneContactsScreen';
 import AccountCenterScreen from '../settings/AccountCenterScreen';
 import DevicesSessionsScreen from '../settings/DevicesSessionsScreen';
 import WhatsNewScreen from '../settings/WhatsNewScreen';
@@ -156,7 +158,8 @@ type Page =
   | 'circleGuide'
   | 'settings'
   | 'callSettings'
-  | 'circleStatus';
+  | 'circleStatus'
+  | 'phoneContacts';
 
 /** Nested settings screens opened from the settings hub. */
 const SETTINGS_SUB_PAGES: ReadonlySet<Page> = new Set([
@@ -175,6 +178,7 @@ const SETTINGS_SUB_PAGES: ReadonlySet<Page> = new Set([
   'callHistory',
   'circleStatus',
   'callSettings',
+  'phoneContacts',
   'storage',
   'adminModeration',
   'creatorStudioAdminReview',
@@ -250,7 +254,8 @@ export default function ProfileScreen({
   const { t, setLang } = useAppUiLocale();
   const insets = useSafeAreaInsets();
   const { width: windowWidth } = useWindowDimensions();
-  const desktopYouColumn = Platform.OS === 'web' && windowWidth >= 768;
+  const desktopMainPane = shouldUseDesktopChatsSplit(windowWidth);
+  const desktopYouColumn = Platform.OS === 'web' && windowWidth >= 768 && !desktopMainPane;
   const desktopSidebar = Platform.OS === 'web' && windowWidth >= 1024;
   const scrollBottomInset = desktopSidebar
     ? insets.bottom + 24
@@ -915,6 +920,7 @@ export default function ProfileScreen({
         bio: snapshot.user.bio || '',
         avatarUrl: uploaded.publicUrl,
         gender: snapshot.user.gender,
+        age: snapshot.user.age ?? null,
         profileBannerUrl: snapshot.user.profileBannerUrl ?? null,
         profileAccent: snapshot.user.profileAccent ?? null,
         profileLocation: snapshot.user.profileLocation ?? '',
@@ -1016,6 +1022,7 @@ export default function ProfileScreen({
         bio: snapshot.user.bio || '',
         avatarUrl: snapshot.user.avatarUrl ?? null,
         gender: snapshot.user.gender,
+        age: snapshot.user.age ?? null,
         profileBannerUrl: uploaded.publicUrl,
         profileAccent: snapshot.user.profileAccent ?? null,
         profileLocation: snapshot.user.profileLocation ?? '',
@@ -1125,6 +1132,7 @@ export default function ProfileScreen({
         displayName={snapshot.user.displayName}
         bio={snapshot.user.bio}
         avatarUrl={snapshot.user.avatarUrl}
+        age={snapshot.user.age ?? null}
         profileBannerUrl={snapshot.user.profileBannerUrl ?? ''}
         profileAccent={snapshot.user.profileAccent ?? ''}
         profileLocation={snapshot.user.profileLocation ?? ''}
@@ -1140,7 +1148,7 @@ export default function ProfileScreen({
           const out = await updateAccountProfile(userId, {
             ...body,
             avatarUrl: body.avatarUrl ?? snapshot.user.avatarUrl,
-            gender: snapshot.user.gender,
+            gender: body.gender ?? snapshot.user.gender,
           });
           setSnapshot((prev) =>
             prev
@@ -1152,6 +1160,7 @@ export default function ProfileScreen({
                     bio: out.bio,
                     avatarUrl: out.avatarUrl,
                     gender: out.gender,
+                    age: out.age ?? null,
                     profileBannerUrl: out.profileBannerUrl ?? null,
                     profileAccent: out.profileAccent ?? null,
                     profileLocation: out.profileLocation ?? '',
@@ -1280,6 +1289,10 @@ export default function ProfileScreen({
     );
   }
 
+  if (page === 'phoneContacts') {
+    return <PhoneContactsScreen onBack={backFromSettingsSub} />;
+  }
+
   if (page === 'devices' && userId) {
     return (
       <DevicesSessionsScreen
@@ -1350,7 +1363,7 @@ export default function ProfileScreen({
   }
 
   if (page === 'faq') {
-    return <FaqScreen theme={theme} onBack={backFromSettingsSub} />;
+    return <FaqScreen onBack={backFromSettingsSub} />;
   }
 
   if (page === 'circleGuide') {
@@ -1456,6 +1469,11 @@ export default function ProfileScreen({
           }}
           onOpenAppLanguage={() => setAppLangModalOpen(true)}
           onAccountCenterNavigate={() => openSettingsSub('account')}
+          onConnectionsNavigate={userId ? () => openConnections('following') : undefined}
+          onPhoneContactsNavigate={userId ? () => openSettingsSub('phoneContacts') : undefined}
+          onPreviewPublicProfileNavigate={
+            userId && onOpenUserProfile ? () => onOpenUserProfile(userId) : undefined
+          }
           onPrivacyNavigate={() => openSettingsSub('privacy')}
           onSecureChatNavigate={() => openSettingsSub('secureChat')}
           onNotificationsNavigate={() => openSettingsSub('notifications')}
@@ -1514,7 +1532,7 @@ export default function ProfileScreen({
     const out = await updateAccountProfile(userId, {
       ...body,
       avatarUrl: body.avatarUrl ?? snapshot.user.avatarUrl,
-      gender: snapshot.user.gender,
+      gender: body.gender ?? snapshot.user.gender,
     });
     setSnapshot((prev) =>
       prev
@@ -1526,6 +1544,7 @@ export default function ProfileScreen({
               bio: out.bio,
               avatarUrl: out.avatarUrl,
               gender: out.gender,
+              age: out.age ?? null,
               profileBannerUrl: out.profileBannerUrl ?? null,
               profileAccent: out.profileAccent ?? null,
               profileLocation: out.profileLocation ?? '',
@@ -1551,22 +1570,12 @@ export default function ProfileScreen({
         theme={theme}
         topBar={{
           displayName: snapshot.user.displayName,
+          circleId: snapshot.user.circleId,
           avatarUrl: youMedia.avatarUrl,
           gender: snapshot.user.gender,
           onBack: handleYouNavigateBack,
           onOpenSettings: () => setPage('settings'),
-          onOpenAccountCenter: () => {
-            settingsSubReturnRef.current = 'home';
-            setPage('account');
-          },
-          onOpenConnections: userId ? () => openConnections('following') : undefined,
-          onOpenNotifications: () => {
-            settingsSubReturnRef.current = 'home';
-            setPage('notifications');
-          },
           hasNotificationDot: Boolean(snapshot.notifications.messages || snapshot.notifications.mentions),
-          onPreviewPublicProfile:
-            userId && onOpenUserProfile ? () => onOpenUserProfile(userId) : undefined,
           onBeginNewAccount,
           onAccountContextChanged: () => {
             setPage('home');
@@ -1598,6 +1607,7 @@ export default function ProfileScreen({
           displayName: snapshot.user.displayName,
           bio: snapshot.user.bio,
           avatarUrl: snapshot.user.avatarUrl,
+          age: snapshot.user.age ?? null,
           profileBannerUrl: snapshot.user.profileBannerUrl ?? '',
           profileAccent: snapshot.user.profileAccent ?? '',
           profileLocation: snapshot.user.profileLocation ?? '',
@@ -1634,7 +1644,15 @@ export default function ProfileScreen({
 
   return (
     <>
-      <View style={[styles.youShellWrap, desktopYouColumn && styles.wrapDesktopColumn]}>{shell}</View>
+      <View
+        style={[
+          styles.youShellWrap,
+          desktopYouColumn && styles.wrapDesktopColumn,
+          desktopMainPane && styles.youShellMainPane,
+        ]}
+      >
+        {shell}
+      </View>
       <SignOutConfirmModal
         visible={signOutModalOpen}
         title={t('settings.signOutConfirmTitle')}
@@ -1660,6 +1678,13 @@ const styles = StyleSheet.create({
   /** Align with top safe area: no extra top padding; tab label covers “You”. */
   wrap: { paddingTop: 0, paddingHorizontal: 0, gap: 0 },
   youShellWrap: { flex: 1 },
+  /** Third column in Telegram-style desktop shell — fill remaining width. */
+  youShellMainPane: {
+    flex: 1,
+    width: '100%',
+    maxWidth: '100%',
+    alignSelf: 'stretch',
+  },
   youHomeBody: {
     paddingHorizontal: 16,
   },

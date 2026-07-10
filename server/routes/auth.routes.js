@@ -248,6 +248,47 @@ function createAuthRouter() {
     }
   });
 
+  r.post('/qr-login/desktop/request', async (req, res) => {
+    const lim = hit(`qr_desktop_req:${clientKey(req)}`, { windowMs: 5 * 60 * 1000, max: 30 });
+    if (!lim.ok) {
+      return res.status(429).json({ ok: false, error: 'rate_limited', retryAfterMs: lim.retryAfterMs });
+    }
+    try {
+      const out = await authService.createDesktopQrLoginPairing();
+      return res.status(200).json({ ok: true, ...out });
+    } catch (e) {
+      return mapAuthError(res, e);
+    }
+  });
+
+  r.post('/qr-login/desktop/approve', requireAuth(), async (req, res) => {
+    const lim = hit(`qr_desktop_approve:${clientKey(req)}`, { windowMs: 5 * 60 * 1000, max: 40 });
+    if (!lim.ok) {
+      return res.status(429).json({ ok: false, error: 'rate_limited', retryAfterMs: lim.retryAfterMs });
+    }
+    try {
+      const challengeId = req.body?.challengeId ?? req.body?.challenge_id;
+      const out = await authService.approveDesktopQrLoginPairing(challengeId, req.circleUserId);
+      return res.status(200).json({ ok: true, ...out });
+    } catch (e) {
+      return mapAuthError(res, e);
+    }
+  });
+
+  r.post('/qr-login/desktop/poll', async (req, res) => {
+    const lim = hit(`qr_desktop_poll:${clientKey(req)}`, { windowMs: 5 * 60 * 1000, max: 120 });
+    if (!lim.ok) {
+      return res.status(429).json({ ok: false, error: 'rate_limited', retryAfterMs: lim.retryAfterMs });
+    }
+    try {
+      const challengeId = req.body?.challengeId ?? req.body?.challenge_id;
+      const out = await authService.pollDesktopQrLoginPairing(challengeId);
+      return res.status(200).json({ ok: true, ...out });
+    } catch (e) {
+      return mapAuthError(res, e);
+    }
+  });
+
   r.post('/account-center/logout-all', requireAuth(), async (req, res) => {
     try {
       await authService.logoutAllSessions(req.circleUserId);

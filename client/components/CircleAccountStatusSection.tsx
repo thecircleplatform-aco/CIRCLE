@@ -19,7 +19,9 @@ import { subscribeAccountTrustRefresh } from '../lib/accountTrustEvents';
 import { fetchAccountTrust, refreshAccountTrust, type AccountTrustSnapshot } from '../lib/accountTrustApi';
 import type { ShellTheme } from '../lib/shellTheme';
 
-const STATUS_MASCOT = require('../assets/mascot/status-mascot.png');
+import { BRAND_STATUS_MASCOT } from '../lib/brandAssets';
+
+const STATUS_MASCOT = BRAND_STATUS_MASCOT;
 
 if (Platform.OS === 'android' && UIManager.setLayoutAnimationEnabledExperimental) {
   UIManager.setLayoutAnimationEnabledExperimental(true);

@@ -27,6 +27,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Svg, { Defs, LinearGradient as SvgLinearGradient, Rect, Stop } from 'react-native-svg';
 
 import CircleCertificatePanel from './circle/CircleCertificatePanel';
+import { CircleDropsPanel } from './circle/CircleDropsPanel';
 import CircleInfoDossier from './circle/CircleInfoDossier';
 import { CircleVerifiedBadge } from './circle/CircleVerifiedBadge';
 import { isCircleVerified } from '../lib/circleVerified';
@@ -84,7 +85,7 @@ function applyPreview(preview: CircleInfoPreview | null | undefined) {
   };
 }
 
-type Tab = 'about' | 'certificate' | 'comments';
+type Tab = 'about' | 'drops' | 'certificate' | 'comments';
 
 type Props = {
   circleSlug: string;
@@ -132,6 +133,7 @@ export function CircleProfileBody({ circleSlug, initialPreview, onClose, onOpenC
   const [growth, setGrowth] = useState<CircleGrowthMetrics | undefined>(undefined);
   const [certificate, setCertificate] = useState<CircleCertificateInfo | null>(null);
   const [isVerified, setIsVerified] = useState(false);
+  const [viewerIsAdmin, setViewerIsAdmin] = useState(false);
   const { t } = useAppUiLocale();
 
   const inviteLink = circleInviteLink(slug || circleSlug);
@@ -154,6 +156,7 @@ export function CircleProfileBody({ circleSlug, initialPreview, onClose, onOpenC
     setGrowth(ctx.growth);
     setCertificate(ctx.certificate ?? null);
     setIsVerified(Boolean(ctx.isVerified ?? ctx.certificate?.status === 'approved'));
+    setViewerIsAdmin(Boolean(ctx.viewerIsAdmin));
   }, []);
 
   const load = useCallback(async () => {
@@ -504,6 +507,7 @@ export function CircleProfileBody({ circleSlug, initialPreview, onClose, onOpenC
 
           <View style={[styles.tabBar, { borderBottomColor: cinematicUi.tabBarBorder }]}>
             {tabButton('about', 'Info')}
+            {tabButton('drops', 'Drops')}
             {tabButton('certificate', t('explore.circles.tabs.certificate'))}
             {tabButton('comments', 'Reviews')}
           </View>
@@ -549,6 +553,17 @@ export function CircleProfileBody({ circleSlug, initialPreview, onClose, onOpenC
                 </Pressable>
               </View>
             </>
+          ) : null}
+
+          {tab === 'drops' && circleId ? (
+            <CircleDropsPanel
+              circleId={circleId}
+              circleSlug={slug || circleSlug}
+              circleTitle={title}
+              isMember={isMember}
+              viewerIsAdmin={viewerIsAdmin}
+              onOpenChat={onOpenCircle ? () => onOpenCircle(slug || circleSlug) : undefined}
+            />
           ) : null}
 
           {tab === 'certificate' ? (

@@ -29,13 +29,14 @@ function friendlyTranslateError(status: number, rawError?: string, reason?: stri
 export async function translateText(
   userId: string,
   text: string,
-  targetLang: string
+  targetLang: string,
+  opts?: { autoBulk?: boolean }
 ): Promise<{ translatedText: string; detectedSourceLanguage?: string | null }> {
   const api = circleApiBaseUrl();
   const res = await fetch(`${api}/api/translate`, {
     method: 'POST',
     headers: sessionHeaders(userId),
-    body: JSON.stringify({ text, targetLang }),
+    body: JSON.stringify({ text, targetLang, autoBulk: opts?.autoBulk === true }),
   });
   const raw = await res.text();
   let data: {
@@ -62,5 +63,45 @@ export async function translateText(
     translatedText: data.translatedText,
     detectedSourceLanguage:
       typeof data.detectedSourceLanguage === 'string' ? data.detectedSourceLanguage : null,
+  };
+}
+
+export type TranslateBatchItem = { id: string; text: string };
+export type TranslateBatchResult = {
+  id: string;
+  translatedText: string;
+  detectedSourceLanguage?: string | null;
+};
+
+export async function translateTextBatch(
+  userId: string,
+  items: TranslateBatchItem[],
+  targetLang: string
+): Promise<{ results: TranslateBatchResult[]; targetLang: string }> {
+  const api = circleApiBaseUrl();
+  const res = await fetch(`${api}/api/translate/batch`, {
+    method: 'POST',
+    headers: sessionHeaders(userId),
+    body: JSON.stringify({ items, targetLang, autoBulk: true }),
+  });
+  const raw = await res.text();
+  let data: {
+    ok?: boolean;
+    results?: TranslateBatchResult[];
+    targetLang?: string;
+    error?: string;
+    reason?: string;
+  } = {};
+  try {
+    data = raw.trim() ? (JSON.parse(raw) as typeof data) : {};
+  } catch {
+    throw new Error(`Translation batch returned non-JSON (HTTP ${res.status}).`);
+  }
+  if (!res.ok) {
+    throw new Error(friendlyTranslateError(res.status, data.error, data.reason));
+  }
+  return {
+    results: Array.isArray(data.results) ? data.results : [],
+    targetLang: typeof data.targetLang === 'string' ? data.targetLang : targetLang,
   };
 }

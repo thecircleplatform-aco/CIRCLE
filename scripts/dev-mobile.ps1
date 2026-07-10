@@ -122,7 +122,7 @@ Write-Host "  API:    http://127.0.0.1:$apiPort  (USB + adb reverse tcp:$apiPort
 if ($lanIp) {
   Write-Host "  API (Wi-Fi): http://${lanIp}:$apiPort  (set in client/.env if no USB)"
 }
-Write-Host '  Phone:  USB + npm run android:refresh  (maps localhost on device to this PC)'
+Write-Host '  Phone:  USB auto-refresh on reconnect (npm run android:usb-watch)'
 Write-Host ''
 
 Write-Host '[dev:mobile] Starting API...' -ForegroundColor Cyan
@@ -130,7 +130,7 @@ Start-Process -FilePath 'cmd.exe' -ArgumentList '/c', "cd /d `"$repoRoot`" && se
 
 $metroClean = if ($CleanMetro) { '-c' } else { '' }
 Write-Host '[dev:mobile] Starting Metro...' -ForegroundColor Cyan
-Start-Process -FilePath 'cmd.exe' -ArgumentList '/c', "cd /d `"$clientRoot`" && set REACT_NATIVE_MAX_METRO_WORKERS=$maxWorkers&& npx expo start $metroClean --dev-client --port $metroPort --host localhost" -WindowStyle Minimized
+Start-Process -FilePath 'cmd.exe' -ArgumentList '/c', "cd /d `"$clientRoot`" && node ./scripts/ensure-chat-assets.mjs && powershell -NoProfile -ExecutionPolicy Bypass -File ./scripts/patch-metro-watch-timeout.ps1 && set REACT_NATIVE_MAX_METRO_WORKERS=$maxWorkers&& set CHOKIDAR_USEPOLLING=1&& set CHOKIDAR_INTERVAL=1000&& set EXPO_NO_METRO_WORKSPACE_ROOT=1&& npx expo start $metroClean --dev-client --port $metroPort --host localhost" -WindowStyle Minimized
 
 if (-not (Wait-ForPort -TargetPort $apiPort -TimeoutSec 90)) {
   Write-Host "[dev:mobile] WARN: API not listening on $apiPort yet - check server/.env" -ForegroundColor Yellow
@@ -140,11 +140,20 @@ if (-not (Wait-ForMetro -TargetPort $metroPort -TimeoutSec 180)) {
 }
 
 if (-not $SkipRefresh) {
+  Write-Host '[dev:mobile] Warming Android bundle (prevents phone SocketTimeout)...' -ForegroundColor Cyan
+  & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $clientRoot 'scripts\android-refresh.ps1') -WarmBundleOnly -SkipMetroStart -SkipAdbRestart
+
   Write-Host '[dev:mobile] Connecting phone (adb reverse + reload)...' -ForegroundColor Cyan
-  $refreshArgs = @('-SkipMetroStart')
+  $refreshArgs = @('-SkipMetroStart', '-Instant')
   if ($CleanMetro) { $refreshArgs += '-CleanMetro' }
-  & powershell -ExecutionPolicy Bypass -File (Join-Path $clientRoot 'scripts\android-refresh.ps1') @refreshArgs
+  & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $clientRoot 'scripts\android-refresh.ps1') @refreshArgs
 }
+
+$watchScript = Join-Path $clientRoot 'scripts\android-usb-watch.ps1'
+Start-Process -FilePath 'powershell.exe' -ArgumentList @(
+  '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $watchScript, '-SkipInitial'
+) -WindowStyle Minimized
+Write-Host '[dev:mobile] USB auto-refresh watcher started (replug = instant reload)' -ForegroundColor Green
 
 Write-Host ''
 Write-Host 'Keep the minimized API + Metro windows running.' -ForegroundColor Green

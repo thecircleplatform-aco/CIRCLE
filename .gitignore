@@ -11,6 +11,13 @@ server/data/
 
 # Expo bundle smoke / temp output
 client/.expo-tmp-bundle-test/
+client/.tmp-check.js
+client/.expo/devices.json
+client/.tmp-assets/
+client/.tmp-check-assets/
+client/admin-native/out/
+client/admin-secure-native/out/
+client/desktop-native/out/
 # Windows reserved-name artifact path (Metro/PWA tooling)
 client/nul/
 
@@ -18,6 +25,24 @@ node_modules/
 client/dist/
 client/releases/*.apk
 client/node_modules/
+circle-ai-models/.venv/
+circle-ai-models/models/cache/
 server/node_modules/
+Studio/node_modules/
+Studio/release/
+Studio/icon.ico
+Studio/icon.png
+Studio/.data/
+Studio/.data/merge-queue/
+Studio/vendor/vscode/
+Studio/vendor/openvscode-server/
 
 .cursor/
+
+# Agent integration push workaround (orphan snapshot / temp clone)
+.integration-push-tmp/
+.integration-archive.zip
+
+# Generated copies of repo brand/ (source: npm run brand:sync)
+server/status-public/mascot.png
+server/status-public/mascot-demo.png

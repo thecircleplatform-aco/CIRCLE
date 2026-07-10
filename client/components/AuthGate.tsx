@@ -18,6 +18,7 @@ type AuthPhase = 'login' | 'register' | 'forgotPassword' | 'legacy' | 'onboardin
 
 type Props = {
   onAuthenticated: () => void;
+  variant?: 'consumer' | 'admin';
 };
 
 function pushWeb(pathname: string) {
@@ -26,14 +27,15 @@ function pushWeb(pathname: string) {
   }
 }
 
-export default function AuthGate({ onAuthenticated }: Props) {
+export default function AuthGate({ onAuthenticated, variant = 'consumer' }: Props) {
+  const isAdminAuth = variant === 'admin';
   const onAuthenticatedRef = useRef(onAuthenticated);
   onAuthenticatedRef.current = onAuthenticated;
 
   const [phase, setPhase] = useState<AuthPhase>(() => {
     if (Platform.OS !== 'web' || typeof window === 'undefined') return 'login';
     const p = (window.location.pathname || '/').replace(/\/$/, '').toLowerCase();
-    if (p === '/signup' || p === '/register') return 'register';
+    if (!isAdminAuth && (p === '/signup' || p === '/register')) return 'register';
     if (p === '/forgot-password') return 'forgotPassword';
     if (p === '/reset-password') return 'forgotPassword';
     return 'login';
@@ -61,11 +63,11 @@ export default function AuthGate({ onAuthenticated }: Props) {
           gender: a.gender,
           country: a.country,
         });
-        if (a.requiresCompletion) {
+        if (a.requiresCompletion && !isAdminAuth) {
           setPhase('legacy');
           return;
         }
-        if (a.needsOnboarding) {
+        if (a.needsOnboarding && !isAdminAuth) {
           setPhase('onboarding');
           return;
         }
@@ -73,7 +75,7 @@ export default function AuthGate({ onAuthenticated }: Props) {
         onAuthenticatedRef.current();
         return;
       }
-      if (consumePendingNewAccountRegistration()) {
+      if (!isAdminAuth && consumePendingNewAccountRegistration()) {
         pushWeb('/signup');
         setPhase('register');
         return;
@@ -100,6 +102,7 @@ export default function AuthGate({ onAuthenticated }: Props) {
         return true;
       }
       if (phase === 'login') {
+        if (isAdminAuth) return true;
         pushWeb('/signup');
         setPhase('register');
         return true;
@@ -110,9 +113,9 @@ export default function AuthGate({ onAuthenticated }: Props) {
       return false;
     });
     return () => sub.remove();
-  }, [phase]);
+  }, [phase, isAdminAuth]);
 
-  if (phase === 'register') {
+  if (phase === 'register' && !isAdminAuth) {
     return (
       <MultiStepRegisterScreen
         onGoSignIn={() => {
@@ -166,7 +169,7 @@ export default function AuthGate({ onAuthenticated }: Props) {
     return (
       <ForgotPasswordScreen
         onBack={() => {
-          pushWeb('/login');
+          pushWeb(isAdminAuth ? '/admin' : '/login');
           setPhase('login');
         }}
         initialToken={initialToken}
@@ -174,25 +177,33 @@ export default function AuthGate({ onAuthenticated }: Props) {
     );
   }
 
+  if (phase === 'ready') {
+    return null;
+  }
+
+  const finishAuth = (auth: AuthSuccess) => {
+    if (!isAdminAuth && auth.requiresCompletion) {
+      setPhase('legacy');
+      return;
+    }
+    if (!isAdminAuth && auth.needsOnboarding) {
+      setPhase('onboarding');
+      return;
+    }
+    setPhase('ready');
+    pushWeb(isAdminAuth ? '/admin' : shellPathForTab('chats'));
+    onAuthenticatedRef.current();
+  };
+
   return (
     <LoginScreen
+      variant={isAdminAuth ? 'admin' : 'consumer'}
       onBack={() => {
+        if (isAdminAuth) return;
         pushWeb('/signup');
         setPhase('register');
       }}
-      onComplete={(auth: AuthSuccess) => {
-        if (auth.requiresCompletion) {
-          setPhase('legacy');
-          return;
-        }
-        if (auth.needsOnboarding) {
-          setPhase('onboarding');
-          return;
-        }
-        setPhase('ready');
-        pushWeb(shellPathForTab('chats'));
-        onAuthenticatedRef.current();
-      }}
+      onComplete={finishAuth}
       onForgotPassword={() => {
         pushWeb('/forgot-password');
         setPhase('forgotPassword');

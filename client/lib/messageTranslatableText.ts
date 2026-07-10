@@ -1,4 +1,5 @@
 import type { ChatListMessage } from './circleMessagesApi';
+import { mediaCaptionText } from './mediaMessageCaption';
 
 function isStickerishImage(m: ChatListMessage): boolean {
   if (m.kind === 'image' && 'sticker' in m && m.sticker === true) return true;
@@ -13,9 +14,14 @@ export function clipboardTextForCopy(m: ChatListMessage): string | null {
     return t && t.length > 0 ? t : 'This message was deleted';
   }
   if (m.kind === 'image' || m.kind === 'image_pending') {
+    const caption = mediaCaptionText(m);
+    if (caption) return caption;
     return isStickerishImage(m) ? 'Sticker' : 'Photo';
   }
-  if (m.kind === 'video' || m.kind === 'video_pending') return 'Video';
+  if (m.kind === 'video' || m.kind === 'video_pending') {
+    const caption = mediaCaptionText(m);
+    return caption || 'Video';
+  }
   return messagePlainTextForTranslate(m);
 }
 
@@ -26,8 +32,12 @@ export function messagePlainTextForTranslate(m: ChatListMessage): string | null 
     const t = 'text' in m && typeof m.text === 'string' ? m.text.trim() : '';
     return t.length > 0 ? t : null;
   }
-  if (m.kind === 'image' || m.kind === 'image_pending') return null;
+  if (m.kind === 'image' || m.kind === 'image_pending') {
+    return mediaCaptionText(m);
+  }
   if (m.kind === 'video' || m.kind === 'video_pending') {
+    const caption = mediaCaptionText(m);
+    if (caption) return caption;
     const meta = 'voiceTranscriptMeta' in m ? m.voiceTranscriptMeta : undefined;
     const t =
       meta?.enhancedTranscript?.trim() ||

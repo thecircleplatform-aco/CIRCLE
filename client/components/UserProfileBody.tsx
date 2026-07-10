@@ -90,6 +90,7 @@ import {
   type ProfileFollowUser,
   type PublicUserProfile,
 } from '../lib/circleSpacesApi';
+import { writeChatRouteMemoryCache } from '../lib/chatRouteStorage';
 import { circleApiBaseUrl } from '../lib/circleApiEnv';
 import {
   getAboutGamifyUi,
@@ -2263,7 +2264,8 @@ export function UserProfileBody({
     }
     setOpeningDm(true);
     try {
-      await openDmApi(sessionUserId, targetUserId);
+      const dm = await openDmApi(sessionUserId, targetUserId);
+      writeChatRouteMemoryCache(sessionUserId, 'dm', targetUserId, dm.chatId);
       onOpenDirectMessage(targetUserId);
       onAfterOpenDm?.();
     } catch (e) {

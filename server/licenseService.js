@@ -13,10 +13,11 @@ function sha256Hex(input) {
 const FEATURE_CATALOG = {
   'feat-voice-core': { title: 'Voice rooms (core)', priceLkr: 4500 },
   'feat-voice-hd': { title: 'HD voice tier', priceLkr: 2200 },
-  'feat-ai-eddie': { title: 'Eddie AI pack', priceLkr: 3800 },
+  'feat-ai-eddie': { title: 'Rivenn AI pack', priceLkr: 3800 },
   'feat-translate': { title: 'Live translation add-on', priceLkr: 2900 },
   'feat-moderation': { title: 'Moderation toolkit', priceLkr: 2400 },
   'feat-branding': { title: 'White-label branding', priceLkr: 5200 },
+  'feat-mart-unlimited': { title: 'Creator Studio Mart — unlimited listings', priceLkr: 3000 },
 };
 
 const PACKAGE_CATALOG = {
@@ -29,6 +30,11 @@ const PACKAGE_CATALOG = {
     title: 'Pro pack',
     featureIds: ['feat-voice-core', 'feat-voice-hd', 'feat-ai-eddie', 'feat-translate'],
     priceLkr: 11500,
+  },
+  'pkg-creator-studio': {
+    title: 'Creator Studio ($10/mo)',
+    featureIds: ['feat-mart-unlimited', 'feat-moderation', 'feat-branding'],
+    priceLkr: 3000,
   },
   'pkg-studio': {
     title: 'Studio pack',

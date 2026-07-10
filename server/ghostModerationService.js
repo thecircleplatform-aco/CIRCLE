@@ -3,6 +3,7 @@ const { one, q } = require('./db');
 const messageService = require('./messageService');
 const moderationService = require('./moderationService');
 const { detectProfanity } = require('./profanityFilter');
+const aiRouter = require('./aiRouter');
 const {
   langForUser,
   buildGhostModerationReplyText,
@@ -43,7 +44,7 @@ function isSkippableSender(senderId) {
 }
 
 function isSkippableCommandText(text) {
-  return /^\s*\/(?:ghost|ghist|eddie)\b/i.test(String(text || ''));
+  return /^\s*\/(?:ghost|ghist|eddie|rivenn)\b/i.test(String(text || ''));
 }
 
 /**
@@ -131,9 +132,101 @@ async function tryModerateMessage({ io, chatId, messageId, senderUserId }) {
   return { tombstone, ghostReply };
 }
 
+function imageUrlFromMessageRow(row) {
+  if (!row) return null;
+  if (typeof row.media_url === 'string' && row.media_url.trim()) return row.media_url.trim();
+  if (typeof row.thumbnail_url === 'string' && row.thumbnail_url.trim()) return row.thumbnail_url.trim();
+  try {
+    const payload = row.payload_json ? JSON.parse(String(row.payload_json)) : null;
+    const album = payload?.imageAlbum;
+    if (Array.isArray(album) && typeof album[0] === 'string' && album[0].trim()) {
+      return album[0].trim();
+    }
+  } catch {
+    /* ignore */
+  }
+  return null;
+}
+
+/**
+ * Scan image messages with local NSFW classifier; tombstone on high-confidence hits.
+ * @returns {Promise<{ tombstone: object, ghostReply: object } | null>}
+ */
+async function tryModerateImageMessage({ io, chatId, messageId, senderUserId }) {
+  if (!chatId || !messageId || !senderUserId) return null;
+  if (isSkippableSender(senderUserId)) return null;
+  if (!(await chatAllowsGhostAutoModeration(chatId))) return null;
+
+  const row = await one('SELECT * FROM messages WHERE id = ? AND chat_id = ? LIMIT 1', [
+    messageId,
+    chatId,
+  ]);
+  if (!row || row.deleted_at != null || row.type !== 'image') return null;
+
+  const imageUrl = imageUrlFromMessageRow(row);
+  if (!imageUrl) return null;
+
+  const scan = await aiRouter.scanImage({ imageUrl });
+  if (scan.action !== 'block') return null;
+
+  const viewerLang = await langForUser(senderUserId);
+
+  const tombstone = await messageService.moderateDeleteByGhost({
+    chatId,
+    messageId,
+    viewerUserId: senderUserId,
+    reason: 'image_nsfw',
+  });
+
+  if (io) {
+    io.to(`chat:${chatId}`).emit('message_deleted', { messageId, message: tombstone });
+    await messageService.emitReceiveMessageToChatSockets(io, chatId, messageId);
+  }
+
+  try {
+    await moderationService.createReport({
+      reporterUserId: GHOST_USER_ID,
+      targetType: 'message',
+      targetId: messageId,
+      reason: 'ghost_auto_image_nsfw',
+      reasonCode: 'image_nsfw',
+      details: `Auto-removed image in chat ${chatId}. NSFW score ${scan.nsfwScore}.`,
+    });
+  } catch {
+    /* best-effort audit */
+  }
+
+  await ensureGhostInChat(chatId);
+  const replyTo =
+    typeof row.reply_to_message_id === 'string' && row.reply_to_message_id.trim()
+      ? row.reply_to_message_id.trim()
+      : undefined;
+
+  const ghostReply = await messageService.createMessage({
+    chatId,
+    senderId: GHOST_USER_ID,
+    body: {
+      type: 'text',
+      text: buildGhostModerationReplyText(viewerLang, viewerLang),
+      clientUploadId: `ghost-img-mod-${crypto.randomUUID()}`,
+      ghostPublic: true,
+      ...(replyTo
+        ? { threadAnchorMessageId: replyTo, replyToMessageId: replyTo }
+        : {}),
+    },
+  });
+
+  if (io && ghostReply?.id) {
+    await messageService.emitReceiveMessageToChatSockets(io, chatId, ghostReply.id);
+  }
+
+  return { tombstone, ghostReply };
+}
+
 module.exports = {
   GHOST_USER_ID,
   tryModerateMessage,
+  tryModerateImageMessage,
   chatAllowsGhostAutoModeration,
   buildGhostModerationReplyText,
   ghostTombstoneText,

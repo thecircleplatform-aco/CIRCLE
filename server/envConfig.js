@@ -65,6 +65,10 @@ function loadServerEnv() {
     publicApiUrl: trim(process.env.PUBLIC_API_URL),
     publicHomepageConfigJson: trim(process.env.PUBLIC_HOMEPAGE_CONFIG_JSON),
     adminEmailAllowlist: trim(process.env.ADMIN_EMAIL_ALLOWLIST),
+    /** Dev only: any signed-in user is treated as admin + superadmin (never in production). */
+    adminDevMode:
+      !isProd &&
+      ['true', '1', 'yes'].includes(String(process.env.ADMIN_DEV_MODE || '').toLowerCase()),
     r2: {
       accountId: trim(process.env.R2_ACCOUNT_ID),
       accessKeyId: trim(process.env.R2_ACCESS_KEY_ID),
@@ -77,6 +81,14 @@ function loadServerEnv() {
       timeoutMs: intEnv('DEEPSEEK_TIMEOUT_MS', 20000),
       translateModel: trim(process.env.DEEPSEEK_TRANSLATE_MODEL) || 'deepseek-chat',
       companionModel: trim(process.env.DEEPSEEK_COMPANION_MODEL) || 'deepseek-chat',
+    },
+    circleAi: {
+      modelsUrl: trim(process.env.CIRCLE_AI_MODELS_URL),
+      timeoutMs: intEnv('CIRCLE_AI_TIMEOUT_MS', 120000),
+      enabled: String(process.env.CIRCLE_AI_ENABLED || 'true').toLowerCase() !== 'false',
+      /** When true, translation uses local NLLB (slow on weak CPUs). Default: DeepSeek for speed. */
+      translateUseLocal:
+        String(process.env.CIRCLE_AI_TRANSLATE_USE_LOCAL || '').toLowerCase() === 'true',
     },
     gemini: {
       apiKey: firstEnv('GEMINI_API_KEY', 'GOOGLE_API_KEY', 'GOOGLE_GEMINI_API_KEY'),
@@ -158,6 +170,16 @@ function assertServerEnv() {
   if (!e.deepseek.apiKey) {
     console.warn(
       '[env] DEEPSEEK_API_KEY (or DEEPSEEK_KEY) is not set — translation / companion / AI Support text routes need it.'
+    );
+  }
+
+  if (e.circleAi.enabled && !e.circleAi.modelsUrl) {
+    console.log(
+      '[env] CIRCLE_AI_MODELS_URL unset — testing mode: translation via DeepSeek; local models ready when you deploy circle-ai-models.'
+    );
+  } else if (e.circleAi.modelsUrl && !e.circleAi.translateUseLocal) {
+    console.log(
+      '[env] Sidecar configured; translation still uses DeepSeek until CIRCLE_AI_TRANSLATE_USE_LOCAL=true.'
     );
   }
 

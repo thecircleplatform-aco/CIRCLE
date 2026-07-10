@@ -1,24 +1,28 @@
 import React, { useMemo } from 'react';
-import { Alert, Platform, Pressable, Text, TextInput, View } from 'react-native';
-import { Copy, Search } from 'lucide-react-native';
-import * as Clipboard from 'expo-clipboard';
+import { Pressable, Text, TextInput, View } from 'react-native';
+import { PenLine, Search } from 'lucide-react-native';
 import type { AdminCmsBlogPost } from '../../../lib/adminApi';
-import { webStyles as styles } from '../../../screens/admin/web/adminWebSharedStyles';
+import { AdminWebCmsPageHeader, CmsPrimaryButton } from '../../../screens/admin/web/AdminWebCmsPageHeader';
+import { blogPostStatus, cmsStyles, fmtCmsDate } from '../../../screens/admin/web/adminWebCmsStyles';
 
 type Colors = {
   card: string;
+  cardSoft: string;
   text: string;
   muted: string;
   border: string;
-  infoBtn: string;
+  accent: string;
 };
+
+type StatusFilter = 'all' | 'published' | 'draft';
 
 type Props = {
   colors: Colors;
   webBlogPosts: AdminCmsBlogPost[];
   webBlogSearch: string;
   setWebBlogSearch: (v: string) => void;
-  webPostEditorUrl: string;
+  statusFilter: StatusFilter;
+  setStatusFilter: (v: StatusFilter) => void;
   onOpenNewPost: () => void;
   onOpenPost: (slug: string) => void;
   onSearchSubmit: () => void;
@@ -29,107 +33,151 @@ export default function AdminWebPostsListScreen({
   webBlogPosts,
   webBlogSearch,
   setWebBlogSearch,
-  webPostEditorUrl,
+  statusFilter,
+  setStatusFilter,
   onOpenNewPost,
   onOpenPost,
   onSearchSubmit,
 }: Props) {
   const filtered = useMemo(() => {
     const q = webBlogSearch.trim().toLowerCase();
-    if (!q) return webBlogPosts;
-    return webBlogPosts.filter(
-      (p) =>
-        String(p.title || '')
-          .toLowerCase()
-          .includes(q) ||
-        String(p.slug || '')
-          .toLowerCase()
-          .includes(q) ||
-        String(p.category || '')
-          .toLowerCase()
-          .includes(q)
-    );
-  }, [webBlogPosts, webBlogSearch]);
+    return webBlogPosts.filter((p) => {
+      const st = blogPostStatus(p);
+      if (statusFilter === 'draft' && st !== 'draft') return false;
+      if (statusFilter === 'published' && st !== 'published') return false;
+      if (!q) return true;
+      return (
+        String(p.title || '').toLowerCase().includes(q) ||
+        String(p.slug || '').toLowerCase().includes(q) ||
+        String(p.category || '').toLowerCase().includes(q)
+      );
+    });
+  }, [webBlogPosts, webBlogSearch, statusFilter]);
 
-  const copyPostEditorUrl = async () => {
-    const fallback =
-      Platform.OS === 'web' && typeof window !== 'undefined' ? `${window.location.origin}/admin/web/posts/new` : '';
-    const u = String(webPostEditorUrl || fallback).trim();
-    if (!u) {
-      Alert.alert('Copy', 'Open this app in a browser to copy the link.');
-      return;
-    }
-    try {
-      await Clipboard.setStringAsync(u);
-      Alert.alert('Copied', 'Post editor link copied to clipboard.');
-    } catch {
-      try {
-        if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-          await navigator.clipboard.writeText(u);
-          Alert.alert('Copied', 'Post editor link copied to clipboard.');
-        }
-      } catch {
-        Alert.alert('Copy failed', u);
-      }
-    }
-  };
+  const filters: { id: StatusFilter; label: string }[] = [
+    { id: 'all', label: 'All' },
+    { id: 'published', label: 'Published' },
+    { id: 'draft', label: 'Drafts' },
+  ];
 
   return (
-    <View style={styles.stack}>
-      <View style={[styles.quickActionBar, { backgroundColor: colors.card, borderColor: colors.border }]}>
-        <Text style={[styles.panelLabel, { color: colors.muted }]}>News & updates (for /blog on port 5173)</Text>
-        <View style={styles.searchRow}>
-          <Search size={14} color={colors.muted} />
+    <View style={cmsStyles.page}>
+      <AdminWebCmsPageHeader
+        colors={colors}
+        title="Blog posts"
+        subtitle="Posts appear on home.thecircleplatform.org/blog. Pin release notes or toggle App What's new for in-app updates."
+        actions={
+          <CmsPrimaryButton
+            colors={colors}
+            label="Compose"
+            onPress={onOpenNewPost}
+            icon={<PenLine size={14} color="#fff" />}
+          />
+        }
+      />
+
+      <View style={[cmsStyles.toolbar, { backgroundColor: colors.card, borderColor: colors.border }]}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flex: 1, minWidth: 200 }}>
+          <Search size={15} color={colors.muted} />
           <TextInput
-            placeholder="Search posts by title/slug/category..."
+            placeholder="Search title, slug, category…"
             placeholderTextColor={colors.muted}
             value={webBlogSearch}
             onChangeText={setWebBlogSearch}
             onSubmitEditing={() => onSearchSubmit()}
-            style={[styles.input, styles.searchInput, { color: colors.text, backgroundColor: colors.card, borderColor: colors.border }]}
+            style={{
+              flex: 1,
+              fontSize: 14,
+              color: colors.text,
+              paddingVertical: 6,
+            }}
           />
         </View>
-        <Text style={[styles.small, { color: colors.muted }]}>
-          The public site shows posts at /blog (dev: http://localhost:5173/blog). Turn on “App What’s new” on a post to
-          surface it in the Circle app (You → Help), or use a release-notes style category (e.g. release-notes, RN,
-          “release notes”) so it appears there automatically.
-        </Text>
-        <View style={[styles.inlineRow, { flexWrap: 'wrap', marginTop: 6, alignItems: 'center' }]}>
-          <Text style={[styles.small, { color: colors.text, flex: 1, minWidth: 200 }]}>
-            New post URL: <Text style={{ fontWeight: '600' }}>{webPostEditorUrl || '…'}</Text>
-          </Text>
-          <Pressable
-            onPress={() => void copyPostEditorUrl()}
-            style={[styles.smallAction, { backgroundColor: colors.infoBtn, flexDirection: 'row', alignItems: 'center', gap: 6 }]}
-          >
-            <Copy size={14} color="#fff" />
-            <Text style={styles.actionText}>Copy link</Text>
-          </Pressable>
-          <Pressable
-            onPress={onOpenNewPost}
-            style={[styles.smallAction, { backgroundColor: '#2563eb', flexDirection: 'row', alignItems: 'center', gap: 6 }]}
-          >
-            <Text style={styles.actionText}>Compose new post</Text>
-          </Pressable>
-        </View>
+        {filters.map((f) => {
+          const active = statusFilter === f.id;
+          return (
+            <Pressable
+              key={f.id}
+              onPress={() => setStatusFilter(f.id)}
+              style={[
+                cmsStyles.filterChip,
+                {
+                  borderColor: active ? colors.accent : colors.border,
+                  backgroundColor: active ? 'rgba(37,99,235,0.1)' : colors.cardSoft,
+                },
+              ]}
+            >
+              <Text style={[cmsStyles.filterChipText, { color: active ? colors.accent : colors.muted }]}>
+                {f.label}
+              </Text>
+            </Pressable>
+          );
+        })}
       </View>
 
-      {filtered.map((post) => (
-        <Pressable
-          key={post.slug}
-          onPress={() => onOpenPost(post.slug)}
-          style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}
-        >
-          <View style={styles.listRowTop}>
-            <Text style={[styles.sectionTitle, { color: colors.text }]}>{post.title || post.slug}</Text>
-            <Text style={[styles.small, { color: colors.muted }]}>/{post.slug}</Text>
-          </View>
-          <Text style={[styles.small, { color: colors.muted }]} numberOfLines={2}>
-            {post.excerpt || post.category || '—'}
+      {!filtered.length ? (
+        <View style={[cmsStyles.emptyState, { borderColor: colors.border, backgroundColor: colors.card }]}>
+          <Text style={[cmsStyles.emptyTitle, { color: colors.text }]}>No posts yet</Text>
+          <Text style={[cmsStyles.emptySubtitle, { color: colors.muted }]}>
+            Create your first post to publish on the public blog and optionally surface it in the app.
           </Text>
-          <Text style={[styles.small, { color: '#2563eb', marginTop: 8, fontWeight: '700' }]}>Tap to edit</Text>
-        </Pressable>
-      ))}
+          <CmsPrimaryButton colors={colors} label="Compose first post" onPress={onOpenNewPost} />
+        </View>
+      ) : (
+        <View style={[cmsStyles.tableShell, { borderColor: colors.border, backgroundColor: colors.card }]}>
+          <View style={[cmsStyles.tableHead, { borderBottomColor: colors.border, backgroundColor: colors.cardSoft }]}>
+            <Text style={[cmsStyles.tableHeadCell, cmsStyles.colTitle, { color: colors.muted }]}>Title</Text>
+            <Text style={[cmsStyles.tableHeadCell, cmsStyles.colCategory, { color: colors.muted }]}>Category</Text>
+            <Text style={[cmsStyles.tableHeadCell, cmsStyles.colStatus, { color: colors.muted }]}>Status</Text>
+            <Text style={[cmsStyles.tableHeadCell, cmsStyles.colDate, { color: colors.muted }]}>Updated</Text>
+          </View>
+          {filtered.map((post) => {
+            const st = blogPostStatus(post);
+            return (
+              <Pressable
+                key={post.slug}
+                onPress={() => onOpenPost(post.slug)}
+                style={[
+                  cmsStyles.tableRow,
+                  cmsStyles.tableRowPressable,
+                  { borderBottomColor: colors.border },
+                ]}
+              >
+                <View style={cmsStyles.colTitle}>
+                  <Text style={[cmsStyles.rowTitle, { color: colors.text }]} numberOfLines={1}>
+                    {post.title || post.slug}
+                  </Text>
+                  <Text style={[cmsStyles.rowMeta, { color: colors.muted }]} numberOfLines={1}>
+                    /{post.slug}
+                    {Number(post.featured || 0) === 1 ? ' · Featured' : ''}
+                    {Number(post.app_whats_new || 0) === 1 ? " · App" : ''}
+                  </Text>
+                </View>
+                <Text style={[cmsStyles.rowMeta, cmsStyles.colCategory, { color: colors.muted }]} numberOfLines={1}>
+                  {post.category || '—'}
+                </Text>
+                <View style={cmsStyles.colStatus}>
+                  <View
+                    style={[
+                      cmsStyles.statusPill,
+                      { backgroundColor: st === 'published' ? 'rgba(34,197,94,0.12)' : 'rgba(148,163,184,0.15)' },
+                    ]}
+                  >
+                    <Text
+                      style={[cmsStyles.statusPillText, { color: st === 'published' ? '#15803d' : colors.muted }]}
+                    >
+                      {st}
+                    </Text>
+                  </View>
+                </View>
+                <Text style={[cmsStyles.rowMeta, cmsStyles.colDate, { color: colors.muted }]}>
+                  {fmtCmsDate(post.updated_at || post.published_at)}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
+      )}
     </View>
   );
 }

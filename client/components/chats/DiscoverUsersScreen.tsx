@@ -41,6 +41,7 @@ import { useDiscoverUserRowActions } from '../../hooks/useDiscoverUserRowActions
 import { resolveCircleAvatarUrl } from '../../lib/circleAvatarUrl';
 import { pinExploreCirclesFirst } from '../../lib/circleVerified';
 import { CircleProfileModal } from '../CircleProfileModal';
+import { PublicCircleScreenCaptureAllow } from '../explore/PublicCircleScreenCaptureAllow';
 import { UserProfileModal } from '../UserProfileModal';
 import {
   discoverCirclesApi,
@@ -88,6 +89,12 @@ import { pickActiveMembersWithFallback } from '../explore/exploreActiveWithin24h
 import ExploreSegmentSwitcher from '../explore/ExploreSegmentSwitcher';
 import ExploreStickySearchReveal from '../explore/ExploreStickySearchReveal';
 import { circleInfoPreviewFromDiscover, prefetchCircleContext } from '../../lib/circleInfoPreview';
+import {
+  readExploreDiscoverCache,
+  hydrateExploreDiscoverCache,
+  warmExploreDiscoverCache,
+  writeExploreDiscoverCache,
+} from '../../lib/exploreDiscoverCache';
 import { motionEaseOut, motionMs } from '../../lib/appMotion';
 import { explorePageBackground } from '../profile/youPageColors';
 
@@ -209,48 +216,75 @@ export default function DiscoverUsersScreen({
   const loadUsers = useCallback(
     async (searchRaw: string) => {
       if (!userId) return;
-      setLoading(true);
-      setError(null);
+      const q = searchRaw.trim();
+      const showBlockingLoader = users.length === 0;
+      if (showBlockingLoader) {
+        setLoading(true);
+        setError(null);
+      }
       try {
-        const q = userFilters.apiQuery;
+        const apiQ = userFilters.apiQuery;
         const rows = await discoverUsersForDmApi(userId, {
           limit: 60,
-          search: searchRaw.trim(),
-          country: q.country,
-          gender: q.gender,
-          language: q.language,
+          search: q,
+          country: apiQ.country,
+          gender: apiQ.gender,
+          language: apiQ.language,
         });
         setUsers(rows);
+        if (!q) writeExploreDiscoverCache(userId, { users: rows });
       } catch (e) {
-        setError(e instanceof Error ? e.message : String(e));
+        if (showBlockingLoader) setError(e instanceof Error ? e.message : String(e));
       } finally {
-        setLoading(false);
+        if (showBlockingLoader) setLoading(false);
       }
     },
-    [userFilters.apiQuery, userId]
+    [userFilters.apiQuery, userId, users.length]
   );
 
   const loadCircles = useCallback(
     async (searchRaw: string) => {
       if (!userId) return;
-      setCirclesLoading(true);
+      const q = searchRaw.trim();
+      const hasCachedCircles = circles.length > 0 || circlesCatalog.length > 0;
+      const showBlockingLoader = !hasCachedCircles;
+      if (showBlockingLoader) setCirclesLoading(true);
       try {
         const rows = await discoverCirclesApi(userId, {
           limit: 100,
-          search: searchRaw.trim() || undefined,
+          search: q || undefined,
         });
         setCircles(rows);
-        if (!searchRaw.trim() && rows.length > 0) {
+        if (!q && rows.length > 0) {
           setCirclesCatalog(rows);
+          writeExploreDiscoverCache(userId, { circles: rows, circlesCatalog: rows });
+        } else if (!q) {
+          writeExploreDiscoverCache(userId, { circles: rows });
         }
       } catch {
-        setCircles([]);
+        if (showBlockingLoader) setCircles([]);
       } finally {
-        setCirclesLoading(false);
+        if (showBlockingLoader) setCirclesLoading(false);
       }
     },
-    [userId]
+    [circles.length, circlesCatalog.length, userId]
   );
+
+  useEffect(() => {
+    if (!userId) return;
+    void hydrateExploreDiscoverCache(userId).then(() => {
+      const cached = readExploreDiscoverCache(userId, { allowStale: true });
+      if (!cached) {
+        warmExploreDiscoverCache(userId);
+        return;
+      }
+      if (cached.users.length > 0) setUsers(cached.users);
+      if (cached.circles.length > 0) setCircles(cached.circles);
+      if (cached.circlesCatalog.length > 0) setCirclesCatalog(cached.circlesCatalog);
+      setLoading(false);
+      setCirclesLoading(false);
+    });
+  }, [userId]);
 
   /** Debounce search — only hits the active segment (avoids double API on every keystroke). */
   useEffect(() => {
@@ -880,7 +914,11 @@ export default function DiscoverUsersScreen({
     );
   };
 
-  const blockScreenCapture = !isTab || isTabActive;
+  const hasCirclesData = circles.length > 0 || circlesCatalog.length > 0;
+  const showPeopleLoading = segment === 'people' && loading && users.length === 0;
+  const showCirclesLoading = segment === 'circles' && circlesLoading && !hasCirclesData;
+
+  const blockScreenCapture = (!isTab || isTabActive) && !profileCircle;
 
   return (
     <View
@@ -1088,14 +1126,14 @@ export default function DiscoverUsersScreen({
 
       {EXPLORE_BINARY_ISOLATION !== 1 ? (
       <View style={[styles.listContent, { paddingHorizontal: listPadH }]}>
-        {segment === 'people' && loading ? (
+        {showPeopleLoading ? (
           <View style={styles.loadingWrap}>
             <ActivityIndicator size="small" color={theme.accent} />
             <Text style={[styles.loadingLabel, { color: theme.textMuted }]}>{t('discoverUsers.loading')}</Text>
         </View>
       ) : null}
 
-        {segment === 'circles' && circlesLoading ? (
+        {showCirclesLoading ? (
           <View style={styles.loadingWrap}>
             <ActivityIndicator size="small" color={theme.accent} />
             <Text style={[styles.loadingLabel, { color: theme.textMuted }]}>{t('explore.circles.loading')}</Text>
@@ -1114,7 +1152,7 @@ export default function DiscoverUsersScreen({
           </View>
         ) : null}
 
-        {segment === 'circles' && !circlesLoading && circles.length === 0 ? (
+        {segment === 'circles' && !showCirclesLoading && !hasCirclesData ? (
           <View style={[styles.emptyBox, { borderColor: theme.emptyBorder, backgroundColor: theme.emptyBg }]}>
             <Text style={[styles.emptyText, { color: theme.emptyText }]}>{t('explore.circles.empty')}</Text>
           </View>
@@ -1417,7 +1455,9 @@ export default function DiscoverUsersScreen({
       ) : null}
 
       {isTab ? (
-        <CircleProfileModal
+        <>
+          <PublicCircleScreenCaptureAllow active={Boolean(profileCircle)} />
+          <CircleProfileModal
           visible={Boolean(profileCircle)}
           circleSlug={
             profileCircle ? profileCircle.slug || profileCircle.circleId : null
@@ -1431,6 +1471,7 @@ export default function DiscoverUsersScreen({
             onOpenCircle?.(id);
           }}
         />
+        </>
       ) : null}
     </View>
   );

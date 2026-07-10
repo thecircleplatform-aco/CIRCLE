@@ -2,6 +2,15 @@
 
 Operator dashboards, web CMS controls, and circle-admin tooling live here.
 
+## Standalone web app
+
+Admin runs as a **separate Expo web entry** (not inside the main Circle app on :8005):
+
+- Entry: `client/AdminApp.js` via `EXPO_PUBLIC_ADMIN_APP=1`
+- Local URL: http://localhost:5175/admin
+- Start: `npm run dev:admin` (repo root) or `npm --prefix client run admin:web`
+- Dev superadmin: `ADMIN_DEV_MODE=true` in `server/.env` (any signed-in user)
+
 ## Layout
 
 - `screens/` — admin UI surfaces (web control tabs, registry panels, etc.)

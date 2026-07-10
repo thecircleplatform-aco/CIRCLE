@@ -180,14 +180,21 @@ async function handlePresignRequest(req, res) {
   let kind = 'voice';
   if (kindRaw === 'image') kind = 'image';
   else if (kindRaw === 'video') kind = 'video';
+  else if (kindRaw === 'file') kind = 'file';
 
   const ext = safeExt(
     req.body?.ext,
-    kind === 'image' ? 'jpg' : kind === 'video' ? 'mp4' : 'm4a'
+    kind === 'image' ? 'jpg' : kind === 'video' ? 'mp4' : kind === 'file' ? 'bin' : 'm4a'
   );
   const contentType = safeContentType(
     req.body?.contentType,
-    kind === 'image' ? 'image/jpeg' : kind === 'video' ? 'video/mp4' : 'application/octet-stream'
+    kind === 'image'
+      ? 'image/jpeg'
+      : kind === 'video'
+        ? 'video/mp4'
+        : kind === 'file'
+          ? 'application/octet-stream'
+          : 'application/octet-stream'
   );
 
   if (kind === 'voice') {
@@ -210,7 +217,9 @@ async function handlePresignRequest(req, res) {
       ? `chat/audio/${id}.${ext}`
       : kind === 'image'
         ? `chat/images/${id}.${ext}`
-        : `chat/videos/${id}.${ext}`;
+        : kind === 'file'
+          ? `chat/files/${id}.${ext}`
+          : `chat/videos/${id}.${ext}`;
 
   const command = new PutObjectCommand({
     Bucket: bucket,

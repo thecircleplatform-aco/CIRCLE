@@ -1,111 +1,127 @@
-import React, { useState, useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
+  Platform,
+  Pressable,
+  ScrollView,
   StyleSheet,
   Text,
   TextInput,
   View,
-  Pressable,
-  ScrollView,
 } from 'react-native';
-import { Mail, Lock, Eye, EyeOff } from 'lucide-react-native';
+import { Eye, EyeOff, Lock, Mail } from 'lucide-react-native';
+import { useAppUiLocale } from '../../../contexts/AppUiLocaleContext';
 import { useShellTheme } from '../../../contexts/ShellThemeContext';
+import { formatBirthdayDisplay } from '../../../lib/registerBirthday';
+import { RegisterAgreements, allAgreementsAccepted, type RegisterAgreementsState } from '../RegisterAgreements';
+import { RegisterStepCard } from '../RegisterStepCard';
 import { OptionCard } from '../OptionCard';
-import { AnimatedSvg } from '../AnimatedSvg';
 
 type Props = {
-  data: any;
-  onUpdate: (data: any) => void;
-  onNext: () => void;
-  onBack: () => void;
+  data: {
+    displayName?: string;
+    country?: string;
+    birthday?: string;
+    age?: number;
+    gender?: string;
+    city?: string;
+    bio?: string;
+    interests?: string[];
+    email?: string;
+    password?: string;
+    confirmPassword?: string;
+    agreements?: RegisterAgreementsState;
+  };
+  onUpdate: (data: Partial<Props['data']>) => void;
   busy: boolean;
-  canProceed: boolean;
-  onRegister: () => Promise<void>;
+};
+
+function passwordScore(password: string): number {
+  let score = 0;
+  if (password.length >= 8) score += 1;
+  if (/[a-z]/.test(password)) score += 1;
+  if (/[A-Z]/.test(password)) score += 1;
+  if (/\d/.test(password)) score += 1;
+  if (/[^A-Za-z0-9]/.test(password)) score += 1;
+  return score;
+}
+
+const emailOk = (s: string) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s.trim());
+
+const DEFAULT_AGREEMENTS: RegisterAgreementsState = {
+  agreedTerms: false,
+  agreedPrivacy: false,
+  agreedRules: false,
+  agreedGhostSecurity: false,
 };
 
 export function RegisterStep5Account({ data, onUpdate, busy }: Props) {
   const { theme } = useShellTheme();
+  const { t } = useAppUiLocale();
   const styles = makeStyles(theme);
-  const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
-  const [confirm, setConfirm] = useState('');
   const [showPw, setShowPw] = useState(false);
   const [showPw2, setShowPw2] = useState(false);
-  const emailOk = (s: string) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s.trim());
 
-  function passwordScore(password: string): number {
-    let score = 0;
-    if (password.length >= 8) score += 1;
-    if (/[a-z]/.test(password)) score += 1;
-    if (/[A-Z]/.test(password)) score += 1;
-    if (/\d/.test(password)) score += 1;
-    if (/[^A-Za-z0-9]/.test(password)) score += 1;
-    return score;
-  }
-
+  const password = data.password || '';
+  const confirm = data.confirmPassword || '';
+  const email = data.email || '';
+  const agreements = data.agreements ?? DEFAULT_AGREEMENTS;
   const pwScore = useMemo(() => passwordScore(password), [password]);
 
-  const handleEmailChange = (val: string) => {
-    setEmail(val);
-    const em = val.trim().toLowerCase();
-    if (emailOk(em)) onUpdate({ email: em });
-  };
-
-  const handlePasswordChange = (val: string) => {
-    setPassword(val);
-    onUpdate({ password: val });
-  };
-
-  const handleConfirmChange = (val: string) => {
-    setConfirm(val);
-    onUpdate({ confirmPassword: val });
-  };
+  const interestsLabel =
+    data.interests?.length ? data.interests.join(', ') : t('auth.register.account.noneSelected');
 
   return (
     <View style={styles.container}>
-      <View style={styles.card}>
+      <RegisterStepCard>
         <ScrollView style={styles.cardContent} showsVerticalScrollIndicator={false}>
           <View style={styles.summarySection}>
-            <Text style={styles.summaryTitle}>Review Your Information</Text>
+            <Text style={styles.summaryTitle}>{t('auth.register.account.review')}</Text>
             <View style={styles.summaryGrid}>
               <View style={styles.summaryItem}>
-                <Text style={styles.summaryLabel}>Name</Text>
+                <Text style={styles.summaryLabel}>{t('auth.displayName')}</Text>
                 <Text style={styles.summaryValue}>{data.displayName}</Text>
               </View>
               <View style={styles.summaryItem}>
-                <Text style={styles.summaryLabel}>Country</Text>
+                <Text style={styles.summaryLabel}>{t('auth.country')}</Text>
                 <Text style={styles.summaryValue}>{data.country}</Text>
               </View>
               <View style={styles.summaryItem}>
-                <Text style={styles.summaryLabel}>Native Language</Text>
-                <Text style={styles.summaryValue}>{data.nativeLanguage}</Text>
-              </View>
-              <View style={styles.summaryItem}>
-                <Text style={styles.summaryLabel}>Learning</Text>
-                <Text style={styles.summaryValue}>
-                  {data.learningLanguages?.map((l: any) => l.name).join(', ') || 'None selected'}
+                <Text style={styles.summaryLabel}>{t('auth.register.interests.whatInto')}</Text>
+                <Text style={styles.summaryValue} numberOfLines={2}>
+                  {interestsLabel}
                 </Text>
               </View>
               <View style={styles.summaryItem}>
-                <Text style={styles.summaryLabel}>City</Text>
-                <Text style={styles.summaryValue}>{data.city}</Text>
+                <Text style={styles.summaryLabel}>{t('auth.register.birthday')}</Text>
+                <Text style={styles.summaryValue}>
+                  {data.birthday ? formatBirthdayDisplay(data.birthday) : '—'}
+                </Text>
               </View>
+              {data.city ? (
+                <View style={styles.summaryItem}>
+                  <Text style={styles.summaryLabel}>{t('auth.register.about.cityOptional')}</Text>
+                  <Text style={styles.summaryValue}>{data.city}</Text>
+                </View>
+              ) : null}
             </View>
           </View>
 
           <View style={styles.field}>
             <OptionCard
-              title="Email Address"
-              description="We'll send account updates to this email"
-              icon={<Mail size={28} color={theme.textSecondary} />}
-              animationSlot={<AnimatedSvg type="email" size={80} />}
+              title={t('auth.register.account.emailTitle')}
+              description={t('auth.register.account.emailDesc')}
+              icon={<Mail size={Platform.OS === 'web' ? 20 : 24} color={theme.textSecondary} />}
             >
               <View style={styles.inputWrap}>
                 <TextInput
                   style={styles.input}
-                  placeholder="your@email.com"
+                  placeholder={t('auth.email.placeholder')}
                   placeholderTextColor={theme.placeholder}
                   value={email}
-                  onChangeText={handleEmailChange}
+                  onChangeText={(val) => {
+                    const em = val.trim().toLowerCase();
+                    onUpdate({ email: emailOk(em) ? em : val.trim().toLowerCase() });
+                  }}
                   keyboardType="email-address"
                   autoCapitalize="none"
                   autoCorrect={false}
@@ -117,25 +133,21 @@ export function RegisterStep5Account({ data, onUpdate, busy }: Props) {
 
           <View style={styles.field}>
             <OptionCard
-              title="Password"
-              description="Create a strong password for your account"
-              icon={<Lock size={28} color={theme.textSecondary} />}
-              animationSlot={<AnimatedSvg type="password" size={80} />}
+              title={t('auth.register.account.passwordTitle')}
+              description={t('auth.register.account.passwordDesc')}
+              icon={<Lock size={Platform.OS === 'web' ? 20 : 24} color={theme.textSecondary} />}
             >
               <View style={styles.inputWrap}>
                 <TextInput
                   style={[styles.input, styles.inputWithToggle]}
-                  placeholder="Create a strong password"
+                  placeholder={t('auth.register.account.passwordPlaceholder')}
                   placeholderTextColor={theme.placeholder}
                   value={password}
-                  onChangeText={handlePasswordChange}
+                  onChangeText={(val) => onUpdate({ password: val })}
                   secureTextEntry={!showPw}
                   editable={!busy}
                 />
-                <Pressable
-                  style={styles.eyeBtn}
-                  onPress={() => setShowPw((v) => !v)}
-                >
+                <Pressable style={styles.eyeBtn} onPress={() => setShowPw((v) => !v)}>
                   {showPw ? (
                     <EyeOff size={20} color={theme.textMuted} />
                   ) : (
@@ -147,38 +159,31 @@ export function RegisterStep5Account({ data, onUpdate, busy }: Props) {
                 {[1, 2, 3, 4, 5].map((n) => (
                   <View
                     key={n}
-                    style={[
-                      styles.passwordMeterBar,
-                      n <= pwScore ? styles.passwordMeterBarOn : null,
-                    ]}
+                    style={[styles.passwordMeterBar, n <= pwScore ? styles.passwordMeterBarOn : null]}
                   />
                 ))}
               </View>
-              <Text style={styles.hint}>Use 8+ characters with upper, lower, number, and symbol</Text>
+              <Text style={styles.hint}>{t('auth.password.hintStrong')}</Text>
             </OptionCard>
           </View>
 
           <View style={styles.field}>
             <OptionCard
-              title="Confirm Password"
-              description="Re-enter your password to confirm"
-              icon={<Lock size={28} color={theme.textSecondary} />}
-              animationSlot={<AnimatedSvg type="password" size={80} />}
+              title={t('auth.register.account.confirmTitle')}
+              description={t('auth.register.account.confirmDesc')}
+              icon={<Lock size={Platform.OS === 'web' ? 20 : 24} color={theme.textSecondary} />}
             >
               <View style={styles.inputWrap}>
                 <TextInput
                   style={[styles.input, styles.inputWithToggle]}
-                  placeholder="Confirm your password"
+                  placeholder={t('auth.register.account.confirmPlaceholder')}
                   placeholderTextColor={theme.placeholder}
                   value={confirm}
-                  onChangeText={handleConfirmChange}
+                  onChangeText={(val) => onUpdate({ confirmPassword: val })}
                   secureTextEntry={!showPw2}
                   editable={!busy}
                 />
-                <Pressable
-                  style={styles.eyeBtn}
-                  onPress={() => setShowPw2((v) => !v)}
-                >
+                <Pressable style={styles.eyeBtn} onPress={() => setShowPw2((v) => !v)}>
                   {showPw2 ? (
                     <EyeOff size={20} color={theme.textMuted} />
                   ) : (
@@ -186,63 +191,55 @@ export function RegisterStep5Account({ data, onUpdate, busy }: Props) {
                   )}
                 </Pressable>
               </View>
+              {confirm && confirm !== password ? (
+                <Text style={styles.mismatch}>{t('auth.register.account.passwordMismatch')}</Text>
+              ) : null}
             </OptionCard>
           </View>
 
-          <View style={styles.termsSection}>
-            <Text style={styles.termsText}>
-              By creating an account, you agree to our Terms of Service and Privacy Policy
-            </Text>
-          </View>
+          <RegisterAgreements
+            value={agreements}
+            onChange={(next) => onUpdate({ agreements: next })}
+            disabled={busy}
+          />
+          {!allAgreementsAccepted(agreements) ? (
+            <Text style={styles.agreementHint}>{t('auth.register.account.acceptAll')}</Text>
+          ) : null}
         </ScrollView>
-      </View>
+      </RegisterStepCard>
     </View>
   );
 }
 
-function makeStyles(theme: any) {
+function makeStyles(theme: ReturnType<typeof useShellTheme>['theme']) {
   return StyleSheet.create({
-    container: {
-      flex: 1,
-      width: '100%',
-    },
-    card: {
-      flex: 1,
-      width: '100%',
-      backgroundColor: theme.surface,
-      borderRadius: 12,
-      borderWidth: 1,
-      borderColor: theme.border,
-      overflow: 'hidden',
-    },
+    container: { flex: 1, width: '100%' },
     cardContent: {
       flex: 1,
-      paddingHorizontal: 20,
-      paddingTop: 22,
-      paddingBottom: 16,
+      paddingHorizontal: Platform.OS === 'web' ? 16 : 20,
+      paddingTop: Platform.OS === 'web' ? 16 : 22,
+      paddingBottom: 28,
     },
     summarySection: {
-      marginBottom: 24,
+      marginBottom: 16,
       backgroundColor: theme.inputBg,
       borderRadius: 8,
-      padding: 16,
+      padding: 12,
     },
     summaryTitle: {
-      fontSize: 14,
+      fontSize: 12,
       fontWeight: '700',
       color: theme.textSecondary,
-      marginBottom: 12,
+      marginBottom: 10,
       textTransform: 'uppercase',
       letterSpacing: 0.5,
     },
     summaryGrid: {
       flexDirection: 'row',
       flexWrap: 'wrap',
-      gap: 12,
+      gap: 10,
     },
-    summaryItem: {
-      width: '48%',
-    },
+    summaryItem: { width: '48%' },
     summaryLabel: {
       fontSize: 11,
       color: theme.textMuted,
@@ -255,9 +252,7 @@ function makeStyles(theme: any) {
       color: theme.text,
       fontWeight: '600',
     },
-    field: {
-      marginBottom: 16,
-    },
+    field: { marginBottom: Platform.OS === 'web' ? 10 : 16 },
     inputWrap: {
       flexDirection: 'row',
       alignItems: 'center',
@@ -267,52 +262,48 @@ function makeStyles(theme: any) {
       borderColor: theme.inputBorder,
       paddingHorizontal: 12,
       paddingVertical: 8,
-      marginBottom: 12,
+      marginBottom: 8,
     },
     input: {
       flex: 1,
       paddingVertical: 8,
-      fontSize: 16,
+      fontSize: Platform.OS === 'web' ? 15 : 16,
       color: theme.text,
       fontWeight: '500',
     },
-    inputWithToggle: {
-      paddingRight: 44,
-    },
-    eyeBtn: {
-      position: 'absolute',
-      right: 10,
-      padding: 8,
-    },
-
+    inputWithToggle: { paddingRight: 44 },
+    eyeBtn: { position: 'absolute', right: 10, padding: 8 },
     hint: {
-      marginTop: 8,
+      marginTop: 4,
       fontSize: 12,
       color: theme.textMuted,
       fontWeight: '500',
     },
+    mismatch: {
+      fontSize: 12,
+      color: theme.danger ?? '#dc2626',
+      fontWeight: '600',
+      marginTop: 4,
+    },
     passwordMeterRow: {
-      marginTop: 8,
+      marginTop: 6,
       flexDirection: 'row',
       gap: 6,
     },
     passwordMeterBar: {
       flex: 1,
-      height: 6,
+      height: 5,
       borderRadius: 999,
       backgroundColor: theme.border,
     },
     passwordMeterBarOn: {
-      backgroundColor: theme.accent || '#007AFF',
+      backgroundColor: theme.accent,
     },
-    termsSection: {
-      marginVertical: 20,
-    },
-    termsText: {
+    agreementHint: {
       fontSize: 12,
-      color: theme.textSecondary,
+      color: theme.textMuted,
       textAlign: 'center',
-      lineHeight: 18,
+      marginBottom: 8,
       fontWeight: '500',
     },
   });

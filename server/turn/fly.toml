@@ -1,0 +1,63 @@
+# Coturn TURN relay for Circle DM WebRTC — deploy separately from the API.
+#   cd server/turn && fly apps create circle-turn-yourname && fly deploy
+# Then on the API app:
+#   fly secrets set WEBRTC_TURN_URL="turn:circle-turn-yourname.fly.dev:3478" \
+#     WEBRTC_TURN_USERNAME="circle" WEBRTC_TURN_CREDENTIAL="same-as-TURN_SECRET"
+app = "circle-turn"
+primary_region = "sin"
+
+[build]
+  dockerfile = "Dockerfile"
+
+[[services]]
+  protocol = "udp"
+  internal_port = 3478
+
+  [[services.ports]]
+    port = 3478
+
+[[services]]
+  protocol = "tcp"
+  internal_port = 3478
+
+  [[services.ports]]
+    port = 3478
+
+# Relay media ports (must match min-port/max-port in turnserver.conf)
+[[services]]
+  protocol = "udp"
+  internal_port = 50000
+
+  [[services.ports]]
+    port = 50000
+
+[[services]]
+  protocol = "udp"
+  internal_port = 50001
+
+  [[services.ports]]
+    port = 50001
+
+[[services]]
+  protocol = "udp"
+  internal_port = 50002
+
+  [[services.ports]]
+    port = 50002
+
+[[services]]
+  protocol = "udp"
+  internal_port = 50003
+
+  [[services.ports]]
+    port = 50003
+
+[[services]]
+  protocol = "udp"
+  internal_port = 50004
+
+  [[services.ports]]
+    port = 50004
+
+[env]
+  TURN_SECRET = "change-me-before-deploy"

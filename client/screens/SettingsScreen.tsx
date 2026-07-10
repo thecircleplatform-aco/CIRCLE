@@ -422,7 +422,7 @@ export default function SettingsScreen({
   }
 
   if (faqOpen) {
-    return <FaqScreen theme={theme} onBack={() => setFaqOpen(false)} />;
+    return <FaqScreen onBack={() => setFaqOpen(false)} />;
   }
 
   if (circleGuideOpen) {

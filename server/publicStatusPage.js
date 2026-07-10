@@ -28,7 +28,11 @@ function safeHttpUrl(raw) {
 function resolveStatusMascot() {
   const envUrl = safeHttpUrl(process.env.CIRCLE_STATUS_MASCOT_URL);
   if (envUrl) return { url: envUrl, isDemo: false };
-  const dir = path.join(__dirname, 'status-public');
+  const brandDir = path.join(__dirname, '..', 'brand');
+  const dir = fs.existsSync(path.join(brandDir, 'mascot.png')) ||
+    fs.existsSync(path.join(brandDir, 'mascot-demo.png'))
+    ? brandDir
+    : path.join(__dirname, 'status-public');
   const bases = ['mascot', 'mascot-demo'];
   for (const base of bases) {
     for (const ext of ['png', 'webp', 'svg', 'gif', 'jpg', 'jpeg']) {
@@ -74,7 +78,7 @@ function buildMascotBlock(mascotUrl, isDemo = false) {
       ? '<span class="mascot-demo-badge">Demo</span>'
       : '';
     const demoCaption = isDemo
-      ? '<p class="mascot-demo-caption">Replace with <code>server/status-public/mascot.png</code></p>'
+      ? '<p class="mascot-demo-caption">Replace with <code>brand/mascot.png</code> at repo root</p>'
       : '';
     return `<div class="mascot-slot mascot-slot-filled${isDemo ? ' mascot-slot-demo' : ''}">
       <div class="mascot-glow" aria-hidden="true"></div>
@@ -102,7 +106,7 @@ function buildMascotBlock(mascotUrl, isDemo = false) {
           </defs>
         </svg>
         <p class="mascot-hint">Your mascot goes here</p>
-        <p class="mascot-path"><code>server/status-public/mascot.png</code></p>
+        <p class="mascot-path"><code>brand/mascot.png</code></p>
       </div>
     </div>`;
 }

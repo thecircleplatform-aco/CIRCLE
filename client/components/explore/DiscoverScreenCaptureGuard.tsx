@@ -5,8 +5,8 @@ import { Platform } from 'react-native';
 const CAPTURE_KEY = 'circleDiscoverPeople';
 
 /**
- * Blocks screenshots and screen recording on iOS 13+ and Android (FLAG_SECURE) while active.
- * No-op on web. @see https://docs.expo.dev/versions/latest/sdk/screen-capture/
+ * Blocks screenshots on Explore browse (People + Circles lists).
+ * Public circle detail pages opt out via {@link PublicCircleScreenCaptureAllow}.
  */
 export function DiscoverScreenCaptureGuard({ active = true }: { active?: boolean }) {
   useEffect(() => {

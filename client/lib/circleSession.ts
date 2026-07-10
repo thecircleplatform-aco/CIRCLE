@@ -2,7 +2,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Crypto from 'expo-crypto';
 import { Platform } from 'react-native';
 
-import { circleApiBaseUrl } from './circleApiEnv';
+import { circleApiBaseUrl, localCircleApiFallbackCandidates } from './circleApiEnv';
 
 const STORAGE_USER = 'circle_user_id_v1';
 const STORAGE_NAME = 'circle_display_name_v1';
@@ -18,6 +18,7 @@ const STORAGE_AVATAR_URL = 'circle_avatar_url_v1';
 const STORAGE_PROFILE_BANNER_URL = 'circle_profile_banner_url_v1';
 const STORAGE_GENDER = 'circle_gender_v1';
 const STORAGE_COUNTRY = 'circle_country_v1';
+const STORAGE_API_BASE = 'circle_api_base_v1';
 
 /** In-memory token for API modules that call `sessionHeaders(userId)` without passing the token each time. */
 let memoryAccessToken: string | null = null;
@@ -156,6 +157,11 @@ export async function saveAuthBundle(s: {
     [STORAGE_COUNTRY, s.country?.trim() ? s.country.trim().slice(0, 96) : ''],
   ]);
   memoryAccessToken = s.accessToken;
+  try {
+    await AsyncStorage.setItem(STORAGE_API_BASE, circleApiBaseUrl());
+  } catch {
+    /* ignore */
+  }
   try {
     const { upsertSavedAccount } = await import('./circleMultiAccount');
     await upsertSavedAccount({
@@ -327,8 +333,10 @@ const AUTH_STORAGE_KEYS = [
   STORAGE_REQUIRES_COMPLETION,
   STORAGE_NEEDS_ONBOARDING,
   STORAGE_AVATAR_URL,
+  STORAGE_PROFILE_BANNER_URL,
   STORAGE_GENDER,
   STORAGE_COUNTRY,
+  STORAGE_API_BASE,
 ] as const;
 
 /** Web: clear localStorage synchronously so AuthGate cannot read stale tokens on the next paint. */
@@ -349,25 +357,135 @@ export async function clearAuthBundle() {
   await AsyncStorage.multiRemove([...AUTH_STORAGE_KEYS]);
 }
 
-export async function ensureSession(displayName?: string): Promise<CircleSession> {
-  const stored = await loadStoredAuth();
-  if (stored.accessToken && stored.userId && stored.chatId) {
-    const name =
-      (displayName ?? stored.displayName ?? 'Circle user').trim().slice(0, 64) || 'Circle user';
+/** Clear local session keys and notify app shell — use for explicit sign-out. */
+export async function signOutCircleLocal(userId?: string | null): Promise<void> {
+  memoryAccessToken = null;
+  clearAuthStorageSyncWeb();
+  const { setAuthSession } = await import('../hooks/useAuthStore');
+  setAuthSession(null);
+  try {
+    const { removeSavedAccount } = await import('./circleMultiAccount');
+    await removeSavedAccount(userId);
+  } catch {
+    /* multi-account index is best-effort */
+  }
+  await AsyncStorage.multiRemove([...AUTH_STORAGE_KEYS]);
+  for (const l of Array.from(authInvalidListeners)) {
+    try {
+      l();
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
+function isAuthApiErrorMessage(msg: string): boolean {
+  const m = msg.toLowerCase();
+  return /invalid_token|unauthorized|bad_refresh|session_expired|sign.in again|http 401\b/.test(m);
+}
+
+/** When API host changes (local dev → Fly), drop stale JWTs so legacy user id can authenticate. */
+async function reconcileSessionApiBase(): Promise<void> {
+  const current = circleApiBaseUrl();
+  let stored: string | null = null;
+  try {
+    stored = await AsyncStorage.getItem(STORAGE_API_BASE);
+  } catch {
+    stored = null;
+  }
+  if (!stored || stored === current) {
+    try {
+      await AsyncStorage.setItem(STORAGE_API_BASE, current);
+    } catch {
+      /* ignore */
+    }
+    return;
+  }
+  memoryAccessToken = null;
+  try {
+    await AsyncStorage.multiRemove([STORAGE_ACCESS, STORAGE_REFRESH]);
+  } catch {
+    /* ignore */
+  }
+  try {
+    await AsyncStorage.setItem(STORAGE_API_BASE, current);
+  } catch {
+    /* ignore */
+  }
+}
+
+/**
+ * Prepare auth for chat API calls: ensure user row exists, refresh JWT if needed.
+ */
+export async function prepareChatApiSession(displayName?: string): Promise<CircleSession> {
+  await reconcileSessionApiBase();
+  const s = await ensureSession(displayName);
+  setMemoryAccessToken(s.accessToken ?? null);
+  await refreshAccessTokenIfStale();
+  const fresh = await loadStoredAuth();
+  if (fresh.userId && fresh.chatId) {
     return {
-      userId: stored.userId,
+      userId: fresh.userId,
+      displayName: (fresh.displayName ?? s.displayName ?? 'Circle user').trim().slice(0, 64) || 'Circle user',
+      chatId: fresh.chatId,
+      accessToken: fresh.accessToken,
+      refreshToken: fresh.refreshToken,
+      circleId: fresh.circleId,
+      email: fresh.email,
+      isVerified: fresh.isVerified,
+      requiresCompletion: fresh.requiresCompletion,
+      needsOnboarding: fresh.needsOnboarding,
+      avatarUrl: fresh.avatarUrl,
+      gender: fresh.gender,
+      country: fresh.country,
+    };
+  }
+  return s;
+}
+
+/** Retry once after refreshing tokens when the API rejects auth. */
+export async function withChatApiAuthRetry<T>(fn: () => Promise<T>): Promise<T> {
+  try {
+    return await fn();
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    if (!isAuthApiErrorMessage(msg)) throw e;
+    const ok = await refreshAccessTokenForced();
+    if (!ok) {
+      await clearAuthBundle();
+      throw new Error('session_expired');
+    }
+    return await fn();
+  }
+}
+
+export async function ensureSession(displayName?: string): Promise<CircleSession> {
+  await reconcileSessionApiBase();
+  const stored = await loadStoredAuth();
+  if (stored.userId && stored.chatId) {
+    memoryAccessToken = stored.accessToken;
+    if (stored.refreshToken) {
+      await refreshAccessTokenIfStale();
+    }
+    const fresh = await loadStoredAuth();
+    memoryAccessToken = fresh.accessToken;
+    const name =
+      (displayName ?? fresh.displayName ?? stored.displayName ?? 'Circle user').trim().slice(0, 64) ||
+      'Circle user';
+    return {
+      userId: fresh.userId!,
       displayName: name,
-      chatId: stored.chatId,
-      accessToken: stored.accessToken,
-      refreshToken: stored.refreshToken,
-      circleId: stored.circleId,
-      email: stored.email,
-      isVerified: stored.isVerified,
-      requiresCompletion: stored.requiresCompletion,
-      needsOnboarding: stored.needsOnboarding,
-      avatarUrl: stored.avatarUrl,
-      gender: stored.gender,
-      country: stored.country,
+      chatId: fresh.chatId!,
+      accessToken: fresh.accessToken,
+      refreshToken: fresh.refreshToken,
+      circleId: fresh.circleId,
+      email: fresh.email,
+      isVerified: fresh.isVerified,
+      requiresCompletion: fresh.requiresCompletion,
+      needsOnboarding: fresh.needsOnboarding,
+      avatarUrl: fresh.avatarUrl,
+      gender: fresh.gender,
+      country: fresh.country,
     };
   }
 
@@ -379,26 +497,66 @@ export async function ensureSession(displayName?: string): Promise<CircleSession
   const name = (displayName ?? storedName ?? 'Circle user').trim().slice(0, 64) || 'Circle user';
   await AsyncStorage.setItem(STORAGE_NAME, name);
 
-  const api = circleApiBaseUrl();
-  const res = await fetch(`${api}/api/session`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ userId, displayName: name }),
-  });
-  if (!res.ok) {
-    const t = await res.text();
-    throw new Error(t || `session HTTP ${res.status}`);
-  }
-  const data = (await res.json()) as {
+  const primary = circleApiBaseUrl().replace(/\/+$/, '');
+  const bases = [primary, ...localCircleApiFallbackCandidates(primary)];
+  const seen = new Set<string>();
+  let lastErr: Error | null = null;
+  let data: {
     ok?: boolean;
     userId?: string;
     displayName?: string;
     chatId?: string;
-  };
-  if (!data.userId || !data.chatId) {
-    throw new Error('Bad session response');
+  } | null = null;
+  let sessionApiBase = primary;
+
+  for (const base of bases) {
+    const normalized = base.replace(/\/+$/, '');
+    if (seen.has(normalized)) continue;
+    seen.add(normalized);
+    try {
+      const res = await fetch(`${normalized}/api/session`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ userId, displayName: name }),
+      });
+      if (!res.ok) {
+        const t = await res.text();
+        lastErr = new Error(t || `session HTTP ${res.status}`);
+        continue;
+      }
+      const parsed = (await res.json()) as {
+        ok?: boolean;
+        userId?: string;
+        displayName?: string;
+        chatId?: string;
+      };
+      if (!parsed.userId || !parsed.chatId) {
+        lastErr = new Error('Bad session response');
+        continue;
+      }
+      data = parsed;
+      sessionApiBase = normalized;
+      break;
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      if (/failed to fetch|network request failed|load failed|networkerror/i.test(msg)) {
+        lastErr = new Error('network_unreachable');
+      } else {
+        lastErr = e instanceof Error ? e : new Error(msg);
+      }
+    }
   }
+
+  if (!data?.userId || !data.chatId) {
+    throw lastErr || new Error('network_unreachable');
+  }
+
   await AsyncStorage.setItem(STORAGE_CHAT, data.chatId);
+  try {
+    await AsyncStorage.setItem(STORAGE_API_BASE, sessionApiBase);
+  } catch {
+    /* ignore */
+  }
   memoryAccessToken = null;
   await AsyncStorage.removeItem(STORAGE_ACCESS);
   await AsyncStorage.removeItem(STORAGE_REFRESH);
@@ -446,8 +604,13 @@ export function sessionHeaders(userId: string): Record<string, string> {
     'Content-Type': 'application/json',
     'X-Circle-User-Id': userId,
   };
-  if (memoryAccessToken) {
-    h.Authorization = `Bearer ${memoryAccessToken}`;
+  const token = memoryAccessToken;
+  if (token) {
+    const expMs = accessTokenExpiresAtMs(token);
+    const usable = expMs == null || expMs > Date.now();
+    if (usable) {
+      h.Authorization = `Bearer ${token}`;
+    }
   }
   return h;
 }

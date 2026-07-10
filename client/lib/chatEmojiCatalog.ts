@@ -1,15 +1,22 @@
 import raw from './chatEmojiCatalog.json';
 
-export type ChatEmojiEntry = { readonly ch: string; readonly k: string };
+export type ChatEmojiEntry = { readonly ch: string; readonly k: string; readonly g: string };
 
-type JsonRow = [string, string];
+type JsonRow = [string, string, string];
 
 const rows = raw as JsonRow[];
 
-export const CHAT_EMOJI_CATALOG: readonly ChatEmojiEntry[] = rows.map(([ch, k]) => ({
-  ch,
-  k,
-}));
+/** Dedupe by emoji grapheme — the source JSON can repeat a glyph across groups. */
+export const CHAT_EMOJI_CATALOG: readonly ChatEmojiEntry[] = (() => {
+  const seen = new Set<string>();
+  const out: ChatEmojiEntry[] = [];
+  for (const [ch, k, g] of rows) {
+    if (!ch || seen.has(ch)) continue;
+    seen.add(ch);
+    out.push({ ch, k, g });
+  }
+  return out;
+})();
 
 /** Keyword search: space-separated tokens are ANDed; matches emoji keywords (English). */
 export function filterChatEmojis(

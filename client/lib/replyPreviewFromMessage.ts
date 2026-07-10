@@ -1,5 +1,7 @@
 import { parseAgentChartPayload } from './agentMessagePayload';
+import { EDDIE_AGENT_DISPLAY_NAME } from './eddieBrand';
 import type { ChatListMessage } from './circleMessagesApi';
+import { mediaCaptionText } from './mediaMessageCaption';
 import type { MessageReplyTo, ReplyMessageKind, ReplyTarget } from './replyTypes';
 
 const GHOST_AGENT_ID = 'ghost-agent';
@@ -25,13 +27,14 @@ function senderLabel(msg: ChatListMessage, currentUserId: string | null): string
     return 'Support';
   }
   if (sid === GHOST_AGENT_ID) return 'Ghost';
-  if (sid === EDDIE_AGENT_ID) return 'Eddie';
+  if (sid === EDDIE_AGENT_ID) return EDDIE_AGENT_DISPLAY_NAME;
   const dn =
     'senderDisplayName' in msg &&
     typeof (msg as { senderDisplayName?: string }).senderDisplayName === 'string'
       ? String((msg as { senderDisplayName?: string }).senderDisplayName).trim()
       : '';
   if (dn.length > 0) {
+    if (/^eddie$/i.test(dn)) return EDDIE_AGENT_DISPLAY_NAME;
     return dn.length > 24 ? `${dn.slice(0, 23)}…` : dn;
   }
   if (typeof sid === 'string' && sid.length > 0) {
@@ -75,10 +78,11 @@ function serverSenderDisplay(msg: ChatListMessage): string | undefined {
 export function replyAuthorLabel(reply: MessageReplyTo, currentUserId: string | null): string {
   if (reply.senderId && currentUserId && reply.senderId === currentUserId) return 'You';
   if (reply.senderId === GHOST_AGENT_ID) return 'Ghost';
-  if (reply.senderId === EDDIE_AGENT_ID) return 'Eddie';
+  if (reply.senderId === EDDIE_AGENT_ID) return EDDIE_AGENT_DISPLAY_NAME;
   const dn =
     typeof reply.senderDisplayName === 'string' ? reply.senderDisplayName.trim() : '';
   if (dn.length > 0) {
+    if (/^eddie$/i.test(dn)) return EDDIE_AGENT_DISPLAY_NAME;
     return dn.length > 24 ? `${dn.slice(0, 23)}…` : dn;
   }
   if (typeof reply.senderId === 'string' && reply.senderId.length > 0) {
@@ -134,13 +138,14 @@ export function buildReplyTargetFromMessage(
   }
   if (msg.kind === 'image') {
     const thumb = msg.thumbnailUrl || msg.mediaUrl;
+    const caption = mediaCaptionText(msg);
     return {
       messageId,
       senderName,
       senderId,
       ...nameFields,
       kind: 'image',
-      previewText: 'Photo',
+      previewText: caption || 'Photo',
       previewImageUri: thumb,
     };
   }
@@ -160,13 +165,14 @@ export function buildReplyTargetFromMessage(
   }
   if (msg.kind === 'video') {
     const label = formatVoiceDuration(msg.durationMs ?? 0);
+    const caption = mediaCaptionText(msg);
     return {
       messageId,
       senderName,
       senderId,
       ...nameFields,
       kind: 'video',
-      previewText: 'Video',
+      previewText: caption || 'Video',
       previewImageUri: msg.mediaUrl,
       videoDurationLabel: label !== '0:00' ? label : undefined,
     };

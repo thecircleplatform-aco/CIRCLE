@@ -1,0 +1,9 @@
+build/
+out/
+release/
+installer/staging/
+resources/web/
+resources/icon.ico
+packages/
+.vs/
+*.user

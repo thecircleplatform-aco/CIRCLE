@@ -1,3 +1,4 @@
+export { default as DropComposerScreen } from '../../../components/drops/DropComposerScreen';
 export { default as QuickDropComposer } from '../../../components/drops/QuickDropComposer';
 export { default as AdvancedDropEditor } from '../../../components/drops/AdvancedDropEditor';
 export { default as DropCard } from '../../../components/drops/DropCard';

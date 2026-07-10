@@ -1,5 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { appUiLangLabel, type AppUiLang } from '../lib/appUiLang';
+import { applyAutoAppUiLangIfNeeded } from '../lib/appUiLocaleAuto';
 import { inferAppUiLangFromDevice, loadStoredAppUiLang, saveStoredAppUiLang } from '../lib/appUiLocaleStorage';
 import { uiString } from '../lib/appUiStrings';
 
@@ -17,9 +18,17 @@ export function AppUiLocaleProvider({ children }: { children: React.ReactNode })
   const [lang, setLangState] = useState<AppUiLang>(() => inferAppUiLangFromDevice());
 
   useEffect(() => {
-    void loadStoredAppUiLang().then((stored) => {
-      if (stored) setLangState(stored);
-    });
+    void (async () => {
+      const stored = await loadStoredAppUiLang();
+      if (stored) {
+        setLangState(stored);
+        return;
+      }
+      await applyAutoAppUiLangIfNeeded(async (next) => {
+        setLangState(next);
+        await saveStoredAppUiLang(next);
+      });
+    })();
   }, []);
 
   const setLang = useCallback(async (next: AppUiLang) => {
